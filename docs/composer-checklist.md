@@ -2159,6 +2159,152 @@ used for steps 159 to 164, Off on all of them at the end (step 165).
      **Entertainment Areas** and **After A Sync Ends** rows.
      - **Done:** open.
 
+## U. 2.0 beta 5: sync that survives HDMI changes (#586)
+
+Written on 2026-12-03 from the contract
+([`syncbox-resync-design.md`](syncbox-resync-design.md) §7, §8, §13 and
+§16 items 5 and 6), before the build; check every quoted text against the
+first build that brings it and paste what differs (the contract lets the
+builder shorten a text to fit a row). The owner's manual says the same in
+prose: the Hue Sync Box device's Documentation tab, section 6 ("Sync that
+survives HDMI changes"), and the bridge's 16.2 and 16.4. Lua, properties,
+events and a variable only: no `<capabilities>` change, so no controller
+reboot for them [assumed, the contract's Q10: the new events, variable and
+rows appear after "Add or Update Driver or Agent…", as the rows of step 155
+did; steps 166 and 168 settle it]. If the controller has not been rebooted
+since beta 4 (the buttons' icons), install this build directly: one reboot
+covers both. The Windows session reads Composer, sets properties and
+`Debug Mode`, runs the actions, and adds and removes the optional test
+programming (standing approval: no need to ask); the owner works the Apple
+TV and watches the TV, the lamps and the Control4 app. None of these steps
+blocks the beta. Each takes under a minute.
+
+Setup: the bedroom's Hue Sync Box device, connected to the Hue Bridge's
+**Hue Sync Boxes**, and a Hue Light device for one lamp of the box's
+entertainment area (step 156 lists the areas; paste which). Steps 170 to
+175 need a sync that **Control4 started**: the bedroom watching the Apple
+TV through the box, with a film playing. `Debug Mode` On on the box device
+and the Hue Bridge for steps 170 to 175, Off on both at the end (step 177).
+**Sync Resume Given Up** is not checked here: it needs 10 minutes without a
+signal (the fakes cover it).
+
+166. **Install: the two new rows, no reboot** (Q10; contract §8). Install
+     the build in place (step 1, or the deploy brief). Paste what Composer
+     asks, if anything. On the box device: **Driver Version** is the new
+     build; **When Sync Ends By Itself** is shown and reads `Resume after
+     an HDMI change only`; **Sync Interruptions** (read-only) is shown and
+     reads `none`, or `Not kept: Control4 has not started this sync` if
+     the box syncs in line since before the install (the driver keeps
+     nothing across a restart). Paste both rows and where Composer puts
+     them. If a row is missing, select another device and come back once;
+     if it is still missing, paste the Properties page and stop here: the
+     new rows need the reboot after all.
+     - **Done:** open.
+167. **When Sync Ends By Itself lists three values** (§8). Read only. Open
+     its list: `Resume after an HDMI change only`, `Resume unless someone
+     stopped it` and `Leave it`, nothing else. Cancel. Paste the list.
+     - **Done:** open.
+168. **The new events and the variable in Programming** (Q10; contract
+     §7.2). Read only. In Programming, select the box device: its events
+     end with **Sync Interrupted**, **Sync Resumed** and **Sync Resume
+     Given Up**, after **Offline**; its variables end with
+     `SYNC_INTERRUPTED`, after `ONLINE`, reading false. Paste both lists
+     in Composer's own words. If they are missing after step 166 passed,
+     select another device and come back once; if still missing, paste
+     what Composer shows: the events need the reboot after all.
+     Optional, to see them fire in steps 170 to 174: under each of **Sync
+     Stopped**, **Sync Interrupted** and **Sync Resumed** add one action
+     that is easy to see and moves no lamp of the area (increment a NUMBER
+     variable made for it in Agents » Variables, say); paste what was
+     added. Step 177 removes it.
+     - **Done:** open.
+169. **No Resume Sync Now while nothing was let go** (§8). Read only.
+     **Sync Box Settings** ▸ **What**: paste the list. `Resume Sync Now` is
+     not in it. Cancel.
+     - **Done:** open.
+170. **A format change is held and resumed** (§16 item 6; R1, R2). With the
+     sync of the setup running, the owner changes the Apple TV's format
+     (Settings, Video and Audio, Format: 4K SDR 60 Hz to 4K Dolby Vision)
+     or starts a 24 Hz film with Match Frame Rate on, and says when.
+     Within a few seconds the box's **Sync** row reads `Paused: HDMI
+     changed on HDMI 1, resuming` (its input), **Status** `Sync paused by
+     an HDMI change; resuming` or a `Waiting for …` text, and
+     `SYNC_INTERRUPTED` true. Within about 20 seconds the sync is back:
+     **Sync** reads its usual text, `SYNC_INTERRUPTED` false, **Sync
+     Interruptions** counts it (for example `1 in the last 24 h; last
+     <HH:MM>, <n> s, resumed`);
+     **Sync Interrupted** and **Sync Resumed** fired and **Sync Stopped**
+     did not (the test programming); the **Hue Sync** button's icon stayed
+     on in the Control4 app; the lamps follow the TV again (owner). Paste
+     the rows and the box device's `guard:` lines in its Lua output. If the
+     sync was not resumed and **Last Action** reads `Sync ended with no sign
+     of an HDMI change; not resumed. …`, the box showed no sign of this
+     change: paste it all the same, it is a finding for the probe
+     (contract §13.4).
+     - **Done:** open.
+171. **The lights hold through a pause** (§7.5, §16 item 6; D21). During
+     step 170's pause (or a repeat of it), read the Hue Light device of
+     the setup: its **Status** stays `Syncing with the TV (<box device's
+     name>)` throughout. The bridge's Lua output (and its **Last Action**,
+     in turn) shows `Sync stopped: <area>` and `Sync started: <area>` (the
+     bridge's own events fire for each resync), and no `Lights put back
+     after the sync: …` line comes in between. The owner says whether the lamps went back to their state
+     from before the sync at any moment (expected: no). Paste the light's
+     **Status** and the bridge's Lua lines of the pause.
+     - **Done:** open.
+172. **The screensaver** (R3; §16 item 6). With the sync of the setup
+     running, the owner pauses the film and starts the Apple TV's
+     screensaver (its Screen Saver settings, Start Now), waits 20 seconds,
+     then ends it and plays again. Paste which of these happened at the
+     screensaver's start and, if the sync was resumed then, at its end:
+     (a) held and resumed as in step 170;
+     or (b) not resumed, **Sync Stopped** fired about a second after the
+     stop, **Last Action** reads `Sync ended with no sign of an HDMI
+     change; not resumed. Resume Sync Now in Sync Box Settings starts it
+     again (When Sync Ends By Itself)` and **Sync Interrupted** did not
+     fire. Never a resume without a sign under the default. Paste the
+     rows and the `guard:` lines.
+     - **Done:** open.
+173. **Resume Sync Now** (§8; R3, D6). If step 172 ended in (b), go on from
+     there; otherwise the owner stops the sync with the box's button
+     (signal steady, film playing) and the result is (b) of step 172.
+     **Sync Box Settings** ▸ **What** now lists `Resume Sync Now`: pick
+     it, OK. The sync starts again in the Apple TV's mode, **Sync
+     Started** fires, and **Last Action** says so. Open **Sync Box
+     Settings** again: `Resume Sync Now` is gone. Cancel. Paste **Last
+     Action** and both lists.
+     - **Done:** open.
+174. **A press during a pause stops it** (§7.1, §16 item 6). Only if step
+     170 was held. The owner repeats step 170's format change and, within
+     10 seconds, taps the
+     **Hue Sync** button in the Control4 app. The sync stops and stays
+     stopped: **Sync Stopped** fires, `SYNC_INTERRUPTED` reads false, the
+     icon goes off, and **Sync Box Settings** ▸ **What** does not list
+     `Resume Sync Now`. Paste the rows and the `guard:` lines. Tap **Hue
+     Sync** again to start the sync for the next step.
+     - **Done:** open.
+175. **Optional: Leave it** (§8). Set **When Sync Ends By Itself** to
+     `Leave it` and click Set: **Sync Interruptions** reads `Off (When Sync
+     Ends By Itself: Leave it)`. The owner repeats step 170's format
+     change: the sync ends, **Sync Stopped** fires at the next read of the
+     box (within 5 seconds), **Sync Interrupted** does not, and nothing is
+     resumed (the earlier betas' behaviour). Set it back to `Resume after an HDMI change only` and tap
+     **Hue Sync** to start the sync again. Paste the rows.
+     - **Done:** open.
+176. **The counters** (§13.4, §16 item 6). **Diagnostics** ▸ `Show the
+     box's raw state in the Lua output`, OK. Besides the box's state, the
+     box device's Lua output holds the Resume Guard's state, its last 10
+     transitions and its counts of stops by kind (resyncs by link and by
+     format, stops with no sign, stops right after a resume). Paste those
+     lines, with names and addresses replaced by placeholders; the counts
+     should match steps 170 to 175.
+     - **Done:** open.
+177. **Clean up.** Remove the test programming of step 168, if any, and
+     its variables. **When Sync Ends By Itself** reads `Resume after an
+     HDMI change only`. Set `Debug Mode` Off on the box device and the
+     Hue Bridge. Paste **Sync Interruptions**.
+     - **Done:** open.
+
 ## What to paste back
 
 For each step: the property texts as shown, what the Navigator, keypad or

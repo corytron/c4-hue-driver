@@ -1142,7 +1142,7 @@ ledger.rows = {
 			{ auto = "every read of the box", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
 				test = "sets each variable before the event that reports its change, and fires none again at a restart" } },
 			{ auto = "the first read", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
-				test = "adds the nine variables in C1.9's order in OnDriverInit, and takes the first read as a baseline" } },
+				test = "adds the ten variables in C1.9's order in OnDriverInit, and takes the first read as a baseline" } },
 			{ auto = "an outage", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
 				test = "fires Offline after 5 minutes without an answer and Online when the box answers again" } },
 		},
@@ -1240,6 +1240,30 @@ ledger.rows = {
 				test = "asks the bridge to stop another app's stream on code 16, then syncs and fires Sync Taken Over" } },
 			{ auto = "another box of this project streams", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
 				test = "takes nothing from another box of this project (W10) and says which box streams" } },
+		},
+	},
+	{
+		id = "E29",
+		capability = "Sync that survives an HDMI resync (#586): a sync Control4 started is held through the blackout "
+			.. "of an HDR, frame-rate, screensaver or receiver change the box's readings show, and started once again; "
+			.. "a stop with no such sign is let go and offered back with Resume Sync Now; a deliberate stop is never "
+			.. "fought; When Sync Ends By Itself, the Sync Interruptions row, and the events Sync Interrupted, Sync "
+			.. "Resumed and Sync Resume Given Up",
+		gate = { "prop", "prog", "auto", "offered" },
+		paths = {
+			{ property = "When Sync Ends By Itself", type = "LIST", items = { "Resume after an HDMI change only",
+				"Resume unless someone stopped it", "Leave it" }, driver = "hue_syncbox" },
+			{ property = "Sync Interruptions", type = "STRING", driver = "hue_syncbox" },
+			{ event = "Sync Interrupted", id = 13, driver = "hue_syncbox" },
+			{ event = "Sync Resumed", id = 14, driver = "hue_syncbox" },
+			{ event = "Sync Resume Given Up", id = 15, driver = "hue_syncbox" },
+			{ action = "Sync Box Settings", params = { "What" }, driver = "hue_syncbox" },
+			{ auto = "an HDMI resync", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "holds a sync through an HDMI resync and starts it once again: no Sync Stopped, SYNC_ACTIVE stays 1" } },
+			{ auto = "a stop with no sign of an HDMI change", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "lets a stop with no sign of an HDMI change go after one silent read, offers Resume Sync Now" } },
+			{ auto = "a Control4 stop", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "hears a Control4 stop at once: keeping false to the bridge before the box stops" } },
 		},
 	},
 

@@ -593,6 +593,85 @@ describe("syncbox/offers.lua (#568)", function()
 		end)
 	end)
 
+	-- #586 (docs/syncbox-resync-design.md 6.2, 7.4, 8): the Resume Guard's
+	-- offer. resume_offer() is the driver's (the guard's short reason while it
+	-- offers); resume() its click (the guard's check, then the wiring's start).
+	describe("Resume Sync Now (#586)", function()
+		local REASON = "sync ended with no sign of an HDMI change"
+		local offer, resumed
+
+		local function with_resume(resume)
+			rig("HSB2")
+			offer, resumed = REASON, 0
+			o = new_offers({
+				resume_offer = function() return offer end,
+				resume = resume or function()
+					resumed = resumed + 1
+					return true, "Resume Sync Now: starting sync again"
+				end,
+			})
+			read()
+		end
+
+		it("is listed first, with the guard's reason, only while the guard offers it", function()
+			with_resume()
+			assert.same({ text = "Resume Sync Now (" .. REASON .. ")", value = offers.OFFER_RESUME }, o:choices()[1])
+			assert.equal(offers.OFFER_LET, o:choices()[2].value, "the others follow as before")
+			offer = nil
+			assert.equal(offers.OFFER_LET, o:choices()[1].value)
+			offer = ""
+			assert.equal(offers.OFFER_LET, o:choices()[1].value, "an empty reason is no offer")
+			-- Without the driver's functions (a spec's, an older wiring) nothing changes.
+			o = new_offers()
+			read()
+			assert.equal(offers.OFFER_LET, o:choices()[1].value)
+			-- One that raises is no offer, and says so in the log.
+			o = new_offers({ resume_offer = function() error("boom") end })
+			read()
+			assert.equal(offers.OFFER_LET, o:choices()[1].value)
+			local warned = false
+			for _, line in ipairs(lines) do warned = warned or line:find("Resume Sync Now could not be told", 1, true) ~= nil end
+			assert.is_true(warned)
+		end)
+
+		it("asks resume() on a pick and says its text; nothing goes to /behavior, even with a PUT on its way",
+			function()
+			with_resume()
+			local a = click(offers.OFFER_RESUME)
+			assert.same({ ok = true, text = "Resume Sync Now: starting sync again" }, a)
+			assert.equal(1, resumed)
+			assert.equal(0, #puts())
+			-- A Let Control4 choose inputs PUT still out does not hold it up.
+			h:defer(true)
+			o:choose(offers.OFFER_LET, function() end)
+			a = click(offers.OFFER_RESUME)
+			assert.is_true(a.ok)
+			assert.equal(2, resumed)
+			h:answer()
+			assert.equal(1, #puts(), "the behaviour PUT alone")
+		end)
+
+		it("says a pick of a list opened before the offer ended, and asks nothing", function()
+			with_resume()
+			offer = nil
+			local a = click(offers.OFFER_RESUME)
+			assert.is_false(a.ok)
+			assert.truthy(a.text:find("^Resume Sync Now: nothing to resume any more"), a.text)
+			assert.equal(0, resumed)
+		end)
+
+		it("passes a refusal's words on, and catches a resume() that raises", function()
+			with_resume(function() return false, "Resume Sync Now: not started (the room is off)" end)
+			assert.same({ ok = false, text = "Resume Sync Now: not started (the room is off)" }, click(offers.OFFER_RESUME))
+			with_resume(function() error("boom") end)
+			assert.same({ ok = false, text = "Resume Sync Now: not started (an error; see the Lua output)" },
+				click(offers.OFFER_RESUME))
+			with_resume(function() return true end)
+			assert.same({ ok = true, text = "Resume Sync Now: starting sync again" }, click(offers.OFFER_RESUME),
+				"no text: the plain words")
+		end)
+	end)
+
 	it("the box's own words in a refusal are capped and cleaned", function()
 		rig("HSB2")
 		h:fault("5xx", { status = 400, body = { code = 15, message = "bad\nvalue " .. string.rep("x", 400) },

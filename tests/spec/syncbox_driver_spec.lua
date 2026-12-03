@@ -457,14 +457,14 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.same({ "Driver Version", "Debug Mode", "Status", "Online", "Last Action", "Last Action (2)",
 				"Last Action (3)", "Last Action (4)", "Last Action (5)", "Last Action (6)", "Sync Box", "Model", "Firmware",
 				"Box ID", "Box Address", "Wiring", "Sync", "Inputs", "Bridge Link", "Entertainment Area", "Input Switching",
-				"HDMI 1 Sync Mode", "HDMI 2 Sync Mode", "HDMI 3 Sync Mode", "HDMI 4 Sync Mode", "Follow Room",
-				"Source Sync Modes", "Periods", "Day Starts", "Evening Starts", "Night Starts", "Day Intensity",
-				"Evening Intensity", "Night Intensity", "Day Brightness", "Evening Brightness", "Night Brightness",
-				"At Room Off", "When The Source Leaves The Box" }, names)
+				"Sync Interruptions", "HDMI 1 Sync Mode", "HDMI 2 Sync Mode", "HDMI 3 Sync Mode", "HDMI 4 Sync Mode",
+				"Follow Room", "Source Sync Modes", "Periods", "Day Starts", "Evening Starts", "Night Starts",
+				"Day Intensity", "Evening Intensity", "Night Intensity", "Day Brightness", "Evening Brightness",
+				"Night Brightness", "At Room Off", "When The Source Leaves The Box", "When Sync Ends By Itself" }, names)
 			assert.same({ "Debug Mode", "Entertainment Area", "HDMI 1 Sync Mode", "HDMI 2 Sync Mode", "HDMI 3 Sync Mode",
 				"HDMI 4 Sync Mode", "Follow Room", "Day Starts", "Evening Starts", "Night Starts", "Day Intensity",
 				"Evening Intensity", "Night Intensity", "Day Brightness", "Evening Brightness", "Night Brightness",
-				"At Room Off", "When The Source Leaves The Box" }, writable)
+				"At Room Off", "When The Source Leaves The Box", "When Sync Ends By Itself" }, writable)
 		end)
 
 		it("declares the settings of contracts C1.4 and research §7.2 with their items and defaults (S3 §5; stage 4)",
@@ -485,6 +485,10 @@ describe("Hue Sync Box driver (#534)", function()
 				default = "Stop syncing and keep the picture" }, props["When The Source Leaves The Box"])
 			assert.same({ type = "DYNAMIC_LIST", items = "" }, props["Follow Room"])
 			assert.equal("STRING", props["Source Sync Modes"].type)
+			-- #586 (docs/syncbox-resync-design.md 8): the Resume Guard's policy, the safe one first.
+			assert.same({ type = "LIST", items = "Resume after an HDMI change only/Resume unless someone stopped it/"
+				.. "Leave it", default = "Resume after an HDMI change only" }, props["When Sync Ends By Itself"])
+			assert.equal("STRING", props["Sync Interruptions"].type)
 			-- Contracts C1.4: the periods, and the box's areas.
 			assert.same({ type = "DYNAMIC_LIST", items = "" }, props["Entertainment Area"])
 			assert.same({ type = "STRING", items = "", default = "07:00" }, props["Day Starts"])
@@ -563,7 +567,8 @@ describe("Hue Sync Box driver (#534)", function()
 			end
 			assert.same({ "1 Sync Started", "2 Sync Stopped", "3 Sync Mode Changed", "4 Intensity Changed",
 				"5 Brightness Changed", "6 HDMI Input Changed", "7 Entertainment Area Changed", "8 Sync Taken Over",
-				"9 Powered On", "10 Power Save", "11 Online", "12 Offline" }, events)
+				"9 Powered On", "10 Power Save", "11 Online", "12 Offline", "13 Sync Interrupted", "14 Sync Resumed",
+				"15 Sync Resume Given Up" }, events)
 		end)
 
 		it("declares the conditionals of contracts C1.8, each answered by TestCondition", function()
@@ -665,11 +670,12 @@ describe("Hue Sync Box driver (#534)", function()
 			local post = box:requests_of("POST", "/registrations")
 			assert.equal("c4-hue", post[#post].json.appName)
 			-- HELLO to the bound bridge with the box, its bridge and its area (C5),
-			-- and its sync state once a read showed it (stage 4 §6).
+			-- and its sync state once a read showed it (stage 4 §6), with the
+			-- Resume Guard's keeping flag (#586: false, no sync of Control4's).
 			local sent = to_bridge(c4)
 			assert.equal("HUE_SYNCBOX_HELLO", sent[#sent][1])
 			assert.same({ device_id = tostring(BOX_DEVICE), box_id = F.BOX_ID, bridge_id = F.BRIDGE_ID,
-				area_id = F.AREA.tv, syncing = "true" }, sent[#sent][2])
+				area_id = F.AREA.tv, syncing = "true", keeping = "false" }, sent[#sent][2])
 			-- Polling: a read every 5 s while the box is on.
 			local reads = #box:requests_of("GET", "")
 			c4.advance(5000)
@@ -1906,7 +1912,7 @@ describe("Hue Sync Box driver (#534)", function()
 			sent = to_bridge(c4)
 			assert.equal(1, #sent)
 			assert.same({ "HUE_SYNCBOX_HELLO", { device_id = tostring(BOX_DEVICE), box_id = F.BOX_ID,
-				bridge_id = F.BRIDGE_ID, area_id = F.AREA.tv, syncing = "true" } }, sent[1])
+				bridge_id = F.BRIDGE_ID, area_id = F.AREA.tv, syncing = "true", keeping = "false" } }, sent[1])
 		end)
 
 		it("keeps working when unbound from the bridge (EC C20)", function()
@@ -1966,16 +1972,17 @@ describe("Hue Sync Box driver (#534)", function()
 	local VIDEO_1 = { INPUT = "1000", OUTPUT = "2000", AUDIO = "False", VIDEO = "True" }
 
 	describe("programming (S4 §1.1, §3; C1.6 to C1.9)", function()
-		it("adds the nine variables in C1.9's order in OnDriverInit, and takes the first read as a baseline", function()
+		it("adds the ten variables in C1.9's order in OnDriverInit, and takes the first read as a baseline", function()
 			local added
 			local env, c4 = paired(nil, { before_late = function(_, c) added = { unpack(c.variable_names) } end })
+			-- The tenth, SYNC_INTERRUPTED, is the Resume Guard's (#586), never persisted.
 			assert.same({ "SYNC_ACTIVE", "SYNC_MODE", "INTENSITY", "BRIGHTNESS", "HDMI_INPUT", "HDMI_INPUT_NAME",
-				"ENTERTAINMENT_AREA", "POWER", "ONLINE" }, added)
+				"ENTERTAINMENT_AREA", "POWER", "ONLINE", "SYNC_INTERRUPTED" }, added)
 			c4.advance(2000)
-			assert.same({ "1", "video", "high", "100", "1", "Apple TV", "Living Room TV", "on", "1" }, {
+			assert.same({ "1", "video", "high", "100", "1", "Apple TV", "Living Room TV", "on", "1", "0" }, {
 				var(c4, "SYNC_ACTIVE"), var(c4, "SYNC_MODE"), var(c4, "INTENSITY"), var(c4, "BRIGHTNESS"),
 				var(c4, "HDMI_INPUT"), var(c4, "HDMI_INPUT_NAME"), var(c4, "ENTERTAINMENT_AREA"), var(c4, "POWER"),
-				var(c4, "ONLINE") })
+				var(c4, "ONLINE"), var(c4, "SYNC_INTERRUPTED") })
 			assert.same({}, c4.events_fired, "no event for a value never known before (design 5.5)")
 			assert.is_nil(env.Properties["Last Action"]:find("Sync", 1, true))
 		end)
@@ -2402,6 +2409,735 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.is_false(ex(box).syncActive)
 			c4.advance(30000)
 			assert.equal(1, #stop_areas(c4), "no loop")
+		end)
+	end)
+
+	-- The Resume Guard (#586; docs/syncbox-resync-design.md, "R" below): a sync
+	-- Control4 started is held through an HDMI resync and started once again
+	-- when the picture is stable; a deliberate stop is never fought. The
+	-- driver's half of section 12's cases (K14's row, K15's per.fill, K20,
+	-- K21, K25, K28, K31, K32, K36, K40, K41, K48, K50) and the driver-level
+	-- runs of the guard's own (K1, K3, K4, K9, K16), against the Lua fake box's
+	-- resync, app_stop and option events (SB123 to SB129). syncbox/guard.lua's
+	-- spec has the machine itself.
+	describe("the Resume Guard (#586)", function()
+		local DV = "3840 x 2160 @ 24000 - Dolby Vision"
+		local POLICY = "When Sync Ends By Itself"
+
+		-- The guard's resume writes since the PUT number `from`: { mode, syncActive
+		-- = true } and nothing else (R 3.6: no period field, no input, no wake).
+		local function guard_puts(box, from)
+			local out = {}
+			for i, r in ipairs(puts(box)) do
+				local j = r.json
+				if i > (from or 0) and type(j) == "table" and j.syncActive == true and j.mode then
+					local n = 0
+					for _ in pairs(j) do n = n + 1 end
+					if n == 2 then out[#out + 1] = j end
+				end
+			end
+			return out
+		end
+
+		-- The PUTs since the PUT number `from` that start a sync.
+		local function starts(box, from)
+			local out = {}
+			for i, r in ipairs(puts(box)) do
+				if i > from and type(r.json) == "table" and (r.json.syncActive == true or r.json.mode == "video") then
+					out[#out + 1] = r.json
+				end
+			end
+			return out
+		end
+
+		local function count(list, id)
+			local n = 0
+			for _, e in ipairs(list) do
+				if e == id then n = n + 1 end
+			end
+			return n
+		end
+
+		-- The bridge's STATE and HELLO messages' keeping flags, in order.
+		local function keepings(c4)
+			local out = {}
+			for _, m in ipairs(to_bridge(c4)) do
+				if m[1] == "HUE_SYNCBOX_STATE" or m[1] == "HUE_SYNCBOX_HELLO" then
+					out[#out + 1] = tostring(m[2].keeping)
+				end
+			end
+			return out
+		end
+
+		-- In line and bound to the bridge, asleep; Director routes HDMI 1 (the
+		-- Apple TV, linked) and the start lands: the guard keeps it. c4.events_fired,
+		-- c4.calls and c4.sent emptied.
+		local function routed(state, extra)
+			local opts = { bind = true }
+			for k, v in pairs(extra or {}) do opts[k] = v end
+			local env, c4, box = asleep(state, opts)
+			if opts.policy then set_property(env, POLICY, opts.policy) end
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
+			c4.advance(3000)
+			assert.same({ "input1", "video", true }, { ex(box).hdmiSource, ex(box).mode, ex(box).syncActive })
+			c4.events_fired, c4.calls, c4.sent = {}, {}, {}
+			return env, c4, box
+		end
+
+		it("holds a sync through an HDMI resync and starts it once again: no Sync Stopped, SYNC_ACTIVE stays 1, one "
+			.. "{ mode, syncActive } PUT after the link returns (K1, R 7)", function()
+			local env, c4, box = routed()
+			local before = #puts(box)
+			assert.equal("none", env.Properties["Sync Interruptions"])
+			box:event("resync", { input = 1, down_ms = 3000, specs = DV })
+			c4.advance(2500)
+			assert.is_false(ex(box).syncActive, "the box left sync")
+			-- Held: Control4's view still syncs; the raw rows say what happens.
+			assert.equal("1", var(c4, "SYNC_ACTIVE"))
+			assert.equal("video", var(c4, "SYNC_MODE"))
+			assert.equal("1", var(c4, "SYNC_INTERRUPTED"))
+			assert.same({ 13 }, c4.events_fired, "Sync Interrupted, after its variable")
+			assert.truthy(call_at(c4, "SetVariable", "SYNC_INTERRUPTED") < call_at(c4, "FireEventByID", 13))
+			assert.equal("Off (passthrough); paused: HDMI changed on HDMI 1, resuming", env.Properties["Sync"])
+			assert.equal("Off (passthrough); sync paused by an HDMI change; waiting for the signal on HDMI 1",
+				env.Properties["Status"])
+			assert.same({}, icons(c4, 5002), "the Hue Sync icon stays on")
+			assert.same({}, guard_puts(box, before), "nothing while the link is down")
+			c4.advance(15000)
+			assert.same({ { mode = "video", syncActive = true } }, guard_puts(box, before))
+			assert.equal(1, #starts(box, before), "one start, the guard's")
+			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
+			assert.same({ 13, 14 }, c4.events_fired, "Sync Interrupted, Sync Resumed; no Sync Stopped or Started")
+			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
+			assert.equal("1", var(c4, "SYNC_ACTIVE"))
+			assert.truthy(env.Properties["Sync Interruptions"]:match("^1 in the last 24 h; last 12:00, %d+ s, resumed$"),
+				env.Properties["Sync Interruptions"])
+			assert.is_nil(env.Properties["Sync"]:find("paused", 1, true))
+			assert.is_nil(env.Properties["Status"]:find("paused", 1, true))
+			assert.same({}, icons(c4, 5002))
+		end)
+
+		it("tells the bridge it keeps the sync from the read that armed it, through a hold, until the hold ends "
+			.. "(K40, R 7.5)", function()
+			local env, c4, box = asleep(nil, { bind = true })
+			c4.sent = {}
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
+			c4.advance(3000)
+			local sent = to_bridge(c4)
+			assert.same({ "HUE_SYNCBOX_STATE", "true", "true" }, { sent[#sent][1], sent[#sent][2].syncing,
+				sent[#sent][2].keeping }, "the arming read's STATE says both")
+			c4.sent = {}
+			env.ExecuteCommand("HUE_SYNCBOX_ASK_HELLO", {})
+			assert.same({ "true" }, keepings(c4), "a HELLO carries it too")
+			-- A long dropout: the raw state goes to the bridge, the keeping flag stays.
+			c4.sent = {}
+			box:event("resync", { input = 1, down_ms = 120000 })
+			c4.advance(2500)
+			sent = to_bridge(c4)
+			assert.same({ "false", "true" }, { sent[#sent][2].syncing, sent[#sent][2].keeping })
+			-- HOLD_MS (20 s) with no picture: the hold ends, and with it the keeping.
+			c4.sent = {}
+			c4.advance(20000)
+			assert.same({ "false" }, keepings(c4))
+			assert.equal("1", var(c4, "SYNC_INTERRUPTED"), "still waiting for the signal (SUSPENDED)")
+		end)
+
+		it("hears a Control4 stop at once: keeping false to the bridge before the box stops, Sync Stopped once, never "
+			.. "resumed (K3, K40, D4)", function()
+			local env, c4, box = routed()
+			local before = #puts(box)
+			env.ExecuteCommand("Stop Sync", {})
+			local sent = to_bridge(c4)
+			assert.same({ "HUE_SYNCBOX_STATE", "true", "false" }, { sent[#sent][1], sent[#sent][2].syncing,
+				sent[#sent][2].keeping }, "at enqueue: the box still syncs")
+			c4.advance(60000)
+			assert.is_false(ex(box).syncActive)
+			assert.same({}, starts(box, before), "never started again")
+			assert.same({ 2, 3 }, c4.events_fired, "Sync Stopped and Sync Mode Changed, once")
+			-- The same while a resync is held: the stop clears it, Control4's view goes honest.
+			env, c4, box = routed()
+			before = #puts(box)
+			box:event("resync", { input = 1, down_ms = 3000, specs = DV })
+			c4.advance(2500)
+			assert.same({ 13 }, c4.events_fired)
+			env.ExecuteCommand("Stop Sync", {})
+			assert.equal("0", var(c4, "SYNC_ACTIVE"), "honest at once")
+			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
+			c4.advance(60000)
+			assert.same({}, guard_puts(box, before))
+			assert.same({}, starts(box, before))
+			assert.is_false(ex(box).syncActive)
+			assert.equal(1, count(c4.events_fired, 2), "Sync Stopped once")
+			assert.equal(0, count(c4.events_fired, 14))
+			assert.equal(0, count(c4.events_fired, 15))
+		end)
+
+		it("never resumes into a room that is off: Room Off while a resync is held (D5, K9)", function()
+			local env, c4, box = routed()
+			local before = #puts(box)
+			box:event("resync", { input = 1, down_ms = 3000, specs = DV })
+			c4.advance(2500)
+			env.ReceivedFromProxy(5001, "OFF", {})
+			c4.advance(60000)
+			assert.equal("powersave", ex(box).mode, "At Room Off: Power save")
+			assert.same({}, guard_puts(box, before))
+			assert.same({}, starts(box, before))
+			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
+			assert.truthy(env.Properties["Sync Interruptions"]:match("^1 in the last 24 h; last 12:00, %d+ s, stopped from "
+				.. "Control4$"), env.Properties["Sync Interruptions"])
+		end)
+
+		it("toggles the Hue Sync button off during a hold, and nothing starts again (K16, R 7.1)", function()
+			local env, c4, box = routed()
+			local before = #puts(box)
+			box:event("resync", { input = 1, down_ms = 3000, specs = DV })
+			c4.advance(2500)
+			assert.equal("1", var(c4, "SYNC_ACTIVE"), "the view syncs: the button reads on")
+			env.ReceivedFromProxy(5002, "SELECT", {})
+			c4.advance(60000)
+			local sent = puts(box)
+			assert.is_false(sent[before + 1].json.syncActive, "the press stopped it")
+			assert.same({}, starts(box, before), "no syncActive=true follows")
+			assert.same({ "sync_off" }, icons(c4, 5002))
+			assert.is_false(ex(box).syncActive)
+		end)
+
+		it("Leave it is the behaviour before #586: no hold, no keeping, Sync Stopped at the next read (K21, R 8)",
+			function()
+			local env, c4, box = routed()
+			local before = #puts(box)
+			set_property(env, POLICY, "Leave it")
+			assert.same({ "false" }, keepings(c4), "let go at once")
+			assert.equal("Off (When Sync Ends By Itself: Leave it)", env.Properties["Sync Interruptions"])
+			assert.is_nil(fake.last_action(env):find("Not resumed", 1, true), "a property's change says nothing more")
+			-- Five-second reads again, not the guard's two.
+			local reads = #box:requests_of("GET", "")
+			c4.advance(10000)
+			assert.equal(reads + 2, #box:requests_of("GET", ""))
+			box:event("resync", { input = 1, down_ms = 3000, specs = DV })
+			c4.advance(5000)
+			assert.equal("0", var(c4, "SYNC_ACTIVE"))
+			assert.same({ 2, 3 }, c4.events_fired, "Sync Stopped (and the mode) at the read, as before #586")
+			c4.advance(60000)
+			assert.same({}, starts(box, before))
+			assert.is_false(ex(box).syncActive)
+			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
+			for _, flag in ipairs(keepings(c4)) do
+				assert.equal("false", flag, "nothing kept: the bridge hears the raw state")
+			end
+			-- And a guard that held a resync lets go at once when the property changes.
+			env, c4, box = routed()
+			box:event("resync", { input = 1, down_ms = 30000, specs = DV })
+			c4.advance(2500)
+			assert.equal("1", var(c4, "SYNC_INTERRUPTED"))
+			set_property(env, POLICY, "Leave it")
+			assert.equal("0", var(c4, "SYNC_ACTIVE"))
+			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
+			assert.equal("Not resumed: When Sync Ends By Itself is Leave it", fake.last_action(env))
+		end)
+
+		-- Advances in 100 ms steps until the box answered one more read.
+		local function next_read(c4, box)
+			local n = #box:requests_of("GET", "")
+			for _ = 1, 100 do
+				c4.advance(100)
+				if #box:requests_of("GET", "") > n then return end
+			end
+			error("no read came")
+		end
+
+		local function settings_list(env)
+			local out = {}
+			for _, item in ipairs(env.SyncBoxSettingsList()) do out[#out + 1] = item.value end
+			return out
+		end
+
+		it("lets a stop with no sign of an HDMI change go after one silent read, offers Resume Sync Now, and one "
+			.. "click starts it again (K4, K37, R 3.2, 7.4)", function()
+			local env, c4, box = routed()
+			local before = #puts(box)
+			box:event("app_stop")
+			next_read(c4, box)
+			assert.is_false(ex(box).syncActive)
+			-- The provisional hold is silent: no variable, no event, no row text.
+			assert.equal("1", var(c4, "SYNC_ACTIVE"))
+			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
+			assert.same({}, c4.events_fired)
+			assert.equal("Off (passthrough)", env.Properties["Sync"])
+			assert.same({ "true" }, { keepings(c4)[#keepings(c4)] }, "keeping stays true")
+			c4.advance(1500)
+			assert.equal("0", var(c4, "SYNC_ACTIVE"))
+			assert.same({ 2, 3 }, c4.events_fired, "Sync Stopped (about a second late), once; no Sync Interrupted")
+			assert.equal("Sync ended with no sign of an HDMI change; not resumed. Resume Sync Now in Sync Box Settings "
+				.. "starts it again (When Sync Ends By Itself)", fake.last_action(env))
+			assert.equal("false", keepings(c4)[#keepings(c4)])
+			c4.advance(60000)
+			assert.same({}, starts(box, before), "never resumed by itself under the default")
+			assert.same({ text = "Resume Sync Now (sync ended with no sign of an HDMI change)", value = "resume:now" },
+				env.SyncBoxSettingsList()[1])
+			-- One click: the route's own start (with the period's settings), which the guard keeps again.
+			action(env, "Sync Box Settings", { What = "resume:now" })
+			assert.equal("Resume Sync Now: starting sync again", fake.last_action(env))
+			c4.advance(3000)
+			local sent = starts(box, before)
+			assert.equal(1, #sent)
+			assert.same({ "video", true, "high", 100 }, { sent[1].mode, sent[1].syncActive, sent[1].video
+				and sent[1].video.intensity, sent[1].brightness })
+			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
+			assert.equal("true", keepings(c4)[#keepings(c4)], "kept again")
+			assert.is_not.equal("resume:now", settings_list(env)[1], "the offer ended with the start")
+			-- A pick from a list opened before the offer ended says so and starts nothing.
+			local now = #puts(box)
+			action(env, "Sync Box Settings", { What = "resume:now" })
+			assert.truthy(fake.last_action(env):find("nothing to resume any more", 1, true), fake.last_action(env))
+			c4.advance(3000)
+			assert.equal(now, #puts(box))
+		end)
+
+		it("under Resume unless someone stopped it, resumes a stop with no sign once, then lets a second one go "
+			.. "(K4, D9)", function()
+			local env, c4, box = routed(nil, { policy = "Resume unless someone stopped it" })
+			local before = #puts(box)
+			box:event("app_stop")
+			c4.advance(15000)
+			assert.same({ { mode = "video", syncActive = true } }, guard_puts(box, before))
+			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
+			assert.same({ 13, 14 }, c4.events_fired, "held as a resync: Sync Interrupted, then Sync Resumed")
+			box:event("app_stop")
+			c4.advance(30000)
+			assert.equal(1, #guard_puts(box, before), "no second try inside the probation")
+			assert.is_false(ex(box).syncActive)
+			assert.equal("Stopped again right after a resume; not resumed again", fake.last_action(env))
+			assert.same({ 13, 14, 2, 3 }, c4.events_fired)
+			assert.equal("resume:now", settings_list(env)[1], "offered")
+		end)
+
+		it("never takes another app's stream for its own start: a code 16 on it is no take-over (K28, R 3.6, 10)",
+			function()
+			local env, c4, box = routed()
+			local before = #puts(box)
+			-- SB128: the area stays active for 7 s after the box's stop, the link reading connected.
+			box:event("option", { name = "hold_ms", value = 7000 })
+			box:event("option", { name = "hold_state", value = "connected" })
+			box:event("resync", { input = 1, down_ms = 2000, specs = DV })
+			c4.advance(40000)
+			local mine = guard_puts(box, before)
+			assert.equal(2, #mine, "refused once (16), then again 10 s later")
+			assert.same({ mode = "video", syncActive = true }, mine[1], "no period field (per.fill leaves it alone)")
+			for _, m in ipairs(to_bridge(c4)) do
+				assert.is_not.equal("HUE_SYNCBOX_STOP_AREA", m[1], "never STOP_AREA")
+			end
+			assert.equal(0, count(c4.events_fired, 8), "no Sync Taken Over")
+			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
+			assert.is_nil(fake.last_action(env):find("taken over", 1, true))
+		end)
+
+		it("keeps a start that landed through a take-over, and resumes it after a resync (K31, R 3.1)", function()
+			local env, c4, box = asleep(nil, { bind = true })
+			box:event("bridge", { state = "busy" })
+			c4.advance(6000)
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
+			c4.advance(1000)
+			box:event("bridge", { state = "connected" })
+			env.ExecuteCommand("HUE_SYNCBOX_STOPPED", { area_id = F.AREA.tv, ok = "true", reason = "stopped" })
+			c4.advance(6000)
+			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
+			assert.truthy(fake.last_action(env):find("^Sync taken over"), fake.last_action(env))
+			assert.equal("true", keepings(c4)[#keepings(c4)], "the take-over's landing armed the guard")
+			local before = #puts(box)
+			c4.events_fired = {}
+			box:event("resync", { input = 1, down_ms = 3000, specs = DV })
+			c4.advance(20000)
+			assert.same({ { mode = "video", syncActive = true } }, guard_puts(box, before))
+			assert.same({ 13, 14 }, c4.events_fired)
+		end)
+
+		it("reads the box on any AREA message and takes none as evidence: another area, another streamer (K32, "
+			.. "R 3.2)", function()
+			local env, c4, box = routed()
+			local before = #puts(box)
+			for _, msg in ipairs({ { id = F.AREA.office, status = "active", streamer = "other" },
+				{ id = F.AREA.tv, status = "inactive", streamer = "other" },
+				{ id = F.AREA.tv, status = "active", streamer = "none" } }) do
+				local reads = #box:requests_of("GET", "")
+				env.ExecuteCommand("HUE_SYNCBOX_AREA", msg)
+				c4.advance(1100)
+				assert.truthy(#box:requests_of("GET", "") > reads, "the hint reads the box")
+			end
+			c4.advance(10000)
+			assert.same({}, guard_puts(box, before))
+			assert.same({}, c4.events_fired)
+			assert.equal("true", keepings(c4)[#keepings(c4)] or "true", "still kept")
+			assert.equal("none", env.Properties["Sync Interruptions"])
+		end)
+
+		it("lets go when the box's wiring changes mid-hold: the new path starts clean (K36, S19)", function()
+			local env, c4, box = routed()
+			local before = #puts(box)
+			box:event("resync", { input = 1, down_ms = 30000, specs = DV })
+			c4.advance(2500)
+			assert.equal("1", var(c4, "SYNC_INTERRUPTED"))
+			log.set_debug(true)
+			box.state.behavior.arcBypassMode = 1
+			c4.advance(1500)
+			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
+			assert.truthy(logged("guard: released (wiring)"))
+			assert.truthy(fake.last_action(env):find("^The box's wiring changed to"), fake.last_action(env))
+			c4.advance(60000)
+			assert.same({}, guard_puts(box, before), "nothing resumed on the old path")
+		end)
+
+		it("does what a read would when its timers fire with no read: HOLD_MS makes the view honest (K41, R 3.3)",
+			function()
+			local env, c4, box = routed()
+			box:event("resync", { input = 1, down_ms = 120000, specs = DV })
+			c4.advance(2500)
+			assert.equal("1", var(c4, "SYNC_ACTIVE"))
+			box:silence(true)
+			local good = #box:requests_of("GET", "")
+			c4.advance(19000)
+			assert.equal("0", var(c4, "SYNC_ACTIVE"), "the hold ran out with no read")
+			assert.same({ 13, 2, 3 }, c4.events_fired, "Sync Stopped now, after Sync Interrupted")
+			assert.equal("1", var(c4, "SYNC_INTERRUPTED"), "still waiting (SUSPENDED)")
+			assert.same({ "sync_off" }, icons(c4, 5002))
+			assert.is_nil(env.Properties["Sync"]:find("paused", 1, true), env.Properties["Sync"])
+			assert.is_nil(env.Properties["Status"]:find("sync paused", 1, true), env.Properties["Status"])
+			for i, r in ipairs(box:requests_of("GET", "")) do
+				assert.is_true(i <= good or r.status == nil, "no read was answered meanwhile")
+			end
+		end)
+
+		it("lets go when the box refuses the token mid-hold (K48, S16)", function()
+			local env, c4, box = routed()
+			local before = #puts(box)
+			box:event("resync", { input = 1, down_ms = 3000, specs = DV })
+			c4.advance(2500)
+			assert.equal("1", var(c4, "SYNC_INTERRUPTED"))
+			log.set_debug(true)
+			box:event("app_deletes", { registration = F.REGISTRATION_ID })
+			c4.advance(3000)
+			assert.truthy(logged("guard: released (refused)"))
+			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
+			assert.truthy(fake.last_action(env):find("refuses this pairing", 1, true), fake.last_action(env))
+			c4.advance(60000)
+			assert.same({}, guard_puts(box, before))
+		end)
+
+		it("keeps nothing it did not start in line: after a restart the row says so, and a resync is a stop (K14)",
+			function()
+			local env, c4, box = paired(nil, { bind = true })
+			c4.advance(2000)
+			assert.equal("Not kept: Control4 has not started this sync", env.Properties["Sync Interruptions"])
+			assert.equal("false", keepings(c4)[#keepings(c4)])
+			local before = #puts(box)
+			c4.events_fired = {}
+			box:event("resync", { input = 1, down_ms = 3000, specs = DV })
+			c4.advance(5000)
+			assert.same({ 2, 3 }, c4.events_fired, "Sync Stopped at the read, as before #586")
+			c4.advance(30000)
+			assert.same({}, starts(box, before), "nothing sent (EC C14)")
+			assert.equal("none", env.Properties["Sync Interruptions"])
+			-- Director's next route is Control4's: kept from its landing.
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
+			c4.advance(3000)
+			assert.equal("none", env.Properties["Sync Interruptions"])
+			assert.equal("true", keepings(c4)[#keepings(c4)])
+		end)
+
+		it("on a receiver's second output, adopts the plan's sync after a restart, resumes it on the input alone, and "
+			.. "never into a room that went off (K14, K17, S5, M3)", function()
+			local env, c4, box = asleep(F.state.HSB2_second_output, { bind = true })
+			local src = add_sources()
+			c4.advance(2000)
+			watch(src.ps5)
+			c4.advance(3000)
+			assert.same({ "game", true }, { ex(box).mode, ex(box).syncActive })
+			local before = #puts(box)
+			c4.sent = {}
+			reload(env)
+			c4.advance(5000)
+			assert.equal(before, #puts(box), "nothing sent at start (EC C14)")
+			assert.equal("none", env.Properties["Sync Interruptions"], "adopted: the plan names the source the box syncs")
+			assert.equal("true", keepings(c4)[#keepings(c4)])
+			c4.events_fired = {}
+			box:event("resync", { input = 1, down_ms = 3000, specs = DV })
+			c4.advance(20000)
+			assert.same({ { mode = "game", syncActive = true } }, guard_puts(box, before),
+				"the box's output (unplugged here, SB129) is not waited for")
+			assert.same({ 13, 14 }, c4.events_fired)
+			-- The room goes off in a hold: the plan's own write, and nothing resumed.
+			before = #puts(box)
+			box:event("resync", { input = 1, down_ms = 5000, specs = DV })
+			c4.advance(2500)
+			room_off()
+			c4.advance(60000)
+			assert.equal("powersave", ex(box).mode)
+			assert.same({}, guard_puts(box, before))
+			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
+		end)
+
+		it("behind a receiver with no room followed, keeps Control4's own last start until a Control4 stop "
+			.. "(the coordinator's decision 1)", function()
+			local env, c4, box = asleep(F.state.HSB2_behind_receiver, { bind = true })
+			set_property(env, "Follow Room", "None (the box decides)")
+			c4.advance(2000)
+			env.ExecuteCommand("Start Sync", {})
+			c4.advance(3000)
+			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
+			-- No room state ever comes; the plan is the start itself, so it is not let go
+			-- after UNKNOWN_MS (60 s).
+			c4.advance(70000)
+			assert.equal("true", keepings(c4)[#keepings(c4)])
+			local before = #puts(box)
+			c4.events_fired = {}
+			box:event("resync", { input = 1, down_ms = 3000, specs = DV })
+			c4.advance(20000)
+			assert.same({ { mode = "video", syncActive = true } }, guard_puts(box, before))
+			assert.same({ 13, 14 }, c4.events_fired)
+			-- A stop with no sign: offered, and the click is a Start Sync again.
+			box:event("app_stop")
+			c4.advance(5000)
+			assert.equal("resume:now", settings_list(env)[1])
+			before = #puts(box)
+			action(env, "Sync Box Settings", { What = "resume:now" })
+			c4.advance(3000)
+			assert.equal(1, #starts(box, before))
+			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
+			assert.equal("Syncing", fake.last_action(env))
+			-- A Control4 stop ends the plan: a sync the Hue Sync app starts then is not Control4's.
+			env.ExecuteCommand("Stop Sync", {})
+			c4.advance(3000)
+			box.state.execution.syncActive, box.state.execution.mode = true, "video"
+			c4.advance(5000)
+			assert.truthy(env.Properties["Sync Interruptions"]:find("^Not kept: Control4 has not started this sync; 1 in "
+				.. "the last 24 h"), env.Properties["Sync Interruptions"])
+		end)
+
+		it("keeps a hand-set hold through a long dropout: Sync Stopped at HOLD_MS, the hold kept, resumed with no "
+			.. "period field (K15, R 7.6)", function()
+			local env, c4, box = routed()
+			env.ReceivedFromProxy(5003, "SELECT", {})
+			c4.advance(3000)
+			assert.equal(110, ex(box).brightness)
+			local before = #puts(box)
+			c4.events_fired = {}
+			box:event("resync", { input = 1, down_ms = 25000, specs = DV })
+			c4.advance(22000)
+			assert.equal("0", var(c4, "SYNC_ACTIVE"), "the hold ran out: the view is honest")
+			assert.equal("1", var(c4, "SYNC_INTERRUPTED"))
+			assert.truthy(env.Properties["Periods"]:find("brightness set by hand", 1, true), env.Properties["Periods"])
+			c4.advance(23000)
+			assert.same({ { mode = "video", syncActive = true } }, guard_puts(box, before))
+			assert.same({ "video", true, 110 }, { ex(box).mode, ex(box).syncActive, ex(box).brightness })
+			assert.same({ 13, 2, 3, 1, 3, 14 }, c4.events_fired)
+			assert.truthy(env.Properties["Periods"]:find("brightness set by hand", 1, true), env.Properties["Periods"])
+		end)
+
+		it("applies a period boundary that passed during the pause once the resume is confirmed, unless held (K20, "
+			.. "R 7.6)", function()
+			local env, c4, box = routed(nil, { now = local_at(NOON, 17, 59) + 50000 })
+			env.ReceivedFromProxy(5003, "SELECT", {})
+			c4.advance(1000)
+			assert.same({ "high", 110 }, { ex(box).video.intensity, ex(box).brightness })
+			local before = #puts(box)
+			box:event("resync", { input = 1, down_ms = 10000, specs = DV })
+			c4.advance(local_at(NOON, 18, 0) - c4.now_ms + 1000)
+			assert.is_false(ex(box).syncActive, "18:00 passed in the pause")
+			assert.equal("high", ex(box).video.intensity, "nothing written to a box that does not sync")
+			c4.advance(20000)
+			assert.same({ { mode = "video", syncActive = true } }, guard_puts(box, before))
+			assert.same({ "moderate", 110 }, { ex(box).video.intensity, ex(box).brightness },
+				"Evening's intensity; the brightness set by hand holds")
+			assert.equal("Evening: intensity moderate", fake.last_action(env))
+		end)
+
+		it("keeps a hand-set hold when Director routes the same input again during a hold (K50, R 7.6)", function()
+			local env, c4, box = routed()
+			env.ReceivedFromProxy(5003, "SELECT", {})
+			c4.advance(3000)
+			local before = #puts(box)
+			c4.events_fired = {}
+			box:event("resync", { input = 1, down_ms = 2000, specs = DV })
+			c4.advance(2500)
+			assert.equal("1", var(c4, "SYNC_INTERRUPTED"))
+			-- Director routes HDMI 1 again just after a read, before the guard's own start
+			-- (the link is back, the stable window runs): the read after the route's PUT
+			-- shows it landed.
+			next_read(c4, box)
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
+			c4.advance(3000)
+			assert.same({ "video", true, 110 }, { ex(box).mode, ex(box).syncActive, ex(box).brightness })
+			local sent = puts(box)[before + 1].json
+			assert.is_nil(sent.brightness, "the held brightness is left out of the route's start")
+			assert.truthy(env.Properties["Periods"]:find("brightness set by hand", 1, true), env.Properties["Periods"])
+			assert.equal(0, count(c4.events_fired, 2), "no Sync Stopped between the hold and the route's start")
+			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
+			assert.equal("1", var(c4, "SYNC_ACTIVE"))
+		end)
+
+		it("sets a SYNC_INTERRUPTED left at 1 by an update in place back to 0 at late init, firing nothing (the "
+			.. "coordinator's decision 4)", function()
+			local function stale(value)
+				return function(env, c)
+					c.variables.SYNC_INTERRUPTED.value = value
+					c.calls, c.events_fired = {}, {}
+					-- The Variables table Director gives a driver (API 36_variable/_3); the fake
+					-- runtime has none, so this spec reads the fake's variables through one.
+					env.Variables = setmetatable({}, { __index = function(_, k)
+						return c.variables[k] and c.variables[k].value
+					end })
+				end
+			end
+			local _, c4 = paired(nil, { before_late = stale("1") })
+			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
+			assert.truthy(call_at(c4, "SetVariable", "SYNC_INTERRUPTED"))
+			assert.same({}, c4.events_fired)
+			c4.advance(5000)
+			assert.same({}, c4.events_fired, "and nothing at the first read")
+			_, c4 = paired(nil, { before_late = stale("0") })
+			assert.is_nil(call_at(c4, "SetVariable", "SYNC_INTERRUPTED"), "a 0 is left alone")
+		end)
+
+		it("lets go at the five-minute offline rule, and resumes nothing when the box answers again (S15, R 3.7)",
+			function()
+			local env, c4, box = routed()
+			local before = #puts(box)
+			box:event("resync", { input = 1, down_ms = 3000, specs = DV })
+			c4.advance(2500)
+			box:silence(true)
+			c4.advance(6 * 60000)
+			assert.truthy(env.Properties["Online"]:match("^Offline since "), env.Properties["Online"])
+			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
+			assert.equal(0, count(c4.events_fired, 15), "a release, not a give-up")
+			box:silence(false)
+			c4.advance(120000)
+			assert.equal("Online", env.Properties["Online"])
+			assert.same({}, guard_puts(box, before))
+			assert.is_false(ex(box).syncActive)
+		end)
+
+		it("waits for the link when Director's start goes into the source's own blackout, then starts it once (K34, "
+			.. "R14)", function()
+			local env, c4, box = asleep(nil, { bind = true })
+			-- The receiver changes input: HDMI 1 has no link for 25 s.
+			box:event("resync", { input = 1, down_ms = 25000, specs = DV })
+			c4.advance(1000)
+			local before = #puts(box)
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
+			c4.advance(12000)
+			assert.is_false(ex(box).syncActive)
+			assert.equal("Not syncing: the box did not start syncing", fake.last_action(env), "the queue's own words")
+			assert.equal("0", var(c4, "SYNC_INTERRUPTED"), "a start that never landed is no interruption")
+			assert.truthy(env.Properties["Status"]:find("; waiting for the signal on HDMI 1", 1, true),
+				env.Properties["Status"])
+			c4.events_fired = {}
+			c4.advance(20000)
+			assert.same({ { mode = "video", syncActive = true } }, guard_puts(box, before))
+			assert.same({ "input1", "video", true }, { ex(box).hdmiSource, ex(box).mode, ex(box).syncActive })
+			assert.equal(1, count(c4.events_fired, 1), "Sync Started, honest")
+			assert.equal(0, count(c4.events_fired, 14), "no Sync Resumed: nothing was interrupted")
+		end)
+
+		it("gives up on a resume the box refuses (15): Sync Resume Given Up, Last Action, and Attention at the end of "
+			.. "Status until the offer ends (R 7.2, 7.4, 10)", function()
+			local env, c4, box = routed()
+			local before = #puts(box)
+			box:event("resync", { input = 1, down_ms = 2000, specs = DV })
+			c4.advance(2500)
+			box:fault("5xx", { status = 400, body = { code = 15, message = "invalid value" }, method = "PUT",
+				path = "/execution", count = 1 })
+			lines = {}
+			c4.advance(10000)
+			assert.equal(1, #guard_puts(box, before), "tried once")
+			assert.equal(1, count(c4.events_fired, 15), "Sync Resume Given Up")
+			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
+			assert.truthy(fake.last_action(env):find("^Not resumed: the box refused to start sync %("),
+				fake.last_action(env))
+			local status = env.Properties["Status"]
+			assert.truthy(status:find("; Attention: The sync box refused to start sync (", 1, true), status)
+			assert.truthy(status:find("Use Resume Sync Now in Sync Box Settings to try again$"), status)
+			local warned = 0
+			for _, line in ipairs(lines) do
+				if line:find("[WARN]", 1, true) and line:find("The sync box refused to start sync", 1, true) then
+					warned = warned + 1
+				end
+			end
+			assert.equal(1, warned, "one warning in the log")
+			c4.advance(60000)
+			assert.equal(1, #guard_puts(box, before), "no further try")
+			assert.equal("resume:now", settings_list(env)[1])
+			action(env, "Sync Box Settings", { What = "resume:now" })
+			c4.advance(3000)
+			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
+			assert.is_nil(env.Properties["Status"]:find("Attention", 1, true), env.Properties["Status"])
+		end)
+
+		it("prints its state, counts and last transitions with the raw state in Diagnostics (R 8, 13.4)", function()
+			local env, c4, box = routed()
+			box:event("resync", { input = 1, down_ms = 3000, specs = DV })
+			c4.advance(20000)
+			lines = {}
+			action(env, "Diagnostics", { What = "Show the box's raw state in the Lua output" })
+			assert.truthy(logged("guard: ARMED, policy evidence, intent video on HDMI 1 (av, key input1)"))
+			assert.truthy(logged("guard: stops 1 (rung 4: 1, rung 5: 0, provisional: 0, held unexplained: 0), tries 1, "
+				.. "resumed 1 (confirmed 1)"))
+			assert.truthy(logged("HOLDING -> ARMED (resume landed)"))
+		end)
+
+		it("sends every write through the take-over's view of the queue, the guard's too: the raw queue is the "
+			.. "route builder's, the take-over's retry's, the clears' and the teardown's alone (K25, R 3.1)", function()
+			-- The source: every use of m.queue, by the function it is in.
+			local file = assert(io.open("src/hue_syncbox/driver.lua"))
+			local source = file:read("*a")
+			file:close()
+			local allowed = { ["route.build"] = true, ["tko.retry"] = true, ["route.set_wiring"] = true,
+				["route.forget"] = true, ["OnDriverDestroyed"] = true }
+			local current, uses = "the main chunk", {}
+			for line in (source .. "\n"):gmatch("([^\n]*)\n") do
+				current = line:match("^function ([%w_.:]+)%(") or line:match("^local function ([%w_]+)%(") or current
+				if not line:match("^%s*%-%-") and line:find("%f[%w_.]m%.queue%f[^%w_]") then
+					uses[#uses + 1] = current
+					assert.truthy(allowed[current], "m.queue used in " .. current .. ": " .. line)
+				end
+			end
+			assert.equal(6, #uses, table.concat(uses, ", "))
+			-- The run: no writer is handed the raw queue.
+			local raw, deps = nil, {}
+			local names = { "syncbox.queue", "syncbox.av", "syncbox.follow", "syncbox.programming", "syncbox.areas",
+				"syncbox.guard" }
+			for _, name in ipairs(names) do
+				package.preload[name] = function()
+					local mod = assert(loadfile("src/hue_syncbox/" .. name:gsub("%.", "/") .. ".lua"))()
+					local new = mod.new
+					mod.new = function(d, ...)
+						deps[name] = d
+						local o = new(d, ...)
+						if name == "syncbox.queue" then raw = o end
+						return o
+					end
+					return mod
+				end
+			end
+			local ok, err = pcall(function()
+				local env, c4, box = routed()
+				assert.truthy(raw)
+				for _, name in ipairs({ "syncbox.av", "syncbox.follow", "syncbox.areas" }) do
+					assert.is_not.equal(raw, deps[name].queue, name)
+				end
+				assert.is_not.equal(raw, deps["syncbox.programming"].queue())
+				assert.is_nil(deps["syncbox.guard"].queue)
+				-- The guard's resume goes through tko.set too: a code 16 on it is no take-over (K28).
+				local before = #puts(box)
+				box:event("resync", { input = 1, down_ms = 3000, specs = DV })
+				c4.advance(20000)
+				assert.same({ { mode = "video", syncActive = true } }, guard_puts(box, before))
+				assert.equal(1, #env.SyncBoxSettingsList() > 0 and 1 or 0)
+			end)
+			for _, name in ipairs(names) do
+				package.preload[name], package.loaded[name] = nil, nil
+			end
+			assert(ok, err)
 		end)
 	end)
 
