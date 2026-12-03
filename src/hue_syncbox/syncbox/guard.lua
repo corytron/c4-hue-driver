@@ -241,7 +241,7 @@ function guard.new(deps)
 	g.deps = deps
 	g.log = deps.log or require("common.log")
 	g.now = deps.now or function()
-		if type(C4) == "table" and type(C4.GetTime) == "function" then
+		if C4 ~= nil and type(C4.GetTime) == "function" then
 			return C4:GetTime()
 		end
 		return os.time() * 1000

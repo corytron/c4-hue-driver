@@ -171,6 +171,13 @@ follows it.
   scene` (#514).
 
 ### Fixed
+- The Hue Sync Box device now reaches the Hue Bridge on a real controller:
+  its hello lost the device's id, so the bridge ignored the box, showed no
+  stream label for it and could not hold the lamps through a sync pause.
+  The same cause made Periods read `No location is set in the project`
+  although the project has one (#584), made the box's timers count in whole
+  seconds, and kept the Hue Bridge's address sweep from running when mDNS
+  finds no bridge (#593).
 - Hue Sync Box: when the room the box follows is renamed in Composer, Status and Last Action show the new name at once, and a CD player's source sync mode reads Music (found by the house probes of stage 3, #557).
 - A Hue Light, zone light or room light that turns off no longer shows a
   huge negative number (Composer shows -1.07967e+09) as its brightness target

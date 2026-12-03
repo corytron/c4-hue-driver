@@ -475,7 +475,7 @@ end
 -- The sunset source --------------------------------------------------------
 
 local function default_now()
-	if type(C4) == "table" and type(C4.GetTime) == "function" then
+	if C4 ~= nil and type(C4.GetTime) == "function" then
 		local ok, t = pcall(C4.GetTime, C4)
 		if ok and num.finite(t) then
 			return t
@@ -485,7 +485,7 @@ local function default_now()
 end
 
 local function project_property(name)
-	if type(C4) ~= "table" or type(C4.GetProjectProperty) ~= "function" then
+	if C4 == nil or type(C4.GetProjectProperty) ~= "function" then
 		return nil
 	end
 	return C4:GetProjectProperty(name)

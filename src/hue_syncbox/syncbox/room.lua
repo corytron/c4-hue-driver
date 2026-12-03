@@ -303,7 +303,7 @@ local R = {}
 R.__index = R
 
 local function have_c4(name)
-	return type(C4) == "table" and type(C4[name]) == "function"
+	return C4 ~= nil and type(C4[name]) == "function"
 end
 
 function room.new(deps)

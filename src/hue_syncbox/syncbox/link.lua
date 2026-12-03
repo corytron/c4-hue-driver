@@ -212,7 +212,7 @@ local function syncing_text(v)
 end
 
 local function default_device_id()
-	if type(C4) == "table" and type(C4.GetDeviceID) == "function" then
+	if C4 ~= nil and type(C4.GetDeviceID) == "function" then
 		return C4:GetDeviceID()
 	end
 	return nil
