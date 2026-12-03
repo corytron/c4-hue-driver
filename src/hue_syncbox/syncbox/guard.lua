@@ -264,6 +264,7 @@ function guard.new(deps)
 	g.confirming = false
 	g.probation_until = nil
 	g.resuming = false
+	g.wrote = false
 	g.attempt = 0
 	g.tries = 0
 	g.next_try_at = nil
@@ -579,6 +580,23 @@ function G:_clear_runtime()
 	self.fast_active = false
 	self.sync_sig = nil
 	self.confirm_first, self.confirm_reads = nil, 0
+	self:_cancel_write()
+end
+
+-- Drops the guard's own resume write if one may still be queued (the queue resends it every
+-- couple of seconds until the box shows it): a release must not leave it going out. The answer of
+-- the dropped write is ignored (the attempt counter moved on above).
+function G:_cancel_write()
+	if not self.wrote then
+		return
+	end
+	self.wrote = false
+	if type(self.deps.cancel) == "function" then
+		local ok, err = pcall(self.deps.cancel)
+		if not ok then
+			self.log.warn("guard: cancel failed: %s", tostring(err))
+		end
+	end
 end
 
 local function release_line(self, reason, from, intent, detail, blocking)
@@ -758,6 +776,7 @@ function G:_written(fields, tag)
 		if self.state ~= guard.IDLE then
 			self:_release("policy_off")
 		end
+		self:_end_offer()
 		self.pending = nil
 		return
 	end
@@ -770,12 +789,21 @@ function G:_written(fields, tag)
 	self:_end_offer()
 	local reason = stop and "stop" or (names and "route") or "replaced"
 	self.pending = nil
+	-- K50: a same-input start that replaces a HOLDING hold leaves a window between its enqueue
+	-- and its PUT where the box is not syncing; the pending start carries the hold's mode so
+	-- view() stays dishonest-free there. It lives and dies with the pending start itself.
+	local carry = nil
+	if self.state == guard.HOLDING and self.intent and (reason == "route" or reason == "replaced")
+		and is_sync_mode(self.intent.mode) then
+		carry = self.intent.mode
+	end
 	if self.state ~= guard.IDLE then
 		self:_release(reason)
 	end
 	if start and not stop then
 		self.pending = {
 			origin = origin_of(tag), fields = fields, tag = tag, key = self:_key_now(), at = self.now(),
+			carry = carry,
 		}
 	end
 end
@@ -812,6 +840,7 @@ function G:_landed(fields, tag, ok, why)
 		if self.state ~= guard.IDLE then
 			self:_release("policy_off")
 		end
+		self:_end_offer()
 		self.pending = nil
 		return
 	end
@@ -892,6 +921,7 @@ function G:_observe(model, trace)
 		if self.state ~= guard.IDLE then
 			self:_release("policy_off")
 		end
+		self:_end_offer()
 		return
 	end
 	if self.state == guard.IDLE then
@@ -1376,7 +1406,15 @@ function G:_try_resume(model)
 	if self.win.reads < 2 or now - self.win.since < self:_stable_ms() then
 		return self:_set_blocking(gate(3, "settle", "Waiting for the picture to settle on " .. hdmi))
 	end
-	-- The moment of the write: gates 7 and 9.
+	-- The moment of the write: gates 8, 7 and 9.
+	local wkind, wkey = self:_wanted()
+	if wkind == "off" then
+		return self:_release("room_off")
+	elseif (wkind == "sync" and intent.key ~= wkey) or (wkind == "none" and intent.key ~= nil) then
+		return self:_release("route")
+	elseif wkind == "unknown" then
+		return self:_set_blocking(gate(8, "wanted", "Waiting to know where the room stands"))
+	end
 	if self.resuming then
 		return self:_set_blocking(gate(9, "queue", "Starting sync again"))
 	end
@@ -1401,6 +1439,7 @@ function G:_send_resume(model)
 	local mode = is_sync_mode(intent.mode) and intent.mode or mode_of(model) or "video"
 	local fields = { mode = mode, syncActive = true }
 	self.resuming = true
+	self.wrote = true
 	self.tries = self.tries + 1
 	self.try_times[#self.try_times + 1] = self.now()
 	self.counts.tries = self.counts.tries + 1
@@ -1467,7 +1506,15 @@ end
 -- Views, status, offers ----------------------------------------------------------------------------
 
 function G:view(model)
-	if type(model) ~= "table" or self.state ~= guard.HOLDING or not self.intent then
+	if type(model) ~= "table" then
+		return model
+	end
+	local mode
+	if self.state == guard.HOLDING and self.intent then
+		mode = self.intent.mode
+	elseif self.state == guard.IDLE and self.pending and self.pending.carry then
+		mode = self.pending.carry -- K50: the window between a same-input start's enqueue and its PUT
+	else
 		return model
 	end
 	local v = {}
@@ -1475,8 +1522,8 @@ function G:view(model)
 		v[k] = val
 	end
 	v.syncing = true
-	if is_sync_mode(self.intent.mode) then
-		v.mode = self.intent.mode
+	if is_sync_mode(mode) then
+		v.mode = mode
 	end
 	return v
 end
@@ -1611,6 +1658,7 @@ function G:_policy_changed()
 		if self.state ~= guard.IDLE then
 			self:_release("policy_off")
 		end
+		self:_end_offer()
 	end
 end
 

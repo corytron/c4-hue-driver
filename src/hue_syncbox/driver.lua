@@ -3326,6 +3326,7 @@ function route.build(timer)
 		end,
 		policy = route.policy, wiring = route.wiring, wanted = route.wanted,
 		send = function(fields, tag, cb) return m.tq:set(fields, tag, cb) end,
+		cancel = function() return m.tq:cancel_kind("guard") end,
 		target = function() return m.tq:target() end,
 		takeover = function() return st.take ~= nil end,
 		hurry = function(ms, through)

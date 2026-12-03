@@ -247,6 +247,7 @@ function entertainment.new(ctx)
 		restores = {},    -- area id -> { area (a view), lamps, timer } waiting to go out
 		stopped = {},     -- area id -> ctx.now() at the stop this module saw, until the stream returns (#586)
 		capped = {},      -- area id -> true once the keep's cap timer fired (#586)
+		pending = {},     -- area id -> ctx.now() of the first leaving lamp report while the area read active and kept (#586)
 		keeps = {},       -- area id -> true while this module holds the lamps of a kept area (#586)
 		keep_timers = {}, -- area id -> the cap's timer (#586)
 		fetched = false,  -- a fetch_all has succeeded since load
@@ -357,8 +358,13 @@ end
 -- it keeps the area.
 function entertainment:kept(area_id)
 	local area = area_id ~= nil and self.by_id[area_id] or nil
-	local at = self.stopped[area_id]
-	if not area or area.status == "active" or at == nil or self.capped[area_id] then
+	if not area or self.capped[area_id] then
+		return false
+	end
+	-- An area that still reads active is kept only from a lamp's leaving report
+	-- that came before the area's own stop (keeps_lamp's `leaving`, #586).
+	local at = area.status == "active" and self:pending_since(area_id) or self.stopped[area_id]
+	if at == nil or (area.status == "active" and self.pending[area_id] == nil) then
 		return false
 	end
 	if self.ctx.now() - at >= entertainment.KEEP_CAP_S then
@@ -386,7 +392,7 @@ function entertainment:arm_cap(id)
 		mine = timer
 		self.keep_timers[id] = timer
 	else
-		self.ctx.log.warn("entertainment: no timer for the keep of an area: %s; it ends at the next check",
+		self.ctx.log.warn("entertainment: no timer for the keep of an area: %s; it is released at the next check",
 			util.echo(ok and "none" or timer, util.LOG_MAX))
 	end
 end
@@ -411,18 +417,43 @@ function entertainment:end_keep(id, forget)
 		pcall(timer.Cancel, timer)
 	end
 	self.keeps[id] = nil
-	if forget then
+	self.pending[id] = nil  -- a leaving report counts for this keep only, never a later stop's
+	local area = self.by_id[id]
+	if forget or (area and area.status == "active") then
 		self.stopped[id], self.capped[id] = nil, nil
 	end
 end
 
+-- The time of an area's pending keep, or nil. A pending older than the cap
+-- is stale (the lamps streamed again, or the box stopped keeping, and the
+-- area never stopped): it is dropped, so a later real stop starts its own.
+function entertainment:pending_since(id)
+	local at = self.pending[id]
+	if at ~= nil and self.ctx.now() - at >= entertainment.KEEP_CAP_S then
+		self.pending[id] = nil
+		return nil
+	end
+	return at
+end
+
 -- True while a kept area holds the lamp: lights.lua keeps such a lamp's model
 -- streaming (and remembers the area's keep here).
-function entertainment:keeps_lamp(rid)
+-- `leaving` (lights.lua's hold_stream, a "normal" report of a lamp that
+-- streamed) also counts an area that still reads active while its box says
+-- keeping: that report may come before, or in the container of, the area's
+-- inactive status. The area is then pending from now, and its cap runs from here.
+function entertainment:keeps_lamp(rid, leaving)
 	for _, id in ipairs(sorted_keys(self.by_id)) do
-		if contains(self.by_id[id].lamps, rid) and self:kept(id) then
-			self:track_keep(id)
-			return true
+		local area = self.by_id[id]
+		if contains(area.lamps, rid) then
+			if leaving and area.status == "active" and self:pending_since(id) == nil
+				and not self.capped[id] and self:keeping(id) then
+				self.pending[id] = self.ctx.now()
+			end
+			if self:kept(id) then
+				self:track_keep(id)
+				return true
+			end
 		end
 	end
 	return false
@@ -583,10 +614,13 @@ function entertainment:transition(area, started)
 		self:keep_lamps(area)
 	else
 		self.ctx.log.info("entertainment: %s stopped syncing", area.name)
+		local held, since = self.keeps[area.id], self:pending_since(area.id)
 		self:end_keep(area.id, true)
-		self.stopped[area.id] = self.ctx.now()
+		self.stopped[area.id] = since or self.ctx.now()  -- a pending keep's cap runs from its first report
 		if self:kept(area.id) then
 			self:track_keep(area.id)
+		elseif held then
+			self.keeps[area.id] = true  -- the next check releases the lamps it held
 		end
 	end
 	self:protect("on_stream", self.ctx.on_stream, view(area), started)
@@ -624,6 +658,10 @@ end
 -- keeps its sync through the pause); its keep ends by the box's word, by the
 -- cap's timer or by the stream's return, each of which checks again.
 function entertainment:check_restores()
+	if self:release_ended() > 0 then
+		self:settle()  -- settle checks again
+		return
+	end
 	for _, id in ipairs(sorted_keys(self.restores)) do
 		local restore = self.restores[id]
 		local waiting = self:kept(id)

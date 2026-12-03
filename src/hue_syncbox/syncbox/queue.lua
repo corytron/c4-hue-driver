@@ -610,6 +610,26 @@ function Q:clear(why)
 	self:_report(ended)
 end
 
+-- Drops only the waiting writes whose tag is a table with `kind` (the Resume Guard's own write,
+-- #586); an answer in flight is left to finish, and nothing else is touched. Returns how many.
+function Q:cancel_kind(kind, why)
+	local ended, n = {}, 0
+	for _, e in ipairs({ unpack(self.entries) }) do
+		if type(e.tag) == "table" and e.tag.kind == kind then
+			self:_end(e, ended, false, why or queue.CANCELLED)
+			n = n + 1
+		end
+	end
+	if #self.entries == 0 then
+		self:_disarm("coalesce")
+		self:_disarm("retry")
+		self:_disarm("wait")
+		self.dirty = false
+	end
+	self:_report(ended)
+	return n
+end
+
 function Q:stop()
 	self.stopped = true
 	self.entries = {}

@@ -55,7 +55,8 @@ describe("bridge.lights while lamps stream (#514)", function()
 			return "another app"
 		end
 		-- The lamps a kept area holds, by rid (#586).
-		function e:keeps_lamp(rid)
+		function e:keeps_lamp(rid, leaving)
+			self.asked = { rid = rid, leaving = leaving }
 			return self.kept[rid] == true
 		end
 		return e
@@ -487,6 +488,12 @@ describe("bridge.lights while lamps stream (#514)", function()
 			assert.equal(1, ent.settles)
 			assert.is_true(L.held[LIVING])
 			assert.is_true(saw_log("reads normal while its area is kept"))
+		end)
+
+		it("asks keeps_lamp as a leaving lamp, so an area still reading active can hold it", function()
+			streaming_lamp()
+			light_event({ mode = "normal" })
+			assert.same({ rid = LIVING, leaving = true }, ent.asked)
 		end)
 
 		it("still tells the device what else the event carried, with no streaming field and no label", function()

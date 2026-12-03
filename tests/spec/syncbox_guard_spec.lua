@@ -75,6 +75,7 @@ describe("syncbox/guard.lua (#586)", function()
 				hs.sent[#hs.sent + 1] = { fields = fields, tag = tag, cb = cb, at = c4.now_ms }
 				return hs.send_result, hs.send_why
 			end,
+			cancel = function() hs.cancels = (hs.cancels or 0) + 1 end,
 			target = function() return hs.tgt end,
 			takeover = function() return hs.takeover_now end,
 			hurry = function(ms, through) hs.hurries[#hs.hurries + 1] = { ms = ms, through = through } end,
@@ -1818,6 +1819,86 @@ describe("syncbox/guard.lua (#586)", function()
 		end)
 	end)
 
+	describe("a release drops the guard's queued write (#586)", function()
+		it("room_off after a resume was sent cancels it; none sent means no cancel", function()
+			arm()
+			read({}, 1000)
+			g:observe(h.last) -- nothing sent yet
+			assert.is_nil(h.cancels)
+			resync_stop({ specs = DV })
+			read_until_sent(stopped({ specs = DV }), 1)
+			assert.equals(1, #h.sent)
+			h.kind, h.key = "off", nil
+			read(stopped({ specs = DV }), 1000)
+			assert.equals("room_off", g:status().reason)
+			assert.equals(1, h.cancels)
+			h.ack(1, false, "cancelled") -- the queue's late answer is ignored
+			assert.equals("IDLE", g:status().state)
+			assert.equals(1, #h.sent)
+		end)
+
+		it("route, input_changed and a failing cancel dependency all release cleanly", function()
+			arm()
+			resync_stop({ specs = DV })
+			read_until_sent(stopped({ specs = DV }), 1)
+			h.deps.cancel = function() error("cancel broke") end
+			h.kind, h.key = "sync", "input2"
+			read(stopped({ specs = DV }), 1000)
+			assert.equals("route", g:status().reason)
+			assert.equals("IDLE", g:status().state)
+		end)
+	end)
+
+	describe("gate 8 at the moment of the write (K39)", function()
+		it("an unknown plan holds the intent but blocks the write until the key reads again", function()
+			arm()
+			resync_stop({ specs = DV })
+			h.kind, h.key = "unknown", nil
+			for _ = 1, 8 do read(stopped({ specs = DV }), 1000) end
+			assert.equals(0, #h.sent)
+			assert.equals("HOLDING", g:status().state)
+			assert.equals("wanted", g:status().blocking_id)
+			h.kind, h.key = "sync", "input1"
+			read_until_sent(stopped({ specs = DV }), 1, 6)
+			assert.equals(1, #h.sent)
+		end)
+	end)
+
+	describe("Leave it clears a standing offer (#586)", function()
+		local function offered()
+			arm()
+			read(stopped(), 1000)
+			read(stopped(), 1000)
+			resync_stop({ specs = DV })
+			for _ = 1, 40 do
+				if g:status().offer then return end
+				read(stopped({ specs = DV }), 5000)
+			end
+		end
+
+		for _, how in ipairs({ "policy_changed", "observe", "written", "landed" }) do
+			it("ends it on " .. how, function()
+				h.pol = "unless_stopped"
+				offered()
+				if not g:status().offer then
+					g:_release("unexplained")
+				end
+				assert.truthy(g:status().offer)
+				h.pol = "off"
+				if how == "policy_changed" then
+					g:policy_changed()
+				elseif how == "observe" then
+					read({}, 1000)
+				elseif how == "written" then
+					g:written({ hdmiSource = "input2" }, "x")
+				else
+					g:landed({ hdmiSource = "input2" }, "x", true)
+				end
+				assert.is_nil(g:status().offer)
+			end)
+		end
+	end)
+
 	describe("gate 7: the queue's own pending writes", function()
 		it("waits while the queue holds a stop or an opposing write", function()
 			arm()
@@ -2858,6 +2939,118 @@ describe("syncbox/guard.lua (#586)", function()
 			read({ specs = DV })
 			read(stopped({ specs = DV }), 2000)
 			assert.is_true(g:status().provisional, "outside probation a stop gets the provisional hold")
+		end)
+	end)
+
+	-- K50: a same-input SET_INPUT during a hold, between its enqueue and its PUT ----------------------------
+
+	describe("K50: the carry of a same-input start over a hold", function()
+		local same_input = function() return { hdmiSource = "input1", mode = "video", syncActive = true } end
+		local tag = { kind = "programming", command = "Set Input" }
+
+		-- HOLDING (classified), then the same-input start enqueued: IDLE with a pending start.
+		local function window()
+			arm()
+			local m = resync_stop({ specs = DV })
+			local fields = same_input()
+			g:written(fields, tag)
+			return m, fields
+		end
+
+		it("keeps the view held while the start waits for its PUT", function()
+			local m = window()
+			assert.equals("IDLE", g:status().state)
+			assert.is_true(g:status().pending)
+			local v = g:view(m)
+			assert.is_true(v.syncing, "no Sync Stopped blip in the window")
+			assert.equals("video", v.mode)
+			assert.equals(m.input, v.input)
+			assert.is_false(m.syncing, "the model itself is untouched")
+			local m2 = read(stopped({ specs = DV }), 50)
+			assert.is_true(g:view(m2).syncing, "a read in the window keeps the hold")
+		end)
+
+		it("ends when the start lands: ARMED shows the model itself", function()
+			local _, fields = window()
+			g:landed(fields, tag, true)
+			assert.equals("ARMED", g:status().state)
+			local m = read({}, 50)
+			assert.equals(m, g:view(m))
+			local m2 = stopped({})
+			assert.equals(m2, g:view(m2))
+		end)
+
+		it("ends when the start did not land", function()
+			local m, fields = window()
+			g:landed(fields, tag, false, "refused")
+			assert.is_false(g:view(m).syncing)
+			assert.is_false(g:status().pending)
+		end)
+
+		it("ends when the queue refused the write", function()
+			local m, fields = window()
+			g:refused(fields, tag)
+			assert.is_false(g:view(m).syncing)
+		end)
+
+		it("ends with a stop write, which replaces the pending start", function()
+			local m = window()
+			g:written({ syncActive = false }, { kind = "programming", command = "Stop Sync" })
+			assert.is_false(g:view(m).syncing)
+		end)
+
+		it("ends when a pending start nobody answered is forgotten (PENDING_MAX_MS)", function()
+			local m = window()
+			read(stopped({ specs = DV }), guard.CONSTANTS.PENDING_MAX_MS - 1000)
+			assert.is_true(g:view(m).syncing, "still pending just before the limit")
+			local m2 = read(stopped({ specs = DV }), 2000)
+			assert.is_false(g:view(m2).syncing)
+			assert.is_false(g:status().pending)
+		end)
+
+		it("ends with a reset", function()
+			local m = window()
+			g:reset("reset")
+			assert.is_false(g:view(m).syncing)
+		end)
+
+		it("ends when a read shows the start (the box syncs again)", function()
+			window()
+			local m = read({}, 50)
+			assert.equals("ARMED", g:status().state)
+			assert.equals(m, g:view(m))
+		end)
+
+		it("is not carried after a release from ARMED", function()
+			arm()
+			read({}, 2000)
+			g:written(same_input(), tag)
+			assert.equals("IDLE", g:status().state)
+			local m = stopped({})
+			assert.equals(m, g:view(m), "no hold, no carry")
+		end)
+
+		it("is not carried for a release that is not a route or a replacement", function()
+			arm()
+			local m = resync_stop({ specs = DV })
+			g:written({ syncActive = false }, { kind = "programming", command = "Stop Sync" })
+			g:written(same_input(), tag)
+			assert.is_false(g:view(m).syncing, "a stop released the hold; the later start carries nothing")
+		end)
+
+		it("is not carried when a route write names a source without starting", function()
+			arm()
+			local m = resync_stop({ specs = DV })
+			g:written({ hdmiSource = "input2" }, tag)
+			assert.equals("IDLE", g:status().state)
+			assert.is_false(g:status().pending)
+			assert.is_false(g:view(m).syncing)
+		end)
+
+		it("a numbers-only write in the window keeps the carry", function()
+			local m = window()
+			g:written({ intensity = "high" }, { kind = "programming", command = "Set Intensity" })
+			assert.is_true(g:view(m).syncing)
 		end)
 	end)
 

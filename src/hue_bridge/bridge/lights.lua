@@ -986,12 +986,12 @@ end
 
 -- True while a kept area holds the lamp (ent:keeps_lamp, pcall-wrapped): false
 -- without the entertainment module, without that call, or when it raises.
-function lights:keeps_lamp(rid)
+function lights:keeps_lamp(rid, leaving)
 	local ent = self:entertainment()
 	if not ent or type(ent.keeps_lamp) ~= "function" then
 		return false
 	end
-	local ok, kept = pcall(ent.keeps_lamp, ent, rid)
+	local ok, kept = pcall(ent.keeps_lamp, ent, rid, leaving)
 	if not ok then
 		self.ctx.log.warn("lights: entertainment keeps_lamp failed: %s", tostring(kept))
 		return false
@@ -1006,7 +1006,7 @@ end
 -- that says streaming or normal otherwise ends a hold. True when the lamp is
 -- held now.
 function lights:hold_stream(rid, old, model)
-	if model.streaming == false and old ~= nil and old.streaming == true and self:keeps_lamp(rid) then
+	if model.streaming == false and old ~= nil and old.streaming == true and self:keeps_lamp(rid, true) then
 		model.streaming = true
 		self.held[rid] = true
 		self.ctx.log.debug("lights: %s reads normal while its area is kept: it keeps reading as streaming", tostring(rid))

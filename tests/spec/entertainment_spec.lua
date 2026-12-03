@@ -909,7 +909,7 @@ describe("bridge.entertainment", function()
 				if model then
 					local before = copy(model)
 					hue_model.update(model, item)
-					if model.streaming == false and before.streaming == true and e:keeps_lamp(item.id) then
+					if model.streaming == false and before.streaming == true and e:keeps_lamp(item.id, true) then
 						model.streaming = true
 						held[item.id] = true
 					elseif item.mode == "streaming" then
@@ -1085,6 +1085,123 @@ describe("bridge.entertainment", function()
 			e:keeping_changed()
 			assert.same({ sorted(E.tv_lamps) }, handed)
 			assert.same({ 3000 }, armed())
+		end)
+
+		-- A lamp's "normal" report that comes before the area's inactive status, or
+		-- in the same container (lights:on_container runs first).
+		local function early_normal(same_container)
+			kstart()
+			keep("tv", true)
+			local lamps = decode(E.events.lamp_mode(E.tv_lamps, "normal"))
+			local area = decode(E.events.area_status("tv", "inactive"))
+			if same_container then
+				local merged = lamps[1]
+				for _, item in ipairs(area[1].data) do
+					merged.data[#merged.data + 1] = item
+				end
+				lights_take_held(merged)
+				e:on_container(merged)
+			else
+				for _, container in ipairs(lamps) do
+					lights_take_held(container)
+					e:on_container(container)
+				end
+				for _, container in ipairs(area) do
+					lights_take_held(container)
+					e:on_container(container)
+				end
+			end
+		end
+
+		for _, same in ipairs({ false, true }) do
+			local where = same and "in the same container as" or "before"
+			it("keeps a lamp whose normal report comes " .. where .. " the area's inactive status", function()
+				early_normal(same)
+				assert.is_true(e:kept(E.area_rids.tv))
+				assert.same({}, puts)
+				assert.same({}, handed)
+				for _, key in ipairs(E.tv_lamps) do
+					assert.is_true(e:is_streaming(E.rids[key]), key)
+					assert.is_true(held[E.rids[key]], key)
+				end
+				assert.same({ 25000 }, armed(), "the cap's timer, no restore")
+				keep("tv", false)
+				e:keeping_changed()
+				assert.same({ sorted(E.tv_lamps) }, handed)
+				assert.same({ 3000 }, armed())
+			end)
+
+			it("flips a lamp as today when the box does not keep, " .. where .. " the inactive status", function()
+				kstart()
+				keep("tv", false)
+				local lamps = decode(E.events.lamp_mode(E.tv_lamps, "normal"))
+				for _, container in ipairs(lamps) do
+					lights_take_held(container)
+					e:on_container(container)
+				end
+				for _, key in ipairs(E.tv_lamps) do
+					assert.is_false(e:is_streaming(E.rids[key]), key)
+				end
+				assert.same({}, handed)
+			end)
+		end
+
+		it("ends an early keep at the cap when the area never reads inactive", function()
+			kstart()
+			keep("tv", true)
+			for _, container in ipairs(decode(E.events.lamp_mode(E.tv_lamps, "normal"))) do
+				lights_take_held(container)
+				e:on_container(container)
+			end
+			assert.is_true(e:kept(E.area_rids.tv))
+			clock = clock + 25
+			assert.is_true(fire_ms(25000))
+			assert.is_false(e:kept(E.area_rids.tv))
+			assert.same({ sorted(E.tv_lamps) }, handed)
+			for _, key in ipairs(E.tv_lamps) do
+				assert.is_false(e:is_streaming(E.rids[key]), key)
+			end
+		end)
+
+		it("a later real stop still keeps after an early leaving report that was never followed by a stop", function()
+			kstart()
+			keep("tv", true)
+			for _, container in ipairs(decode(E.events.lamp_mode(E.tv_lamps, "normal"))) do
+				lights_take_held(container)
+				e:on_container(container)
+			end
+			kevent(E.events.lamp_mode(E.tv_lamps, "streaming"))
+			clock = clock + 3600
+			fire_ms(25000)
+			keep("tv", true)
+			kstop()
+			assert.is_true(e:kept(E.area_rids.tv), "real stop an hour later keeps")
+		end)
+
+		it("releases the held lamps at a later check when the cap's timer could not be created", function()
+			e = new_e({
+				keeping = function(id) return keeps[id] == true end,
+				now = function() return clock end,
+				set_timer = function(ms, fn)
+					if ms == 25000 then
+						return nil
+					end
+					return set_timer(ms, fn)
+				end,
+			})
+			fetch()
+			kstart()
+			keep("tv", true)
+			kstop()
+			assert.is_true(e:kept(E.area_rids.tv))
+			assert.is_true(saw("it is released at the next check"))
+			clock = clock + 25
+			e:check_restores()
+			assert.same({ sorted(E.tv_lamps) }, handed)
+			for _, key in ipairs(E.tv_lamps) do
+				assert.is_false(e:is_streaming(E.rids[key]), key)
+			end
+			assert.same({ 3000 }, armed(), "the put-back armed")
 		end)
 
 		it("does not put the lamps back for a flap, and not flip them: the stream returns within the keep", function()
