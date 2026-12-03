@@ -68,9 +68,9 @@ describe("C4 is userdata on the controller (#593)", function()
 			GetProjectProperty = function(_, name)
 				asked[#asked + 1] = name
 				if name == "Latitude" then
-					return "40.0"
+					return "51.5"
 				elseif name == "Longitude" then
-					return "-75.0"
+					return "0.0"
 				end
 				return nil
 			end,
@@ -78,7 +78,17 @@ describe("C4 is userdata on the controller (#593)", function()
 		})
 		package.loaded["syncbox.periods"] = nil
 		local periods = require("syncbox.periods")
-		local s = periods.new_sunset({ log = { info = function() end } })
+		-- A UTC zone, so the spec does not depend on the runner's time zone.
+		local utc = {
+			date_of = function(ms)
+				local t = os.date("!*t", math.floor(ms / 1000))
+				return t.year, t.month, t.day, t.hour, t.min
+			end,
+			ms_of = function(y, m, d, hour, min)
+				return ((periods.days_from_civil(y, m, d) * 24 + hour) * 60 + min) * 60000
+			end,
+		}
+		local s = periods.new_sunset({ zone = utc, log = { info = function() end } })
 		local at, why = s.at(2025, 12, 4)
 		assert.is_nil(why)
 		assert.is_number(at)
