@@ -7,8 +7,20 @@ keep their history too; where they and this page disagree about the
 present, this page and the code win. Brought up to date on 2026-11-13
 (#478).
 
-## Now (2026-11-17)
+## Now (2026-12-03)
 
+- **2.0 "Luthen" beta 5, build 733** (2026-12-03; beta 4 plus #586, PR
+  #587): the **Resume Guard**. A sync Control4 started survives the box's
+  HDMI resyncs (SDR/HDR, frame rate, a screensaver, a receiver changing
+  input) and is resumed with one write; a person's stop, Room Off and Do
+  not sync never are; an unexplained stop is offered back as Resume Sync
+  Now. New property When Sync Ends By Itself, row Sync Interruptions,
+  variable SYNC_INTERRUPTED, events 13 to 15; the bridge holds the lamps'
+  label and its put-back for up to 25 s (`docs/syncbox-resync-design.md`).
+  No capabilities change: one System Manager reboot covers beta 4 and 5.
+  It is the house's desired state. Still to do with the owner: the
+  probe's two visits (contract 13.2), which settle the constants and the
+  default (13.4); the #584 Periods read after the reboot.
 - **2.0 "Luthen" beta 4, build 723** (2026-11-17; beta 3, build 719, plus the probe fixes of PR #580): stages 3 and 4 of #514
   on top of beta 2. Stage 3 (#557, PR #558): routing through the box in
   every wiring (in line, behind a receiver, a receiver's second output with
