@@ -9,6 +9,15 @@ present, this page and the code win. Brought up to date on 2026-11-13
 
 ## Now (2026-12-03)
 
+- **2.0 "Luthen" beta 6, build 739** (2026-12-03; beta 5 plus #593, PR
+  #594): on the controller `C4` is userdata, and eight checks that it was a
+  table were always false there. Fixed: the sync box's hello carries its
+  device id again (the bridge dropped it, so no stream label and no lamp
+  hold during a pause), Periods reads the project's location (#584, to be
+  confirmed on the house), the box's clocks use `C4:GetTime()`, timers and
+  transfers are cancelled whatever their type, and the bridge's address
+  sweep can run. Desired state for the house; the test day (checklist
+  section U, the probe of `docs/syncbox-resync-design.md` 13) runs on it.
 - **2.0 "Luthen" beta 5, build 733** (2026-12-03; beta 4 plus #586, PR
   #587): the **Resume Guard**. A sync Control4 started survives the box's
   HDMI resyncs (SDR/HDR, frame rate, a screensaver, a receiver changing
