@@ -12,7 +12,9 @@
 #            routing-inline, routing-onein, routing-receiver, routing-second
 #            and routing-faults; and stage4 (#568), which is programming,
 #            buttons, periods, offers, area-name and takeover; each also by
-#            its own name (default all)
+#            its own name; resync (#586), which is resync-inline,
+#            resync-stops, resync-av, resync-receiver, resync-second and
+#            resync-bridge (default all)
 #   --trace  print every HTTPS exchange of the transport
 #   --keep   keep the temporary directory (the fakes' logs, the drivers')
 #
@@ -34,7 +36,14 @@
 #      0A1B2C3D4E66, routing-faults HSB2 0A1B2C3D4E68; and each suite of
 #      stage 4 (#568) with its HSB2: programming 0A1B2C3D4E69, buttons
 #      0A1B2C3D4E6A, periods 0A1B2C3D4E6B, offers 0A1B2C3D4E6C, area-name
-#      0A1B2C3D4E6D, takeover 0A1B2C3D4E6E. One fake per group keeps a busy
+#      0A1B2C3D4E6D, takeover 0A1B2C3D4E6E; and each Resume Guard suite (#586):
+#      resync-inline, resync-stops and resync-av HSB2 0A1B2C3D4E70 to 72,
+#      resync-receiver HSB2_behind_receiver 0A1B2C3D4E73, resync-second
+#      HSB2_second_output 0A1B2C3D4E74, resync-bridge HSB2 0A1B2C3D4E75 (the
+#      Hue Bridge driver and a Hue Light run in the same process). Those
+#      fakes run at --time-scale RESYNC_FAKE_TIME_SCALE (0.001): the box's
+#      clock moves only by the harness's "advance" events, in step with the
+#      driver's. One fake per group keeps a busy
 #      group from slowing another's answers past the scaled timeouts;
 #   3. lua5.1 tests/e2e/syncbox_e2e.lua with that environment (E2E_*) and
 #      TZ=UTC (the periods suite's clock times), once per group, the groups
@@ -52,6 +61,9 @@
 #   FAKE_TIME_SCALE  the fake's --time-scale (default 10: its 30 s restart
 #                    takes 3 s; the pairing window is held open longer, see
 #                    the Lua script)
+#   RESYNC_FAKE_TIME_SCALE  the fake's --time-scale for the resync-* groups
+#                    (default 0.001: the box's clock only moves when the
+#                    harness advances it)
 #   JOBS             how many groups run at once (default: nproc; 1 runs
 #                    them one after the other)
 set -euo pipefail
@@ -143,7 +155,8 @@ cp src/hue_syncbox/certs/decoy.pem "$WORK/archive/certs/decoy.pem"
 # its own (tools/fakebox.py serve, its state directory, every port the
 # system's pick), so that no fake serves two groups at once.
 SUITE_GROUPS=("pinning,flows,faults,devhooks,models" routing-inline routing-onein routing-receiver routing-second
-	routing-faults programming buttons periods offers area-name takeover)
+	routing-faults programming buttons periods offers area-name takeover resync-inline resync-stops resync-av
+	resync-receiver resync-second resync-bridge)
 GROUP_BOXES=(
 	"HSB2:0A1B2C3D4E5F HSB2:0A1B2C3D4E60 HSB1:0A1B2C3D4E61 HSB3:0A1B2C3D4E62 HSB3_standalone:0A1B2C3D4E63"
 	"HSB2:0A1B2C3D4E64"
@@ -157,9 +170,22 @@ GROUP_BOXES=(
 	"HSB2:0A1B2C3D4E6C"
 	"HSB2:0A1B2C3D4E6D"
 	"HSB2:0A1B2C3D4E6E"
+	"HSB2:0A1B2C3D4E70"
+	"HSB2:0A1B2C3D4E71"
+	"HSB2:0A1B2C3D4E72"
+	"HSB2_behind_receiver:0A1B2C3D4E73"
+	"HSB2_second_output:0A1B2C3D4E74"
+	"HSB2:0A1B2C3D4E75"
 )
 # The name each group's own box goes by in E2E_ROUTING (none for the first).
-ROUTING_NAMES=("" inline onein receiver second faults programming buttons periods offers area takeover)
+ROUTING_NAMES=("" inline onein receiver second faults programming buttons periods offers area takeover
+	resync_inline resync_stops resync_av resync_receiver resync_second resync_bridge)
+# The fake's --time-scale of a group (scale_of: FAKE_TIME_SCALE). The Resume
+# Guard's groups (#586) run the box's clock at 0.001: it moves only by the
+# harness's "advance" events, in step with the driver's fake clock, so a
+# resync of 3 s lasts 3 s of the driver's time and no wall time (a clock
+# running ahead would end it between two reads, or never show it).
+RESYNC_FAKE_TIME_SCALE="${RESYNC_FAKE_TIME_SCALE:-0.001}"
 STAGE4_SUITES=" programming buttons periods offers area-name takeover "
 
 # The suites of a group that --only names ("routing" names every routing-*).
@@ -175,7 +201,8 @@ wanted_in() {
 		IFS=',' read -r -a items <<<"$ONLY"
 		for item in "${items[@]}"; do
 			if [[ "$item" == "$suite" || ("$item" == routing && "$suite" == routing-*) ||
-				("$item" == stage4 && "$STAGE4_SUITES" == *" $suite "*) ]]; then
+				("$item" == stage4 && "$STAGE4_SUITES" == *" $suite "*) ||
+				("$item" == resync && "$suite" == resync-*) ]]; then
 				out+="${out:+,}$suite"
 				break
 			fi
@@ -226,10 +253,17 @@ if [[ ${#RAN[@]} -eq 0 ]]; then
 	exit 2
 fi
 
+scale_of() {
+	case "${SUITE_GROUPS[$1]}" in
+	resync-*) printf '%s' "$RESYNC_FAKE_TIME_SCALE" ;;
+	*) printf '%s' "$FAKE_TIME_SCALE" ;;
+	esac
+}
+
 # The fakes of the groups that run, all at once.
 declare -A FAKE_OF
 for i in "${RAN[@]}"; do
-	serve_args=(serve --port 0 --control-port 0 --cert-base "$WORK/ca" --time-scale "$FAKE_TIME_SCALE")
+	serve_args=(serve --port 0 --control-port 0 --cert-base "$WORK/ca" --time-scale "$(scale_of "$i")")
 	for box in ${GROUP_BOXES[$i]}; do
 		serve_args+=(--box "$box")
 	done
@@ -283,7 +317,7 @@ run_group() {
 		E2E_ROUTING="$routing" \
 		E2E_FAKEBOX="$(fakebox_of "$n")" \
 		E2E_TIME_SCALE="$TIME_SCALE" \
-		E2E_FAKE_TIME_SCALE="$FAKE_TIME_SCALE" \
+		E2E_FAKE_TIME_SCALE="$(scale_of "$n")" \
 		E2E_ONLY="$list" \
 		E2E_TRACE="$TRACE" \
 		E2E_LOG="$WORK/driver-$n.log" \

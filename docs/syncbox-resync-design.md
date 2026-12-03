@@ -5,7 +5,7 @@ The coordinator's contract for issue #586 (part of #514), written on
 `feature/resync-hold-586`, and revised the same day after two adversarial
 reviews (correctness and attribution, feasibility and evidence). Every
 finding of the reviews is resolved in the text below or answered in the
-Review log (section 18). Status: **contract; nothing is built.** Every
+Review log (section 18). Status: **built on branch `feature/resync-hold-586` (PR #587), awaiting the owner's probe visits and the house test.** Every
 builder works against this text; a change goes through the coordinator.
 
 It builds on the 2.0 design ([`hdmi-sync-design.md`](hdmi-sync-design.md) 5.2
@@ -233,7 +233,11 @@ pending start ends one of these ways:
 not syncing), so a stop plan during a hold may enqueue nothing and clear
 nothing. Therefore the guard also asks the wiring's `wanted()` on every
 read, not only at resume: a key that changed, or a plan that is off, releases
-the intent at that read (3.5). The opposite hole, a start plan skipped
+the intent at that read (3.5). A release never relies on a later write to
+supersede a guard write still queued: every release, and every reset, also
+cancels the guard's own queued write through its `cancel` dependency (only
+writes tagged `{kind="guard"}`), so a resume retried by the queue cannot
+land after the guard let the intent go (review, 2026-12-03). The opposite hole, a start plan skipped
 because the box already shows it, is closed by adoption (3.8).
 
 **Lint.** A spec fixes the one fact the attribution rests on: `m.queue`
@@ -469,7 +473,10 @@ a value the box reports as "no signal" does not.
    progress (`tko`'s `st.take`: `tko.set` cancels a take-over that is not yet
    retrying for any newer write, so a guard write must wait).
 7. The queue's `target()` holds no pending stop or opposing write.
-8. `wanted()` equals the intent (the table above).
+8. `wanted()` equals the intent (the table above), asked again at the moment
+   of the write. `unknown` keeps the intent for `UNKNOWN_MS` but never
+   writes: the resume waits until `wanted()` reads the intent's key again
+   (review, 2026-12-03).
 9. No guard write is pending (`resuming`; identical writes do not conflict in
    the queue, so duplicates would queue up), and the try and budget clocks
    allow it.
@@ -1521,6 +1528,17 @@ R-15):
   applied.
 - **R-15** (provisional holds keep `keeping` 1 with no new row text, 3.2
   and 3.3; G's tests wait for F, 16): verifier: applied.
+
+**Build review (2026-12-03).** Six lens reviewers read the built branch;
+each finding was checked by an adversarial verifier. Confirmed and fixed:
+B-1 a release left the guard's resume retrying in the queue (3.1, the
+`cancel` dependency); B-2 a resume could be written while `wanted()` read
+`unknown` (gate 8); B-3 a lamp whose `normal` report reached the bridge
+before its area's stop missed the keep (7.5); B-4 a keep whose cap timer
+could not be armed never ended (7.5); B-5 (from the end-to-end suite) a
+standing Resume Sync Now offer survived "Leave it" (7.4). Refused: the
+resume mode falling back to `video` (it needs a model with no mode, which
+a sync never has).
 
 ## Sources
 
