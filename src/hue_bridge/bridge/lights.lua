@@ -37,7 +37,9 @@
 --
 -- Since 2.0 (#514) a lamp can stream (an entertainment area syncs it with a
 -- TV): the section "Lamps that stream" below has the rules
--- (docs/hdmi-sync-stage1-design.md §4.5).
+-- (docs/hdmi-sync-stage1-design.md §4.5). Since 2.0 beta 5 (#586) a lamp of an
+-- area that a sync box keeps through an HDMI resync keeps reading as
+-- streaming for a few seconds (docs/syncbox-resync-design.md §7.5).
 
 local hue_model = require("bridge.hue_model")
 local registry = require("bridge.registry")
@@ -184,6 +186,9 @@ lights.RESOURCES = {
 --                            (lamp_mode) before that lamp's HUE_STATE, settled
 --                            once per event container and per fetch (settle),
 --                            and asked for the stream label (stream_label).
+--                            Since #586 also asked keeps_lamp(rid) (the lamp is
+--                            held by a kept area) and told release_stream(rids)
+--                            by it (see "Lamps that stream").
 --                            Optional: without it none of those calls happen.
 function lights.new(ctx)
 	ctx = ctx or {}
@@ -222,6 +227,7 @@ function lights.new(ctx)
 		book = nil,                -- ROOMS_AUTO_KEY as read (room_book), nil until first used or after load()
 		book_dirty = false,        -- the book changed since it was written
 		skip_cache = nil,          -- inside on_container(): false, then the skip set at its first use; nil outside
+		held = {},                 -- rid → true while its `streaming` is held true past Hue's "normal" (#586, a kept area)
 	}, lights)
 end
 
@@ -763,11 +769,17 @@ function lights:absorb(res)
 			local old = previous[model.rid]
 			if old then
 				model.online = old.online
+				self:hold_stream(model.rid, old, model)  -- #586: a kept area's lamp keeps streaming
 			end
 			models[model.rid] = model
 		end
 	end
 	self.models = models
+	for rid in pairs(self.held) do
+		if not (models[rid] and models[rid].streaming == true) then
+			self.held[rid] = nil  -- a lamp gone from the bridge, or not streaming now, holds nothing
+		end
+	end
 	if res.device then
 		self.devices = hue_model.devices(res.device)
 	end
@@ -932,6 +944,18 @@ end
 -- [community, one report]): HUE_STATE leaves out an online "false" while the
 -- lamp streams, carries `online` again with the change that ends the stream,
 -- and the Attention nag's offline clock does not run (track_offline).
+--
+-- The keep (#586, docs/syncbox-resync-design.md §7.5): while a kept area holds
+-- a lamp (ent:keeps_lamp(rid): a sync box keeps its sync through an HDMI
+-- resync, and the area stopped less than KEEP_CAP_S ago), a lamp whose mode
+-- reads "normal" after it streamed keeps `streaming` true in its model, so its
+-- device does not flip once per flap, the zone lights, the scenes and the
+-- command guard keep reading it as streaming, and a command to it is answered
+-- with the state the bridge knows. `held` remembers such a lamp. A report
+-- of "streaming" ends the hold (the stream is back); the entertainment module
+-- hands the held lamps to release_stream(rids) when the keep ends (the box says
+-- it no longer keeps, or the cap), which sets `streaming` false, reports the
+-- change as an event would, and tells the lamp's device.
 
 -- A shallow copy of a model, for lamp_mode's `before`.
 local function model_copy(model)
@@ -958,6 +982,40 @@ end
 function lights:is_streaming(rid)
 	local model = rid ~= nil and self.models[rid] or nil
 	return model ~= nil and model.streaming == true
+end
+
+-- True while a kept area holds the lamp (ent:keeps_lamp, pcall-wrapped): false
+-- without the entertainment module, without that call, or when it raises.
+function lights:keeps_lamp(rid, leaving)
+	local ent = self:entertainment()
+	if not ent or type(ent.keeps_lamp) ~= "function" then
+		return false
+	end
+	local ok, kept = pcall(ent.keeps_lamp, ent, rid, leaving)
+	if not ok then
+		self.ctx.log.warn("lights: entertainment keeps_lamp failed: %s", tostring(kept))
+		return false
+	end
+	return kept == true
+end
+
+-- #586: `model` is the lamp's model after a report of its mode ("streaming"
+-- or "normal") and `old` the model it replaced (a copy of it, or the model
+-- before a fetch). A lamp that streamed and now reads "normal" while a kept
+-- area holds it keeps streaming true, and is remembered as held; a report
+-- that says streaming or normal otherwise ends a hold. True when the lamp is
+-- held now.
+function lights:hold_stream(rid, old, model)
+	if model.streaming == false and old ~= nil and old.streaming == true and self:keeps_lamp(rid, true) then
+		model.streaming = true
+		self.held[rid] = true
+		self.ctx.log.debug("lights: %s reads normal while its area is kept: it keeps reading as streaming", tostring(rid))
+		return true
+	end
+	if model.streaming ~= nil then
+		self.held[rid] = nil
+	end
+	return false
 end
 
 -- The lamp's `streaming` against `before`, its model before the change (nil
@@ -1056,6 +1114,38 @@ local function with_stream_fields(changed)
 		end
 	end
 	return out
+end
+
+-- #586: the end of a keep. The entertainment module hands over the lamps of
+-- areas that are no longer kept (sorted rids); each one held that no other
+-- kept area holds now sets `streaming` false, as the "normal" report it
+-- stood in for would have: the entertainment module hears lamp_mode, and the
+-- lamp's device its streaming false and its online (as with_stream_fields
+-- says). The caller settles (the zone lights and the scenes hear it then).
+-- Returns the number of lamps released.
+function lights:release_stream(rids)
+	local released = 0
+	for _, rid in ipairs(type(rids) == "table" and rids or {}) do
+		local model = self.models[rid]
+		if self.held[rid] and model and model.streaming == true and not self:keeps_lamp(rid) then
+			self.held[rid] = nil
+			local before = model_copy(model)
+			model.streaming = false
+			self:track_offline(rid, model)
+			self:streaming_changed(rid, before)
+			released = released + 1
+			local entry = self.registry[rid]
+			if entry and entry.state ~= "unbound" then
+				local params = self:state_message(model, with_stream_fields({}), "event")
+				if hue_model.has_state(params) then
+					self:tell(entry.device_id, "HUE_STATE", params)
+				end
+			end
+		elseif self.held[rid] and not (model and model.streaming == true) then
+			self.held[rid] = nil
+		end
+	end
+	return released
 end
 
 -- configure_all (HUE_CONFIGURE to every registered, bound light from the
@@ -1380,6 +1470,7 @@ function lights:on_light_item(item, kind)
 		end
 		if model then
 			fresh.online = model.online
+			self:hold_stream(rid, model, fresh)  -- #586
 		end
 		self.models[rid] = fresh
 		self:streaming_changed(rid, model)  -- #514: before the push's HUE_STATE
@@ -1407,6 +1498,7 @@ function lights:on_light_item(item, kind)
 	elseif kind == "delete" then
 		self.models[rid] = nil
 		self.offline_since[rid] = nil
+		self.held[rid] = nil
 		self:streaming_changed(rid, model)  -- #514: a lamp deleted while it streamed no longer streams
 		if entry and entry.state == "linked" then
 			-- [Q 11] gone at once, not at the next full GET.
@@ -1430,6 +1522,18 @@ function lights:on_light_item(item, kind)
 	-- before it; the change is reported before the HUE_STATE below.
 	local before = item.mode ~= nil and model_copy(model) or nil
 	local changed = hue_model.update(model, item)
+	if before ~= nil and (item.mode == "streaming" or item.mode == "normal")
+		and self:hold_stream(rid, before, model) then
+		-- #586: the lamp's area is kept, so the report changes nothing it shows
+		-- (hue_model.update counted `streaming` among the fields the item carried).
+		local rest = {}
+		for _, name in ipairs(changed) do
+			if name ~= "streaming" then
+				rest[#rest + 1] = name
+			end
+		end
+		changed = rest
+	end
 	if before ~= nil and self:streaming_changed(rid, before) then
 		changed = with_stream_fields(changed)
 		self:track_offline(rid, model)

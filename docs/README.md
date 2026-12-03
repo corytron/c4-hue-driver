@@ -204,6 +204,11 @@ where the code later moved on.
   beta stage 2: the Hue Sync Box driver's client, TLS pin, identity,
   pairing, discovery, polling and state, its frozen Composer frame, and the
   bridge's `HUE_SYNCBOX` connection.
+- [`syncbox-resync-design.md`](syncbox-resync-design.md) (contract,
+  #586): the Resume Guard, which keeps sync engaged through an HDMI resync
+  (a dynamic range or frame-rate change, a screensaver, a receiver input
+  change) while Control4 means it, and never fights a deliberate stop; the
+  real-box probe that fixes its constants.
 - [`syncbox-probes.md`](syncbox-probes.md) (runbook, #557): the house
   probes P8 to P12 for stage 3 (room variables, Director's commands in each
   wiring, room lifecycle), with their chunks under `tools/probes/`.

@@ -9,17 +9,19 @@
 -- click here too.
 --
 --   local o = offers.new{ client, poller, persist_get, persist_set,
---                         persist_delete, now, log }
+--                         persist_delete, now, log, resume_offer, resume }
 --   o:observe(model)     every good read (syncbox/state.lua's model)
 --   o:choices()          → { { text, value } }: the Sync Box Settings items:
---                        OFFER_LET and OFFER_RESTORE always; then each
---                        wiring the box can be set to and is not in now
---                        (OFFER_WIRING[w], in WIRINGS' order); then
+--                        OFFER_RESUME first while resume_offer() gives a
+--                        text (#586); OFFER_LET and OFFER_RESTORE always;
+--                        then each wiring the box can be set to and is not
+--                        in now (OFFER_WIRING[w], in WIRINGS' order); then
 --                        OFFER_WIRING_RESTORE while a wiring change of ours
 --                        can be put back
 --   o:choose(value, done) → true when `value` is one of them (else false,
 --                        done not called); done(ok, text) once, `text` for
---                        Last Action. One PUT /behavior at most
+--                        Last Action. One PUT /behavior at most; Resume Sync
+--                        Now sends none (below)
 --   o:row()              → the Input Switching row (contracts C1.4)
 --   o:attention(routed)  → a text while the box switches inputs by itself
 --                        and Control4 routes through it (`routed` false: nil)
@@ -83,6 +85,18 @@
 --     changes the picture behind Control4's back (I1); auto-sync and power
 --     save stay on the row (B24) and in the offer (O18).
 --
+-- Resume Sync Now (2.0 beta 5, #586; docs/syncbox-resync-design.md 6.2,
+-- 7.4 and 8): when the Resume Guard (syncbox/guard.lua) let a sync go that
+-- Control4's plan still wants (a stop with no sign of an HDMI change, the
+-- Hue Sync app, a sync that kept dropping, the box refusing the start),
+-- resume_offer() returns its short reason ("sync ended with no sign of an
+-- HDMI change"), and the choice OFFER_RESUME is listed with it. A pick asks
+-- resume() (the driver's: the guard's check, then the wiring's own sync
+-- start, an ordinary write through the box's queue) -> ok, text, and says
+-- that text. It writes nothing to /behavior, so a behaviour PUT on its way
+-- does not hold it up; a pick of a list opened before the offer ended says
+-- so and asks nothing.
+--
 -- Each record is persisted plain (no secret in it), under KEY for the input
 -- switching and WIRING_KEY for the wiring: { v, box_id, at, values = {
 -- ["cecPowersave"] = 1, ["input1.cecInputSwitch"] = 1, ... } } [verified:
@@ -117,6 +131,8 @@ offers.LABEL_RESTORE = "Restore the box's input switching"
 offers.WIRING_KEY = "syncbox_wiring_offer"
 offers.OFFER_WIRING_RESTORE = "wiring:restore"
 offers.LABEL_WIRING_RESTORE = "Restore the box's wiring"
+offers.OFFER_RESUME = "resume:now"     -- #586
+offers.LABEL_RESUME = "Resume Sync Now"
 offers.UNKNOWN = "\226\128\148" -- an em dash: nothing known (as syncbox/state.lua)
 offers.ROW_MAX = https.TEXT_ROW
 offers.TEXT_MAX = 400          -- a Last Action text, before its wrap onto (2) to (6)
@@ -217,6 +233,8 @@ function offers.new(deps)
 		persist_delete = deps.persist_delete or default_delete,
 		now = deps.now or default_now,
 		log = deps.log or require("common.log"),
+		resume_offer = deps.resume_offer,
+		resume = deps.resume,
 		model = nil,
 		recs = {},       -- kind -> the record in memory (false: none)
 		busy = false,    -- a PUT of ours is out
@@ -537,10 +555,13 @@ function offers:choices()
 	else
 		restore = offers.LABEL_RESTORE .. " (nothing recorded to put back)"
 	end
-	local out = {
-		{ text = cap(let, 240), value = offers.OFFER_LET },
-		{ text = cap(restore, 240), value = offers.OFFER_RESTORE },
-	}
+	local out = {}
+	local resume = self:resume_text()
+	if resume then
+		out[1] = { text = cap(string.format("%s (%s)", offers.LABEL_RESUME, resume), 240), value = offers.OFFER_RESUME }
+	end
+	out[#out + 1] = { text = cap(let, 240), value = offers.OFFER_LET }
+	out[#out + 1] = { text = cap(restore, 240), value = offers.OFFER_RESTORE }
 	local have = flags_of(offers.wiring_settings(self.model))
 	for _, w in ipairs(offers.WIRING_ORDER) do
 		if self:wiring_changes(w) then
@@ -822,7 +843,43 @@ for w, v in pairs(offers.OFFER_WIRING) do
 	WIRING_OF_VALUE[v] = w
 end
 
+-- Resume Sync Now (#586) -------------------------------------------------------------------
+
+-- The guard's short reason while it offers Resume Sync Now, else nil.
+function offers:resume_text()
+	if type(self.resume_offer) ~= "function" then
+		return nil
+	end
+	local ok, text = pcall(self.resume_offer)
+	if not ok then
+		self.log.warn("Sync box: whether to offer Resume Sync Now could not be told: %s", tostring(text))
+		return nil
+	end
+	return type(text) == "string" and text ~= "" and text or nil
+end
+
+function offers:resume_now(done)
+	if not self:resume_text() or type(self.resume) ~= "function" then
+		return self:say(done, false, "Resume Sync Now: nothing to resume any more (Control4 started or stopped "
+			.. "the sync meanwhile, or its plan changed); open the What list again")
+	end
+	local ok, fine, text = pcall(self.resume)
+	if not ok then
+		self.log.warn("Sync box: Resume Sync Now failed: %s", tostring(fine))
+		return self:say(done, false, "Resume Sync Now: not started (an error; see the Lua output)")
+	end
+	fine = fine == true
+	if type(text) ~= "string" or text == "" then
+		text = fine and "Resume Sync Now: starting sync again" or "Resume Sync Now: not started"
+	end
+	return self:say(done, fine, text)
+end
+
 function offers:choose(value, done)
+	if value == offers.OFFER_RESUME then
+		self:resume_now(done)
+		return true
+	end
 	local w = WIRING_OF_VALUE[value]
 	if value ~= offers.OFFER_LET and value ~= offers.OFFER_RESTORE and value ~= offers.OFFER_WIRING_RESTORE
 		and not w then

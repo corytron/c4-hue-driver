@@ -26,7 +26,10 @@
 --                   (HSB2_second_output), onein (HSB3, in line) and faults
 --                   (HSB2, in line); and stage 4's (#568), programming,
 --                   buttons, periods, offers, area and takeover (each HSB2,
---                   in line)
+--                   in line); and the Resume Guard's (#586): resync_inline,
+--                   resync_stops, resync_av and resync_bridge (each HSB2, in
+--                   line), resync_receiver (HSB2_behind_receiver) and
+--                   resync_second (HSB2_second_output)
 --   E2E_FAKEBOX     the command that drives the fake: "<it> button --box ID"
 --                   (tools/fakebox.py --state-dir <the run's>)
 --   E2E_FAKE_TIME_SCALE  the fake's --time-scale (its clock against the
@@ -37,8 +40,11 @@
 --                   order: pinning, flows, faults, devhooks, models,
 --                   routing-inline, routing-onein, routing-receiver,
 --                   routing-second, routing-faults, programming, buttons,
---                   periods, offers, area-name, takeover; "routing" names
---                   the five routing ones, "stage4" the six of stage 4).
+--                   periods, offers, area-name, takeover, resync-inline,
+--                   resync-stops, resync-av, resync-receiver,
+--                   resync-second, resync-bridge; "routing" names the five
+--                   routing ones, "stage4" the six of stage 4, "resync" the
+--                   six of the Resume Guard).
 --                   tools/e2e_syncbox.sh runs the routing suites each in a
 --                   process of its own, beside the others: no two suites
 --                   that run at once share a box
@@ -48,7 +54,7 @@
 -- Placeholders only (CLAUDE.md): box ids 0A1B2C3D4E5F and neighbours, the
 -- address 10.0.2.150; the fake's tokens are random and never printed.
 
-package.path = "src/?.lua;src/hue_syncbox/?.lua;tests/?.lua;" .. package.path
+package.path = "src/?.lua;src/hue_syncbox/?.lua;src/hue_bridge/?.lua;src/hue_light/?.lua;tests/?.lua;" .. package.path
 
 local fake = require("helpers.fake_c4")
 local real_url = require("helpers.real_url")
@@ -545,7 +551,8 @@ local function wanted(name)
 		return true
 	end
 	for item in CFG.only:gmatch("[^,%s]+") do
-		if item == name or (item == "routing" and name:find("^routing%-")) or (item == "stage4" and S4_SUITES[name]) then
+		if item == name or (item == "routing" and name:find("^routing%-")) or (item == "stage4" and S4_SUITES[name])
+			or (item == "resync" and name:find("^resync%-")) then
 			return true
 		end
 	end
@@ -1878,9 +1885,10 @@ end)
 local S4 = {}
 
 S4.EVENTS = { sync_started = 1, sync_stopped = 2, mode = 3, intensity = 4, brightness = 5, input = 6, area = 7,
-	taken_over = 8, powered_on = 9, power_save = 10, online = 11, offline = 12 }
+	taken_over = 8, powered_on = 9, power_save = 10, online = 11, offline = 12, interrupted = 13, resumed = 14,
+	given_up = 15 }
 S4.VARIABLES = { "SYNC_ACTIVE", "SYNC_MODE", "INTENSITY", "BRIGHTNESS", "HDMI_INPUT", "HDMI_INPUT_NAME",
-	"ENTERTAINMENT_AREA", "POWER", "ONLINE" }
+	"ENTERTAINMENT_AREA", "POWER", "ONLINE", "SYNC_INTERRUPTED" }
 S4.BUTTONS = { hue_sync = 5002, brighter = 5003, dimmer = 5004, intensity = 5005 }
 S4.BRIDGE = 300 -- the Hue Bridge device id standing in on binding 1 (C1.2)
 S4.AREA = { tv = "6a7b8c9d-0000-4000-8000-0000000ea001", office = "6a7b8c9d-0000-4000-8000-0000000ea002" }
@@ -2148,9 +2156,9 @@ suite("programming", function()
 	if not T then
 		return
 	end
-	-- C1.9: the nine variables, added in OnDriverInit in this order, ids 1001
-	-- to 1009 on a new device.
-	eq("the nine variables, in C1.9's order", table.concat(S4.VARIABLES, ","),
+	-- C1.9: the ten variables, added in OnDriverInit in this order, ids 1001
+	-- to 1010 on a new device (the tenth, SYNC_INTERRUPTED, #586).
+	eq("the ten variables, in C1.9's order", table.concat(S4.VARIABLES, ","),
 		table.concat(c4.variable_names or {}, ","))
 	for i, name in ipairs(S4.VARIABLES) do
 		local v = c4.variables[name] or {}
@@ -2160,7 +2168,8 @@ suite("programming", function()
 	-- The first reads are a baseline: the values as the box reads, no event.
 	S4.until_read(c4, function() return S4.var(c4, "SYNC_MODE") == "video" end)
 	local want = { SYNC_ACTIVE = "1", SYNC_MODE = "video", INTENSITY = "high", BRIGHTNESS = "100", HDMI_INPUT = "1",
-		HDMI_INPUT_NAME = "Apple TV", ENTERTAINMENT_AREA = "Living Room TV", POWER = "on", ONLINE = "1" }
+		HDMI_INPUT_NAME = "Apple TV", ENTERTAINMENT_AREA = "Living Room TV", POWER = "on", ONLINE = "1",
+		SYNC_INTERRUPTED = "0" }
 	for _, name in ipairs(S4.VARIABLES) do
 		eq("baseline " .. name, want[name], S4.var(c4, name))
 	end
@@ -2934,6 +2943,1054 @@ suite("takeover", function()
 		fake.last_action(denv))
 	eq("no bridge bound: no STOP_AREA", asked, peer.count("HUE_SYNCBOX_STOP_AREA"))
 	pcall(fb.event, box, "bridge", { state = "connected" })
+	T:close()
+end)
+
+-- The Resume Guard (#586) ------------------------------------------------------------------------
+--
+-- docs/syncbox-resync-design.md §12 (K1 to K50), end to end: the real driver
+-- over real HTTPS to the Python fake, an HDMI resync played on the fake's
+-- clock. The groups run the fake at --time-scale 0.001 (tools/e2e_syncbox.sh):
+-- its clock moves only by the "advance" event, so RG.tick moves it and the
+-- driver's fake clock together, and a resync of 3 s lasts 3 s of both, with
+-- the reads of the guard (2 s armed, 1 s holding) in between.
+
+local RG = {}
+
+function RG.advance_box(box, ms)
+	return fb.event(box, "advance", { ms = ms })
+end
+
+-- The box's clock and the driver's on by `ms`, in steps (1 s): every step the
+-- box first, then the driver, whose reads and timers then see it.
+function RG.tick(c4, box, ms, every)
+	every = every or 1000
+	local left = ms
+	while left > 0 do
+		local d = math.min(every, left)
+		RG.advance_box(box, d)
+		c4.advance(d)
+		left = left - d
+	end
+end
+
+-- Tick until pred() holds (true) or max_ms has passed (false).
+function RG.until_(c4, box, pred, max_ms, every)
+	every = every or 1000
+	local waited = 0
+	while not pred() do
+		if waited >= max_ms then
+			return false
+		end
+		RG.tick(c4, box, every, every)
+		waited = waited + every
+	end
+	return true
+end
+
+-- The PUT /execution bodies after the n-th transfer as one line, "none" when
+-- there are none.
+function RG.put_text(T, n)
+	local out = {}
+	for _, p in ipairs(S4.puts(T, n, "/execution")) do
+		out[#out + 1] = tostring(p.data)
+	end
+	return #out > 0 and table.concat(out, " ") or "none"
+end
+
+-- The events fired after the e-th, as names in order ("13,14").
+function RG.events(c4, e)
+	return S4.events_text(c4, e)
+end
+
+-- Pair a Resume Guard suite's box in line (the Apple TV bound to HDMI 1) and
+-- route it as Director does (SET_INPUT, HDMI 1, picture): the guard is armed
+-- once the box reads syncing. opts: S4.start's, `properties` among them.
+function RG.start(box, what, opts)
+	opts = opts or {}
+	opts.clock = opts.clock or S4.at(12, 0)
+	local T, denv, c4 = S4.start(box, what, opts)
+	if not T then
+		return nil
+	end
+	if opts.route ~= false then
+		director(denv, "SET_INPUT", video_input(1))
+	end
+	RG.tick(c4, box, 8000)
+	return T, denv, c4
+end
+
+-- The PUT /execution bodies after the n-th transfer, decoded.
+function RG.bodies(T, n)
+	local out = {}
+	for _, p in ipairs(S4.puts(T, n, "/execution")) do
+		out[#out + 1] = p.body
+	end
+	return out
+end
+
+-- How many of them ask for a sync start (syncActive true or a sync mode).
+function RG.starts(T, n)
+	local count = 0
+	for _, b in ipairs(RG.bodies(T, n)) do
+		if b.syncActive == true or SYNC_MODES[b.mode] then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- Watch for up to max_ms (steps of `step`): whether SYNC_ACTIVE ever read 0,
+-- SYNC_INTERRUPTED ever read 1, and whether done() held at the end.
+function RG.watch(c4, box, max_ms, done, every)
+	every = every or 1000
+	local w = { dipped = false, interrupted = false, t = 0, done = false }
+	while w.t < max_ms do
+		RG.tick(c4, box, every, every)
+		w.t = w.t + every
+		if S4.var(c4, "SYNC_ACTIVE") == "0" then
+			w.dipped = true
+		end
+		if S4.var(c4, "SYNC_INTERRUPTED") == "1" then
+			w.interrupted = true
+		end
+		if done and done() then
+			w.done = true
+			break
+		end
+	end
+	return w
+end
+
+-- 70 s of quiet (the 60 s of a probation and of the storm window pass).
+function RG.settle(c4, box)
+	RG.tick(c4, box, 70000, 5000)
+end
+
+-- Whether, after the m-th call, the last SetVariable of `name` before the first
+-- FireEventByID(id) set `value` (K29: a variable is set before its event).
+function RG.var_before(c4, m, name, value, id)
+	local set
+	for i = m + 1, #c4.calls do
+		local call = c4.calls[i]
+		if call.name == "SetVariable" and call.args[1] == name then
+			set = tostring(call.args[2])
+		elseif call.name == "FireEventByID" and tonumber(call.args[1]) == id then
+			return set == value, string.format("%s was %s when event %d fired", name, tostring(set), id)
+		end
+	end
+	return false, "event " .. id .. " never fired"
+end
+
+-- The Sync Box Settings value of the item whose text starts with `prefix`.
+function RG.setting(denv, prefix)
+	for _, item in ipairs(type(denv.SyncBoxSettingsList) == "function" and denv.SyncBoxSettingsList() or {}) do
+		if tostring(item.text):find(prefix, 1, true) == 1 then
+			return item.value, item.text
+		end
+	end
+	return nil
+end
+
+local RESYNC_SDR = "1920 x 1080 @ 59940 - SDR"
+local RESYNC_DV = "3840 x 2160 @ 24000 - Dolby Vision"
+
+-- A resync that the guard keeps (K1): one resume PUT, 13 then 14, no stop.
+-- `what` prefixes the checks; `args` is the fake's resync event.
+function RG.kept_episode(T, _, c4, box, what, args, max_ms)
+	local n, e, m = #T.history, #c4.events_fired, #c4.calls
+	fb.event(box, "resync", args)
+	local w = RG.watch(c4, box, max_ms or 30000, function()
+		return S4.fired(c4, e, S4.EVENTS.resumed) > 0
+	end)
+	c4.advance(1000)
+	check(what .. ": the sync was resumed (Sync Resumed fired)", w.done, RG.events(c4, e))
+	eq(what .. ": events 13 then 14, nothing else", "13,14", RG.events(c4, e))
+	eq(what .. ": no Sync Stopped, no Sync Started", 0, S4.fired(c4, e, S4.EVENTS.sync_stopped)
+		+ S4.fired(c4, e, S4.EVENTS.sync_started))
+	check(what .. ": SYNC_ACTIVE stayed 1 the whole time", not w.dipped and S4.var(c4, "SYNC_ACTIVE") == "1")
+	check(what .. ": SYNC_INTERRUPTED was 1 in the hold and is 0 again", w.interrupted
+		and S4.var(c4, "SYNC_INTERRUPTED") == "0")
+	local puts = RG.bodies(T, n)
+	check(what .. ": exactly one PUT /execution", #puts == 1, #puts .. " PUTs: " .. RG.put_text(T, n))
+	local body = puts[1] or {}
+	check(what .. ": it is the guard's resume, syncActive true and the video mode only",
+		body.syncActive == true and body.mode == "video" and #top_keys(S4.puts(T, n, "/execution")[1].data) == 2,
+		RG.put_text(T, n))
+	local fine, why = RG.var_before(c4, m, "SYNC_INTERRUPTED", "1", S4.EVENTS.interrupted)
+	check(what .. ": SYNC_INTERRUPTED set to 1 before Sync Interrupted", fine, why)
+	fine, why = RG.var_before(c4, m, "SYNC_INTERRUPTED", "0", S4.EVENTS.resumed)
+	check(what .. ": SYNC_INTERRUPTED set to 0 before Sync Resumed", fine, why)
+	return w
+end
+
+suite("resync-inline", function()
+	local box = CFG.routing.resync_inline
+	if not box then
+		return skip("resync in line", "E2E_ROUTING has no resync_inline box")
+	end
+	local T, denv, c4 = RG.start(box, "resync in line")
+	if not T then
+		return
+	end
+	local first = #T.history
+	for _, name in ipairs({ "When Sync Ends By Itself", "Sync Interruptions" }) do
+		check("in line: the property " .. name .. " is declared", denv.Properties[name] ~= nil, name)
+	end
+	eq("in line: the default policy", "Resume after an HDMI change only", P(denv, "When Sync Ends By Itself"))
+	eq("in line: before any interruption the row says none", "none", P(denv, "Sync Interruptions"))
+	eq("in line: SYNC_INTERRUPTED is 0 at the start", "0", S4.var(c4, "SYNC_INTERRUPTED"))
+
+	-- K1: SDR to Dolby Vision, 3 s: the stop is held, one resume PUT.
+	RG.kept_episode(T, denv, c4, box, "format change (SDR to Dolby Vision)",
+		{ input = 1, down_ms = 3000, specs = RESYNC_DV })
+	box_is("format change", box, { { "execution.syncActive", true }, { "execution.mode", "video" },
+		{ "hdmi.contentSpecs", RESYNC_DV } })
+	starts("format change: the row counts it", "1 in the last 24 h; last ", P(denv, "Sync Interruptions"))
+	check("format change: and says resumed", tostring(P(denv, "Sync Interruptions")):find("resumed", 1, true) ~= nil,
+		P(denv, "Sync Interruptions"))
+	RG.settle(c4, box)
+
+	-- K2 flavour: a frame-rate change on the same format.
+	RG.kept_episode(T, denv, c4, box, "frame-rate change (24 to 60 fps)",
+		{ input = 1, down_ms = 2000, specs = "3840 x 2160 @ 60000 - Dolby Vision" })
+	starts("frame-rate change: the row counts both", "2 in the last 24 h; last ", P(denv, "Sync Interruptions"))
+	RG.settle(c4, box)
+
+	-- A screensaver-like blackout, long but within HOLD_MS (20 s as shipped).
+	RG.kept_episode(T, denv, c4, box, "a 10 s blackout (within the hold)",
+		{ input = 1, down_ms = 10000, specs = RESYNC_SDR })
+	RG.settle(c4, box)
+
+	-- An output-only flap (K17, in line): held and resumed too.
+	RG.kept_episode(T, denv, c4, box, "an output-only flap", { ports = "output", down_ms = 3000,
+		specs = RESYNC_SDR })
+	RG.settle(c4, box)
+	-- K6, K7: a resync longer than the hold (HOLD_MS, 20 s as shipped). At the
+	-- hold the view goes honest (Sync Stopped, SYNC_ACTIVE 0, SYNC_INTERRUPTED
+	-- stays 1); the guard keeps waiting and, when the link returns, resumes:
+	-- Sync Started, then Sync Resumed.
+	do
+		local n, e = #T.history, #c4.events_fired
+		fb.event(box, "resync", { input = 1, down_ms = 40000, specs = RESYNC_DV })
+		local w = RG.watch(c4, box, 30000, function() return S4.var(c4, "SYNC_ACTIVE") == "0" end)
+		check("a 40 s resync: the view goes honest at the hold (SYNC_ACTIVE 0 within 30 s)", w.done)
+		check("a 40 s resync: ... at about 20 s, not before", w.t >= 18000 and w.t <= 24000, w.t)
+		eq("a 40 s resync: SYNC_INTERRUPTED stays 1 at the hold", "1", S4.var(c4, "SYNC_INTERRUPTED"))
+		eq("a 40 s resync: Sync Stopped fired once", 1, S4.fired(c4, e, S4.EVENTS.sync_stopped))
+		eq("a 40 s resync: no PUT while the link is down", 0, RG.starts(T, n))
+		local resumed = RG.watch(c4, box, 40000, function() return S4.fired(c4, e, S4.EVENTS.resumed) > 0 end)
+		c4.advance(1000)
+		check("a 40 s resync: the sync is resumed when the link returns", resumed.done, RG.events(c4, e))
+		eq("a 40 s resync: one resume PUT", 1, RG.starts(T, n))
+		eq("a 40 s resync: Sync Started fired once, Sync Resumed once", "1,1", S4.fired(c4, e, S4.EVENTS.sync_started)
+			.. "," .. S4.fired(c4, e, S4.EVENTS.resumed))
+		eq("a 40 s resync: SYNC_ACTIVE 1, SYNC_INTERRUPTED 0", "1,0", S4.var(c4, "SYNC_ACTIVE") .. ","
+			.. S4.var(c4, "SYNC_INTERRUPTED"))
+		RG.settle(c4, box)
+	end
+
+	-- K6: a dropout of 12 minutes: no signal for WAIT_MS (10 minutes) is a
+	-- release, Sync Resume Given Up, and nothing starts the sync on return.
+	do
+		local n, e = #T.history, #c4.events_fired
+		fb.event(box, "resync", { input = 1, down_ms = 12 * 60000, specs = RESYNC_SDR })
+		RG.tick(c4, box, 9 * 60000, 30000)
+		eq("a 12 min dropout: still waiting at 9 min (SYNC_INTERRUPTED 1)", "1", S4.var(c4, "SYNC_INTERRUPTED"))
+		eq("a 12 min dropout: not given up at 9 min", 0, S4.fired(c4, e, S4.EVENTS.given_up))
+		RG.tick(c4, box, 90000, 30000)
+		eq("a 12 min dropout: given up after 10 min (Sync Resume Given Up fired once)", 1,
+			S4.fired(c4, e, S4.EVENTS.given_up))
+		eq("a 12 min dropout: SYNC_INTERRUPTED is 0 again", "0", S4.var(c4, "SYNC_INTERRUPTED"))
+		check("a 12 min dropout: Resume Sync Now is offered", RG.setting(denv, "Resume Sync Now") ~= nil)
+		RG.tick(c4, box, 4 * 60000, 30000)
+		eq("a 12 min dropout: no PUT, not when the link returns either", 0, RG.starts(T, n))
+		box_is("a 12 min dropout", box, { { "execution.syncActive", false }, { "hdmi.input1.status", "linked" } })
+		check("a 12 min dropout: the row counts the episodes and says given up", tostring(P(denv, "Sync Interruptions"))
+			:find("given up", 1, true) ~= nil, P(denv, "Sync Interruptions"))
+		-- One click: it was a drop; a start by hand is the way back.
+		n = #T.history
+		action(denv, "Sync Box Settings", { What = RG.setting(denv, "Resume Sync Now") or "resume:now" })
+		RG.tick(c4, box, 8000)
+		eq("a 12 min dropout: Resume Sync Now: one PUT", 1, RG.starts(T, n))
+		box_is("a 12 min dropout: Resume Sync Now", box, { { "execution.syncActive", true } })
+		RG.settle(c4, box)
+	end
+	local all_puts = #S4.puts(T, first, "/execution")
+	eq("in line: every PUT started a sync: " .. all_puts .. " PUTs in all", all_puts, RG.starts(T, first))
+	eq("in line: six resume PUTs in all (four kept, the 40 s one, Resume Sync Now)", 6, all_puts)
+	local other = S4.other_writes(T, first, { ["/api/v1/execution"] = true })
+	check("in line: no write but PUT /execution", #other == 0, table.concat(other, ", "))
+	token_kept(denv, c4, "resync in line")
+	T:close()
+end)
+
+-- Stops, offers and policies (K3, K4, K9, K16, K21, K37): what the guard must
+-- never resume, and what it offers instead.
+suite("resync-stops", function()
+	local box = CFG.routing.resync_stops
+	if not box then
+		return skip("resync stops", "E2E_ROUTING has no resync_stops box")
+	end
+	local T, denv, c4 = RG.start(box, "resync stops")
+	if not T then
+		return
+	end
+	local first = #T.history
+
+	-- K3: a person's Stop Sync (Control4) in the hold: no PUT starts a sync,
+	-- Sync Stopped fires once, the view is honest.
+	local n, e = #T.history, #c4.events_fired
+	fb.event(box, "resync", { input = 1, down_ms = 8000, specs = RESYNC_DV })
+	RG.tick(c4, box, 4000)
+	check("Stop Sync in a hold: the hold is on (SYNC_INTERRUPTED 1)", S4.var(c4, "SYNC_INTERRUPTED") == "1",
+		S4.var(c4, "SYNC_INTERRUPTED"))
+	S4.command(denv, "Stop Sync", {})
+	RG.tick(c4, box, 30000)
+	eq("Stop Sync in a hold: no PUT starts a sync, ever", 0, RG.starts(T, n))
+	eq("Stop Sync in a hold: Sync Stopped fired once", 1, S4.fired(c4, e, S4.EVENTS.sync_stopped))
+	eq("Stop Sync in a hold: SYNC_ACTIVE is 0", "0", S4.var(c4, "SYNC_ACTIVE"))
+	eq("Stop Sync in a hold: SYNC_INTERRUPTED is 0 again", "0", S4.var(c4, "SYNC_INTERRUPTED"))
+	eq("Stop Sync in a hold: no Sync Resumed", 0, S4.fired(c4, e, S4.EVENTS.resumed))
+	box_is("Stop Sync in a hold", box, { { "execution.syncActive", false } })
+	RG.settle(c4, box)
+	check("Stop Sync in a hold: nothing starts it later either", RG.starts(T, n) == 0, RG.put_text(T, n))
+
+	-- K9: Room Off in a hold (in line): released, the power save is the only
+	-- write, no sync start, and the box does not wake by itself.
+	S4.command(denv, "Start Sync", {})
+	RG.tick(c4, box, 8000)
+	box_is("Room Off in a hold: Start Sync took", box, { { "execution.syncActive", true } })
+	RG.settle(c4, box)
+	n, e = #T.history, #c4.events_fired
+	fb.event(box, "resync", { input = 1, down_ms = 8000, specs = RESYNC_SDR })
+	RG.tick(c4, box, 3000)
+	director(denv, "OFF")
+	RG.tick(c4, box, 30000)
+	eq("Room Off in a hold: no PUT starts a sync", 0, RG.starts(T, n))
+	box_is("Room Off in a hold", box, { { "execution.mode", "powersave" } })
+	eq("Room Off in a hold: SYNC_INTERRUPTED is 0", "0", S4.var(c4, "SYNC_INTERRUPTED"))
+	eq("Room Off in a hold: no Sync Resumed", 0, S4.fired(c4, e, S4.EVENTS.resumed))
+	RG.tick(c4, box, 60000, 5000)
+	check("Room Off in a hold: the box stays in power save a minute later", lookup_path(fb.state(box),
+		"execution.mode") == "powersave")
+	director(denv, "ON")
+	director(denv, "SET_INPUT", video_input(1))
+	RG.tick(c4, box, 10000)
+	box_is("Room Off in a hold: the room back on syncs again", box, { { "execution.syncActive", true } })
+	RG.settle(c4, box)
+
+	-- K4 and K37, the default policy: an app's stop with the link steady. A
+	-- silent provisional hold first (no variable, no event), then released:
+	-- no PUT, Last Action says why, Resume Sync Now is listed, Sync Stopped
+	-- fires once.
+	n, e = #T.history, #c4.events_fired
+	local m = #c4.calls
+	fb.event(box, "app_stop", {})
+	RG.tick(c4, box, 1000)
+	check("an app's stop: the first second holds silently (SYNC_INTERRUPTED stays 0, no event)",
+		S4.var(c4, "SYNC_INTERRUPTED") == "0" and RG.events(c4, e) == "none", RG.events(c4, e))
+	RG.tick(c4, box, 12000)
+	eq("an app's stop: no PUT (nothing resumed it)", 0, #S4.puts(T, n, "/execution"))
+	eq("an app's stop: Sync Stopped fired once", 1, S4.fired(c4, e, S4.EVENTS.sync_stopped))
+	eq("an app's stop: no Sync Interrupted, no Sync Resumed", 0, S4.fired(c4, e, S4.EVENTS.interrupted)
+		+ S4.fired(c4, e, S4.EVENTS.resumed))
+	eq("an app's stop: SYNC_ACTIVE is 0", "0", S4.var(c4, "SYNC_ACTIVE"))
+	local resume = RG.setting(denv, "Resume Sync Now")
+	check("an app's stop: Sync Box Settings lists Resume Sync Now", resume ~= nil,
+		json.encode(type(denv.SyncBoxSettingsList) == "function" and denv.SyncBoxSettingsList() or {}))
+	check("an app's stop: Last Action says it had no sign of an HDMI change",
+		said(c4, m, "ended with no sign of an HDMI change") ~= nil, fake.last_action(denv))
+	RG.tick(c4, box, 30000, 5000)
+	eq("an app's stop: still no PUT half a minute on", 0, #S4.puts(T, n, "/execution"))
+
+	-- One click resumes: one PUT, the sync is back.
+	n, e = #T.history, #c4.events_fired
+	action(denv, "Sync Box Settings", { What = resume or "resume:now" })
+	RG.tick(c4, box, 8000)
+	eq("Resume Sync Now: one PUT /execution", 1, #S4.puts(T, n, "/execution"))
+	check("Resume Sync Now: it asks for the sync again", RG.starts(T, n) == 1, RG.put_text(T, n))
+	box_is("Resume Sync Now", box, { { "execution.syncActive", true } })
+	eq("Resume Sync Now: SYNC_ACTIVE is 1", "1", S4.var(c4, "SYNC_ACTIVE"))
+	eq("Resume Sync Now: Sync Started fired once", 1, S4.fired(c4, e, S4.EVENTS.sync_started))
+	check("Resume Sync Now: no longer offered", RG.setting(denv, "Resume Sync Now") == nil)
+	RG.settle(c4, box)
+	-- Armed again by that start: a resync is kept.
+	RG.kept_episode(T, denv, c4, box, "after Resume Sync Now, a resync", { input = 1, down_ms = 3000,
+		specs = RESYNC_DV })
+	RG.settle(c4, box)
+
+	-- K4's opt-in: "Resume unless someone stopped it" resumes an app's stop
+	-- once; a second stop inside 60 s is a probation and is not resumed.
+	set_property(denv, "When Sync Ends By Itself", "Resume unless someone stopped it")
+	n, e = #T.history, #c4.events_fired
+	fb.event(box, "app_stop", {})
+	RG.watch(c4, box, 30000, function() return S4.fired(c4, e, S4.EVENTS.resumed) > 0 end)
+	c4.advance(1000)
+	eq("unless someone stopped it: one resume PUT", 1, RG.starts(T, n))
+	eq("unless someone stopped it: events 13 then 14", "13,14", RG.events(c4, e))
+	box_is("unless someone stopped it", box, { { "execution.syncActive", true } })
+	n, e = #T.history, #c4.events_fired
+	fb.event(box, "app_stop", {})
+	RG.tick(c4, box, 30000)
+	eq("a second stop inside 60 s: no second PUT", 0, RG.starts(T, n))
+	eq("a second stop inside 60 s: Sync Stopped fired once", 1, S4.fired(c4, e, S4.EVENTS.sync_stopped))
+	box_is("a second stop inside 60 s", box, { { "execution.syncActive", false } })
+	RG.settle(c4, box)
+
+	-- A probation's offer is standing. "Leave it" is today's behaviour, and
+	-- today there is no offer: the standing one should go with the property.
+	set_property(denv, "When Sync Ends By Itself", "Leave it")
+	RG.tick(c4, box, 2000)
+	check("Leave it: a standing Resume Sync Now offer goes with the property",
+		RG.setting(denv, "Resume Sync Now") == nil)
+	set_property(denv, "When Sync Ends By Itself", "Resume after an HDMI change only")
+	-- The offer is gone, so Control4 starts the sync itself (arming the guard).
+	S4.command(denv, "Start Sync", {})
+	RG.tick(c4, box, 8000)
+	box_is("after the probation: Resume Sync Now started it again", box, { { "execution.syncActive", true } })
+	RG.settle(c4, box)
+
+	-- K8: another app streams to the area (code 16, "busy") after a resync:
+	-- no PUT while it does, released as other_app after 12 s, offered.
+	n, e = #T.history, #c4.events_fired
+	m = #c4.calls
+	fb.event(box, "resync", { input = 1, down_ms = 3000, specs = RESYNC_SDR })
+	fb.event(box, "bridge", { state = "busy" })
+	RG.tick(c4, box, 8000)
+	eq("another app streams in a hold: no PUT starts a sync while it does", 0, RG.starts(T, n))
+	RG.tick(c4, box, 20000)
+	eq("another app streams in a hold: still no PUT after 12 s of busy", 0, RG.starts(T, n))
+	check("another app streams in a hold: released, Sync Stopped fired", S4.fired(c4, e, S4.EVENTS.sync_stopped) >= 1,
+		RG.events(c4, e))
+	check("another app streams in a hold: Last Action names the other app", said(c4, m, "another app") ~= nil,
+		fake.last_action(denv))
+	eq("another app streams in a hold: SYNC_INTERRUPTED is 0 again", "0", S4.var(c4, "SYNC_INTERRUPTED"))
+	pcall(fb.event, box, "bridge", { state = "connected" })
+	RG.tick(c4, box, 8000)
+	local back = RG.setting(denv, "Resume Sync Now")
+	check("another app streams in a hold: Resume Sync Now is offered once it is gone", back ~= nil)
+	n = #T.history
+	action(denv, "Sync Box Settings", { What = back or "resume:now" })
+	RG.tick(c4, box, 8000)
+	eq("another app streams in a hold: Resume Sync Now: one PUT", 1, RG.starts(T, n))
+	box_is("another app streams in a hold: Resume Sync Now", box, { { "execution.syncActive", true } })
+	RG.settle(c4, box)
+
+	-- K21: "Leave it" is today's behaviour: the resync ends the sync at once.
+	set_property(denv, "When Sync Ends By Itself", "Leave it")
+	RG.settle(c4, box)
+	n, e = #T.history, #c4.events_fired
+	fb.event(box, "resync", { input = 1, down_ms = 3000, specs = RESYNC_SDR })
+	local w = RG.watch(c4, box, 15000, function() return S4.var(c4, "SYNC_ACTIVE") == "0" end)
+	check("Leave it: the stop shows at the next read, nothing held (SYNC_ACTIVE 0 inside 15 s)", w.done)
+	check("Leave it: SYNC_INTERRUPTED never rose", not w.interrupted)
+	eq("Leave it: Sync Stopped fired once", 1, S4.fired(c4, e, S4.EVENTS.sync_stopped))
+	eq("Leave it: SYNC_ACTIVE is 0", "0", S4.var(c4, "SYNC_ACTIVE"))
+	RG.tick(c4, box, 30000)
+	eq("Leave it: no PUT, ever", 0, #S4.puts(T, n, "/execution"))
+	eq("Leave it: no Sync Interrupted, no Sync Resumed", 0, S4.fired(c4, e, S4.EVENTS.interrupted)
+		+ S4.fired(c4, e, S4.EVENTS.resumed))
+	check("Leave it: the row says it is off", tostring(P(denv, "Sync Interruptions")):find("^Off") ~= nil,
+		P(denv, "Sync Interruptions"))
+	check("Leave it: no Resume Sync Now is offered", RG.setting(denv, "Resume Sync Now") == nil)
+	set_property(denv, "When Sync Ends By Itself", "Resume after an HDMI change only")
+
+	local other = S4.other_writes(T, first, { ["/api/v1/execution"] = true })
+	check("resync stops: no write but PUT /execution", #other == 0, table.concat(other, ", "))
+	token_kept(denv, c4, "resync stops")
+	T:close()
+end)
+
+-- K34: a start into a blackout. An av start (Director routes the source while
+-- the link is down) is remembered and goes once the link is stable; a start by
+-- hand (the Start Sync command) is dropped, "Not syncing" as before the guard.
+suite("resync-av", function()
+	local box = CFG.routing.resync_av
+	if not box then
+		return skip("resync av", "E2E_ROUTING has no resync_av box")
+	end
+	local T, denv, c4 = RG.start(box, "resync av")
+	if not T then
+		return
+	end
+	local first = #T.history
+	local function blackout_start(what, begin_start, down_ms)
+		S4.command(denv, "Stop Sync", {})
+		RG.tick(c4, box, 8000)
+		box_is(what .. ": stopped first", box, { { "execution.syncActive", false } })
+		local n, e, m = #T.history, #c4.events_fired, #c4.calls
+		fb.event(box, "resync", { input = 1, down_ms = down_ms, specs = RESYNC_DV })
+		RG.tick(c4, box, 2000)
+		begin_start()
+		local w = RG.watch(c4, box, down_ms - 4000, nil)
+		return n, e, m, w
+	end
+
+	-- An av start: SET_INPUT while the input is dark.
+	local n, e, m, w = blackout_start("av start", function()
+		director(denv, "SET_INPUT", video_input(1))
+	end, 30000)
+	check("av start into a blackout: the box did not sync meanwhile", lookup_path(fb.state(box),
+		"execution.syncActive") == false)
+	check("av start into a blackout: the tries stop (4 at most while the link is down)",
+		#S4.puts(T, n, "/execution") <= 4, #S4.puts(T, n, "/execution"))
+	eq("av start into a blackout: SYNC_INTERRUPTED stays 0", false, w.interrupted)
+	eq("av start into a blackout: no Sync Interrupted", 0, S4.fired(c4, e, S4.EVENTS.interrupted))
+	check("av start into a blackout: Last Action says the box did not start syncing",
+		said(c4, m, "^Not syncing: the box did not start syncing") ~= nil, fake.last_action(denv))
+	local before = #S4.puts(T, n, "/execution")
+	local up = RG.watch(c4, box, 30000, function() return S4.var(c4, "SYNC_ACTIVE") == "1" end)
+	check("av start into a blackout: the sync starts once the link is back (SUSPENDED, then a start)", up.done)
+	eq("av start into a blackout: one start PUT after the link returned", before + 1, #S4.puts(T, n, "/execution"))
+	eq("av start into a blackout: Sync Started fired once", 1, S4.fired(c4, e, S4.EVENTS.sync_started))
+	eq("av start into a blackout: SYNC_INTERRUPTED is 0", "0", S4.var(c4, "SYNC_INTERRUPTED"))
+	box_is("av start into a blackout", box, { { "execution.syncActive", true }, { "execution.mode", "video" } })
+	RG.settle(c4, box)
+
+	-- A manual start in the same case: dropped.
+	n, e, m = blackout_start("manual start", function()
+		S4.command(denv, "Start Sync", {})
+	end, 30000)
+	check("manual start into a blackout: Last Action says Not syncing", said(c4, m, "^Not syncing") ~= nil,
+		fake.last_action(denv))
+	before = #S4.puts(T, n, "/execution")
+	RG.tick(c4, box, 60000, 5000)
+	eq("manual start into a blackout: no PUT once the link is back", before, #S4.puts(T, n, "/execution"))
+	box_is("manual start into a blackout: still not syncing", box, { { "execution.syncActive", false } })
+	eq("manual start into a blackout: no Sync Started", 0, S4.fired(c4, e, S4.EVENTS.sync_started))
+	eq("manual start into a blackout: SYNC_INTERRUPTED stays 0", "0", S4.var(c4, "SYNC_INTERRUPTED"))
+	token_kept(denv, c4, "resync av")
+	check("resync av: no write but PUT /execution", #S4.other_writes(T, first, { ["/api/v1/execution"] = true }) == 0)
+	T:close()
+end)
+
+-- Behind a receiver (K9, K14, K46): the room's selection (Follow Room) or, with
+-- "None (the box decides)", Control4's own last start is the plan.
+suite("resync-receiver", function()
+	local box = CFG.routing.resync_receiver
+	if not box then
+		return skip("resync behind a receiver", "E2E_ROUTING has no resync_receiver box")
+	end
+	local through = { SRC.receiver.proxy, nil, SRC.tv.proxy }
+	local receiver_project = routing_project(2000)
+	local T, denv, c4 = routing_start(box, function(c4_)
+		c4_.now_ms = S4.at(12, 0) -- clear of the Night period (1.4 periods)
+		receiver_project(c4_)
+	end, "behind_receiver", "resync behind a receiver")
+	if not T then
+		return
+	end
+	through[2] = box_proxy()
+	local first = #T.history
+	local function watch(src)
+		return selection("watch", src, { src.proxy, through[1], through[2], through[3] })
+	end
+	-- The room watches the Apple TV: the follower starts the sync.
+	room_set(watch(SRC.appletv))
+	director(denv, "ON")
+	director(denv, "SET_INPUT", video_input(1))
+	RG.tick(c4, box, 10000)
+	box_is("behind a receiver: the room watches the Apple TV", box, { { "execution.syncActive", true },
+		{ "execution.mode", "video" } })
+	RG.settle(c4, box)
+
+	-- The room's plan: a resync is kept.
+	RG.kept_episode(T, denv, c4, box, "behind a receiver, Follow Room the room", { input = 1, down_ms = 3000,
+		specs = RESYNC_DV })
+	RG.settle(c4, box)
+
+	-- K9: the room changes source in the hold (to one that does not pass the
+	-- box): released at the next read, no PUT starts a sync, no resume.
+	local n = #T.history
+	local e = #c4.events_fired
+	fb.event(box, "resync", { input = 1, down_ms = 12000, specs = RESYNC_SDR })
+	RG.tick(c4, box, 3000)
+	check("behind a receiver: a hold is on before the room changes", S4.var(c4, "SYNC_INTERRUPTED") == "1")
+	room_set(selection("watch", SRC.tv, { SRC.tv.proxy }))
+	director(denv, "DISCONNECT_OUTPUT", DISCONNECT)
+	RG.tick(c4, box, 40000)
+	eq("behind a receiver: the room changed source in a hold: no PUT starts a sync", 0, RG.starts(T, n))
+	eq("behind a receiver: ... and no Sync Resumed", 0, S4.fired(c4, e, S4.EVENTS.resumed))
+	eq("behind a receiver: ... and SYNC_INTERRUPTED is 0 again", "0", S4.var(c4, "SYNC_INTERRUPTED"))
+	box_is("behind a receiver: the room changed source in a hold", box, { { "execution.syncActive", false } })
+	RG.settle(c4, box)
+
+	-- Follow Room "None (the box decides)": a Control4 start's intent stands
+	-- until a deliberate stop.
+	set_property(denv, "Follow Room", "None (the box decides)")
+	RG.tick(c4, box, 3000)
+	S4.command(denv, "Start Sync", {})
+	RG.tick(c4, box, 10000)
+	box_is("behind a receiver, Follow Room None: Start Sync took", box, { { "execution.syncActive", true } })
+	RG.settle(c4, box)
+	RG.kept_episode(T, denv, c4, box, "behind a receiver, Follow Room None", { input = 1, down_ms = 3000,
+		specs = RESYNC_DV })
+	RG.settle(c4, box)
+	n, e = #T.history, #c4.events_fired
+	fb.event(box, "resync", { input = 1, down_ms = 10000, specs = RESYNC_SDR })
+	RG.tick(c4, box, 3000)
+	S4.command(denv, "Stop Sync", {})
+	RG.tick(c4, box, 40000)
+	eq("behind a receiver, Follow Room None: a deliberate stop in a hold is never resumed", 0, RG.starts(T, n))
+	eq("behind a receiver, Follow Room None: Sync Stopped fired once", 1, S4.fired(c4, e, S4.EVENTS.sync_stopped))
+	check("behind a receiver: no write but PUT /execution", #S4.other_writes(T, first,
+		{ ["/api/v1/execution"] = true }) == 0)
+	token_kept(denv, c4, "resync behind a receiver")
+	T:close()
+end)
+
+-- A receiver's second output (K17, SB129): the box has no output to lose, the
+-- input's resync is kept as in line.
+suite("resync-second", function()
+	local box = CFG.routing.resync_second
+	if not box then
+		return skip("resync on a second output", "E2E_ROUTING has no resync_second box")
+	end
+	local project = routing_project(2001)
+	local via = { SRC.receiver.proxy, SRC.tv.proxy }
+	local function watch(src)
+		return selection("watch", src, { src.proxy, via[1], via[2] })
+	end
+	local T, denv, c4 = routing_start(box, function(c4_)
+		c4_.now_ms = S4.at(12, 0) -- clear of the Night period
+		project(c4_)
+		room_set(watch(SRC.appletv))
+	end, "second_output", "resync second output")
+	if not T then
+		return
+	end
+	local first = #T.history
+	RG.tick(c4, box, 8000)
+	box_is("second output: the room watches the Apple TV", box, { { "execution.syncActive", true } })
+	RG.settle(c4, box)
+
+	-- The input's resync: held and resumed on the input alone.
+	RG.kept_episode(T, denv, c4, box, "second output, an input resync", { input = 1, down_ms = 3000,
+		specs = RESYNC_DV })
+	RG.settle(c4, box)
+
+	-- SB129: the output of a second-output box leaving linked ends no sync.
+	local n, e = #T.history, #c4.events_fired
+	fb.event(box, "resync", { ports = "output", down_ms = 3000, specs = RESYNC_SDR })
+	RG.tick(c4, box, 20000)
+	eq("second output, an output flap: no PUT", 0, #S4.puts(T, n, "/execution"))
+	eq("second output, an output flap: no event at all", "none", RG.events(c4, e))
+	box_is("second output, an output flap: the sync went on", box, { { "execution.syncActive", true } })
+	eq("second output, an output flap: SYNC_INTERRUPTED stays 0", "0", S4.var(c4, "SYNC_INTERRUPTED"))
+	check("second output: no write but PUT /execution", #S4.other_writes(T, first,
+		{ ["/api/v1/execution"] = true }) == 0)
+	token_kept(denv, c4, "resync second output")
+	T:close()
+end)
+
+-- The bridge's side (K24, K40): the real Hue Bridge driver, a Hue Light and the
+-- Sync Box driver in one process. The box talks to the Python fake over real
+-- HTTPS as in every suite; the bridge driver's own transfers (the Hue
+-- Bridge at 10.0.2.143: its identity, its resources, its event stream, its
+-- lamp PUTs) are answered in process, as tests/spec/offline_roundtrip_spec.lua
+-- does, with the entertainment fixture (tests/fixtures/hue_entertainment.lua)
+-- whose area id is the one the fake box's area carries. The messages between
+-- the drivers are the fake runtime's (fake.pair, fake.pump): the box's
+-- HUE_SYNCBOX_* reach the bridge, the bridge's HUE_STATE the light. What Hue
+-- does with a stream (the area going active or inactive, the lamps' mode, the
+-- state after a stream) is played by the suite at the moment the box's
+-- sync starts or ends.
+local BR = {
+	IP = "10.0.2.143",
+	HUE_ID = "001788fffe123abc",
+	LIGHT_ID = 2001,
+	EMPTY = '{"errors":[],"data":[]}',
+}
+
+-- Hue's CLIP v2 answers, by resource type.
+function BR.bodies()
+	local E = require("fixtures.hue_entertainment")
+	return { light = E.light, device = E.device, entertainment = E.entertainment,
+		entertainment_configuration = E.configuration }
+end
+
+-- The bridge's transport: every transfer of the bridge runtime's goes to its
+-- list (and the TLS self-check's decoy bundle is refused at once, as the
+-- runtime does); the box's go over HTTPS to the fake.
+function BR.install_transport(T, boxc4)
+	fake.set_url_transport(function(t, runtime)
+		if runtime == boxc4 then
+			T:start(t, runtime)
+			return true
+		end
+		if tostring(t.options.ssl_cabundle or ""):find("decoy", 1, true) then
+			table.insert(runtime.decoy_transfers, t)
+			t:done(60, "SSL peer certificate or SSH remote key was not OK")
+			return
+		end
+		table.insert(runtime.transfers, t)
+	end)
+end
+
+-- Answer every open transfer of the bridge driver as the Hue Bridge does.
+-- Returns how many it answered.
+function BR.serve(S)
+	local answered = 0
+	for i = S.first, #S.bc4.transfers do
+		local t = S.bc4.transfers[i]
+		if not t.finished and not t.streaming then
+			answered = answered + 1
+			assert(answered < 2000, "the bridge driver keeps opening transfers: " .. tostring(t.url))
+			fake.as(S.bridge, function()
+				local path = t.url:match("^https://[^/]+(/.*)$") or t.url
+				if path:find("^/eventstream/clip/v2") then
+					t:respond_headers(200, {})
+					t.streaming = true
+					S.stream = t
+				elseif path == "/api/0/config" then
+					t.finished = true
+					t:respond(200, '{"bridgeid":"' .. BR.HUE_ID:upper() .. '","modelid":"BSB003"}')
+				elseif path == "/clip/v2/resource/bridge" then
+					t.finished = true
+					t:respond(200, '{"errors":[],"data":[{"bridge_id":"' .. BR.HUE_ID .. '"}]}')
+				elseif t.method == "PUT" then
+					t.finished = true
+					S.puts[#S.puts + 1] = { url = t.url, data = t.data, at = S.bc4.now_ms }
+					t:respond(200, '{"data":[],"errors":[]}')
+				else
+					local kind = assert(path:match("^/clip/v2/resource/([%w_]+)$"), "unexpected " .. t.method .. " " .. t.url)
+					t.finished = true
+					t:respond(200, S.bodies[kind] or BR.EMPTY)
+				end
+			end)
+		end
+	end
+	while S.first <= #S.bc4.transfers and S.bc4.transfers[S.first].finished do
+		S.first = S.first + 1
+	end
+	return answered
+end
+
+function BR.settle(S)
+	for _ = 1, 100 do
+		if BR.serve(S) + fake.pump() == 0 then
+			return
+		end
+	end
+	error("the drivers never settle")
+end
+
+-- A Hue event container on the bridge's stream, as the bridge sends it.
+function BR.event(S, container)
+	assert(S.stream, "the bridge has no event stream open")
+	S.event_n = S.event_n + 1
+	fake.as(S.bridge, function()
+		S.stream:chunk("id: " .. (100 + S.event_n) .. ":0\ndata: " .. container .. "\n\n")
+	end)
+	BR.settle(S)
+end
+
+-- Time on for all of them: the box's fake clock, the box, the bridge and the
+-- light, in steps, the messages and the bridge's transfers settled each time.
+function BR.tick(S, ms, every)
+	every = every or 1000
+	local left = ms
+	while left > 0 do
+		local d = math.min(every, left)
+		RG.advance_box(S.box, d)
+		S.c4.advance(d)
+		BR.settle(S)
+		S.bc4.advance(d)
+		BR.settle(S)
+		S.lc4.advance(d)
+		BR.settle(S)
+		BR.hue_follow(S)
+		left = left - d
+	end
+end
+
+-- What Hue does with the box's stream, played as the box's own state changes:
+-- the area goes active and its lamps stream when the box syncs, and goes
+-- inactive and the lamps read normal (with the state Hue leaves them in)
+-- when it stops. Called after each step of BR.tick while S.follow is set.
+function BR.hue_follow(S)
+	if not S.follow then
+		return
+	end
+	local E = require("fixtures.hue_entertainment")
+	local syncing = lookup_path(fb.state(S.box), "execution.syncActive") == true
+	if syncing == S.hue_streaming then
+		return
+	end
+	S.hue_streaming = syncing
+	S.stream_changes = (S.stream_changes or 0) + 1
+	if syncing then
+		BR.event(S, E.events.area_status("tv", "active"))
+		BR.event(S, E.events.lamp_mode(E.tv_lamps, "streaming"))
+	else
+		BR.event(S, E.events.area_status("tv", "inactive"))
+		BR.event(S, E.events.lamp_mode(E.tv_lamps, "normal"))
+		-- Hue's end state: the stream's last colours, not the lamps' own.
+		-- (A different brightness each time, so that a put-back has something
+		-- to put back to the state from before the stream.)
+		local k = S.stream_changes % 8
+		BR.event(S, E.events.lamp_state({ tv_left = { on = true, brightness = 20.0 + 9 * k, mirek = 250 },
+			tv_strip = { on = true, brightness = 95.0 - 9 * k, x = 0.2, y = 0.3 } }))
+	end
+end
+
+function BR.start(box)
+	local S = { box = box, first = 1, puts = {}, bodies = BR.bodies(), event_n = 0 }
+	local T = new_transport({ box = box })
+	S.T = T
+	S.denv = fake.load_driver("hue_syncbox", {}, { device_id = BOX_DEVICE })
+	S.c4 = S.denv.C4
+	S.light = fake.load_driver("hue_light", {}, { device_id = BR.LIGHT_ID })
+	S.lc4 = S.light.C4
+	S.bridge = fake.load_driver("hue_bridge", { ["Event Stream Transport"] = "Web transfer",
+		["Bridge IP Address"] = BR.IP })
+	S.bc4 = S.bridge.C4
+	BR.install_transport(T, S.c4)
+	S.bc4.now_ms = S4.at(12, 0)
+	S.bc4.persist.hue_app_key = "<key>"
+	S.bc4.persist.hue_bridge_id = BR.HUE_ID
+	fake.as(S.bridge, S.bridge.OnDriverLateInit, "DIT_STARTUP")
+	BR.settle(S)
+	fake.as(S.bridge, function() S.bc4.advance(2500) end)
+	BR.settle(S)
+	if not check("bridge: the Hue Bridge driver is paired", S.bridge.Properties["Status"] == "Paired",
+		S.bridge.Properties["Status"]) then
+		return nil, S
+	end
+	fake.pair(S.bridge, S.light, { light_id = BR.LIGHT_ID, bind = false })
+	fake.pair(S.bridge, S.denv, { light_id = BOX_DEVICE, bind = false })
+	table.insert(S.bc4.bindings, { provider = S.bc4.device_id, provider_binding = 2, consumer = BOX_DEVICE,
+		consumer_binding = 1, class = "HUE_SYNCBOX" })
+	-- The lamp's Hue Light: added from the bridge as the dealer does.
+	S.as_bridge = function(fn, ...) return fake.as(S.bridge, fn, ...) end
+	S.as = function(fn, ...) return fake.as(S.denv, fn, ...) end
+	fake.as(S.bridge, S.bridge.ExecuteCommand, "LUA_ACTION", { ACTION = "Add From Hue",
+		What = "light:" .. require("fixtures.hue_entertainment").rids.tv_left, Room = tostring(ROOM) })
+	BR.settle(S)
+	fake.as(S.light, S.light.OnDriverLateInit, "DIT_ADDING")
+	BR.settle(S)
+	-- The box: the project of an in-line box (the Apple TV on HDMI 1), the
+	-- transport, paired by the button, routed to HDMI 1.
+	S4.project({ clock = S4.at(12, 0) })(S.c4, S.denv)
+	S.as(S.denv.OnDriverInit, "DIT_STARTUP")
+	S.as(S.denv.OnDriverLateInit, "DIT_STARTUP")
+	if not S.as(pair, S.denv, S.c4, box, CFG.address, T, "bridge") then
+		return nil, S
+	end
+	BR.tick(S, 6000)
+	S.as(director, S.denv, "SET_INPUT", video_input(1))
+	BR.tick(S, 8000)
+	return T, S
+end
+
+-- The messages the box sent the bridge after the m-th SendToDevice, as a list
+-- of { command, params }.
+function BR.box_said(S, m, command)
+	local out = {}
+	for i = (m or 0) + 1, #S.c4.sent do
+		local x = S.c4.sent[i]
+		if x.id == S.bc4.device_id and (command == nil or x.command == command) then
+			out[#out + 1] = x
+		end
+	end
+	return out
+end
+
+-- The HUE_STATE messages the bridge sent the light after the m-th message.
+function BR.light_states(S, m)
+	local out = {}
+	for i = (m or 0) + 1, #S.bc4.sent do
+		local x = S.bc4.sent[i]
+		if x.id == BR.LIGHT_ID and x.command == "HUE_STATE" then
+			out[#out + 1] = x.params
+		end
+	end
+	return out
+end
+
+-- Whether any of them says the lamp no longer streams.
+function BR.told_not_streaming(S, m)
+	for _, p in ipairs(BR.light_states(S, m)) do
+		if p.streaming == "false" then
+			return true
+		end
+	end
+	return false
+end
+
+-- The PUTs of the bridge's lamps after the n-th (S.puts), as one line.
+function BR.put_urls(S, n)
+	local out = {}
+	for i = (n or 0) + 1, #S.puts do
+		out[#out + 1] = tostring(S.puts[i].url):match("/clip/v2/resource/(.*)$") or S.puts[i].url
+	end
+	return #out > 0 and table.concat(out, ", ") or "none"
+end
+
+-- The light's Status says it follows the TV, under the box's name.
+local SYNCING_LABEL = "Syncing with the TV (Living Room Sync Box)"
+
+function BR.tick_bridge_only(S, ms, every)
+	every = every or 1000
+	local left = ms
+	while left > 0 do
+		local d = math.min(every, left)
+		S.bc4.advance(d)
+		BR.settle(S)
+		S.lc4.advance(d)
+		BR.settle(S)
+		left = left - d
+	end
+end
+
+suite("resync-bridge", function()
+	local box = CFG.routing.resync_bridge
+	if not box then
+		return skip("resync with the bridge", "E2E_ROUTING has no resync_bridge box")
+	end
+	local T, S = BR.start(box)
+	if not T then
+		return
+	end
+	local E = require("fixtures.hue_entertainment")
+	S.follow = true
+	S.hue_streaming = false
+	-- The lamps stream while the box syncs: the area is active, the light says so.
+	BR.tick(S, 3000)
+	eq("the bridge: the light follows the TV from the first sync", SYNCING_LABEL, S.light.Properties["Status"])
+	local hellos = BR.box_said(S, 0, "HUE_SYNCBOX_HELLO")
+	check("the bridge: the box said hello with its keeping flag", #hellos >= 1 and hellos[1].params.keeping ~= nil,
+		#hellos)
+	local function settle_all()
+		BR.tick(S, 70000, 5000)
+	end
+	settle_all()
+
+	-- K1 and K24: a resync of 3 s. The box says keeping true (it did from the
+	-- arming), the lamps keep their label, no put-back, a command is answered
+	-- with the known state.
+	local m, bm, pn = #S.c4.sent, #S.bc4.sent, #S.puts
+	local n = #T.history
+	fb.event(box, "resync", { input = 1, down_ms = 3000, specs = RESYNC_DV })
+	local labels_held, put_back = true, false
+	local answered
+	for i = 1, 16 do
+		BR.tick(S, 1000)
+		labels_held = labels_held and S.light.Properties["Status"] == SYNCING_LABEL
+		put_back = put_back or #S.puts > pn
+		if i == 3 then
+			-- Hue says the area stopped and the lamps are normal: the keep window.
+			check("the bridge: in the hold Hue reports the area stopped (the fake box's sync ended)",
+				S.hue_streaming == false)
+			local before = #S.bc4.sent
+			S.as_bridge(S.bridge.ExecuteCommand, "HUE_SET", { rid = E.rids.tv_left, on = "true", brightness = "30" })
+			BR.settle(S)
+			answered = BR.light_states(S, before)
+			eq("the bridge: a command to a kept lamp reaches no lamp (no PUT)", pn, #S.puts)
+			check("the bridge: ... and is answered with the known state (streaming true)", #answered >= 1
+				and answered[#answered].streaming == "true", answered[#answered] and json.encode(answered[#answered]))
+			local sent_before = #S.lc4.sent
+			S.light.Properties["Status"] = S.light.Properties["Status"]
+			fake.as(S.light, S.light.ReceivedFromProxy, 5001, "SET_BRIGHTNESS_TARGET",
+				{ LIGHT_BRIGHTNESS_TARGET = "30", RATE = "0" })
+			BR.settle(S)
+			local to_bridge = 0
+			for j = sent_before + 1, #S.lc4.sent do
+				if S.lc4.sent[j].command == "HUE_SET" or S.lc4.sent[j].command == "HUE_DIM" then
+					to_bridge = to_bridge + 1
+				end
+			end
+			eq("the bridge: a slider move on the kept lamp's device sends the bridge nothing", 0, to_bridge)
+			eq("the bridge: ... and no PUT for it either", pn, #S.puts)
+		end
+	end
+	check("the bridge: the lamps' device read the box's name all through the hold and after", labels_held,
+		S.light.Properties["Status"])
+	check("the bridge: no put-back went out in the hold or after the resume", not put_back, BR.put_urls(S, pn))
+	check("the bridge: the lamps' device was never told it stopped streaming", not BR.told_not_streaming(S, bm))
+	local kept_msgs = BR.box_said(S, m, "HUE_SYNCBOX_STATE")
+	check("the bridge: the box's STATE messages said keeping true all through", #kept_msgs >= 1, #kept_msgs)
+	local never_false = true
+	for _, x in ipairs(kept_msgs) do
+		never_false = never_false and x.params.keeping == "true"
+	end
+	check("the bridge: ... none said keeping false while the guard held", never_false)
+	eq("the bridge: the box resumed with one PUT /execution", 1, RG.starts(T, n))
+	eq("the bridge: the sync is back (the area streams again)", true, S.hue_streaming)
+	eq("the bridge: the light follows the TV again", SYNCING_LABEL, S.light.Properties["Status"])
+	settle_all()
+
+	-- K3 and K40: a person's Stop Sync in the hold ends the keep: the box says
+	-- keeping false, the label goes at once and the put-back follows.
+	m, bm, pn = #S.c4.sent, #S.bc4.sent, #S.puts
+	fb.event(box, "resync", { input = 1, down_ms = 12000, specs = RESYNC_SDR })
+	BR.tick(S, 4000)
+	eq("a person's stop in the hold: the label holds before it", SYNCING_LABEL, S.light.Properties["Status"])
+	S.as(S4.command, S.denv, "Stop Sync", {})
+	BR.tick(S, 1000)
+	local states = BR.box_said(S, m, "HUE_SYNCBOX_STATE")
+	check("a person's stop in the hold: the box tells the bridge keeping false", states[#states] ~= nil
+		and states[#states].params.keeping == "false", states[#states] and json.encode(states[#states].params))
+	BR.tick(S, 8000)
+	check("a person's stop in the hold: the put-back went out (the lamps with a state of their own)", #S.puts > pn,
+		BR.put_urls(S, pn))
+	check("a person's stop in the hold: the lamps' device is told the stream ended", BR.told_not_streaming(S, bm))
+	check("a person's stop in the hold: the label is gone", tostring(S.light.Properties["Status"])
+		:find("Syncing with the TV", 1, true) == nil, S.light.Properties["Status"])
+	BR.tick(S, 30000, 5000)
+	S.as(S4.command, S.denv, "Start Sync", {})
+	BR.tick(S, 10000)
+	eq("after the stop: Start Sync, the lamps follow the TV again", SYNCING_LABEL, S.light.Properties["Status"])
+	settle_all()
+
+	-- K6: a resync longer than the hold. The box lets go at the hold (keeping
+	-- false), the put-back follows at the next 3 s, well inside the cap's
+	-- 25 s; the link returning starts the sync again and the label returns.
+	m, pn = #S.c4.sent, #S.puts
+	fb.event(box, "resync", { input = 1, down_ms = 40000, specs = RESYNC_DV })
+	local first_put, false_at
+	for i = 1, 36 do
+		BR.tick(S, 1000)
+		if not first_put and #S.puts > pn then
+			first_put = i
+		end
+		if not false_at then
+			local st = BR.box_said(S, m, "HUE_SYNCBOX_STATE")
+			if st[#st] and st[#st].params.keeping == "false" then
+				false_at = i
+			end
+		end
+	end
+	check("a resync past the hold: the box said keeping false at about the hold (18 to 24 s)", false_at ~= nil
+		and false_at >= 18 and false_at <= 24, tostring(false_at))
+	check("a resync past the hold: the put-back went out after the release, inside the cap (20 to 28 s)",
+		first_put ~= nil and first_put >= 20 and first_put <= 28, tostring(first_put))
+	BR.tick(S, 20000)
+	eq("a resync past the hold: the sync is back when the link returns", true, S.hue_streaming)
+	eq("a resync past the hold: the lamps follow the TV again", SYNCING_LABEL, S.light.Properties["Status"])
+	settle_all()
+
+	-- The cap: a box that goes silent while it keeps (its keeping true is the
+	-- last the bridge heard) cannot hold the lamps past 25 s from the stop.
+	-- Only the bridge's clock runs here: the box does not speak.
+	pn = #S.puts
+	local state_before = #S.bc4.sent
+	fb.event(box, "resync", { input = 1, down_ms = 3000, specs = RESYNC_SDR })
+	BR.tick(S, 2000)
+	check("the cap: the area stopped (Hue)", S.hue_streaming == false)
+	S.follow = false
+	local silent_from = #S.c4.sent
+	BR.tick_bridge_only(S, 20000)
+	eq("the cap: at 22 s the label still holds", SYNCING_LABEL, S.light.Properties["Status"])
+	eq("the cap: ... and no put-back yet", pn, #S.puts)
+	BR.tick_bridge_only(S, 8000)
+	eq("the cap: the box said nothing meanwhile", 0, #BR.box_said(S, silent_from))
+	check("the cap: after 25 s the label is gone", tostring(S.light.Properties["Status"])
+		:find("Syncing with the TV", 1, true) == nil, S.light.Properties["Status"])
+	check("the cap: the lamps' device was told the stream ended", BR.told_not_streaming(S, state_before))
+	BR.tick_bridge_only(S, 5000)
+	check("the cap: the put-back follows 3 s after the keep ends", #S.puts > pn, BR.put_urls(S, pn))
 	T:close()
 end)
 

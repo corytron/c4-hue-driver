@@ -7,11 +7,11 @@
 -- box's sync state and the take-over (O12, design §7.3) with research W10's
 -- guard (docs/syncbox-wirings-research.md §5).
 --
---   box → bridge   HUE_SYNCBOX_HELLO     { device_id, box_id, bridge_id, area_id, syncing }
---                  HUE_SYNCBOX_STATE     { device_id, box_id, bridge_id, area_id, syncing }
---                                          the box's sync state (after a change, and
---                                          after each AREA); a hello when the bridge
---                                          does not know the box as it says it is
+--   box → bridge   HUE_SYNCBOX_HELLO     { device_id, box_id, bridge_id, area_id, syncing, keeping }
+--                  HUE_SYNCBOX_STATE     { device_id, box_id, bridge_id, area_id, syncing, keeping }
+--                                          the box's sync state and keeping flag (after a
+--                                          change, and after each AREA); a hello when the
+--                                          bridge does not know the box as it says it is
 --                  HUE_SYNCBOX_STOP_AREA { device_id, box_id, bridge_id, area_id }
 --                                          stop the stream on area_id (O12)
 --                  HUE_SYNCBOX_GOODBYE   { device_id, box_id }
@@ -89,6 +89,19 @@
 -- reports itself syncing; else the one whose sync state is unknown (an older
 -- box, or a stream that started on its area since its last word); never a
 -- box that reports itself not syncing; none when two are equally likely.
+-- A box that says `keeping` true (2.0 beta 5, #586: the Resume Guard keeps
+-- Control4's intent that it syncs, through an HDMI resync that may have
+-- stopped the stream for a few seconds) counts as syncing for the label,
+-- whatever its raw sync state says.
+--
+-- Keeping (#586, docs/syncbox-resync-design.md §6.2 and §7.5): `keeping` is
+-- "true" or "false" on the box's hello and STATE; anything else is malformed,
+-- as the sync state is. A box that sends none (an older one) has keeping nil,
+-- which reads as false. s:keeping(area_id) says whether a bound box of this
+-- bridge that names the area is keeping, and deps.on_keeping(area_id) is told
+-- when that changes for an area (a box's flag or area changed, or the box was
+-- forgotten): the bridge driver wires it to the entertainment module's
+-- keeping_changed(), which holds the put-back and the lamps' stream state.
 --
 -- Interface (contract §6):
 --   s = syncboxes.new(deps)
@@ -116,6 +129,8 @@
 --                              (OnDriverDestroyed)
 --   s:label_for(area_id)       the Composer name of the bound box of this bridge that
 --                              streams to that area (the label rule above), else nil
+--   s:keeping(area_id)         true while a bound box of this bridge that names that
+--                              area says keeping true (#586)
 --   s:boxes(), s:count(), s:areas_json()   for the specs and Diagnostics
 --   syncboxes.stopped_text(area_name, box_names)   the bridge's Last Action after a stop
 --
@@ -132,8 +147,12 @@
 --   display_name(device_id)    the box device's Composer name
 --   on_labels_changed(rids)    who streams to these lamps changed (a box said hello, left,
 --                              moved to another area or said it syncs or not, while the
---                              area streams): their devices' stream label and the
---                              Entertainment Areas row
+--                              area streams or is kept): their devices' stream label and
+--                              the Entertainment Areas row
+--   on_keeping(area_id)        a box's keeping flag or area changed, or the box left: the
+--                              area it kept before and the one it keeps now are told, each
+--                              once (#586); the bridge driver calls entertainment's
+--                              keeping_changed()
 --   http(req, cb)              the take-over's PUT: req = { method, path, body }; the driver
 --                              adds the address and the key (bridge_request); cb(result)
 --                              with result.ok, result.err, result.code. Without it every
@@ -488,15 +507,17 @@ end
 -- Labels -----------------------------------------------------------------------------------
 
 -- Area id -> the device id of the box of this bridge that streams to it (the
--- label rule of the header: the one naming it that reports itself syncing,
--- else the one naming it whose sync state is unknown), or false when two are
--- equally likely. A box that reports itself not syncing labels nothing.
+-- label rule of the header: the one naming it that reports itself syncing or
+-- keeping, else the one naming it whose sync state is unknown), or false when
+-- two are equally likely. A box that reports itself neither syncing nor
+-- keeping labels nothing.
 function syncboxes:label_owners()
 	local own, syncing, unknown = self:own_bridge_id(), {}, {}
 	for _, id in ipairs(sorted_ids(self.by_device)) do
 		local box = self.by_device[id]
-		if box.area_id and box.syncing ~= false and self:matches(box, own) then
-			local list = box.syncing == true and syncing or unknown
+		local keeping = box.keeping == true
+		if box.area_id and (box.syncing ~= false or keeping) and self:matches(box, own) then
+			local list = (box.syncing == true or keeping) and syncing or unknown
 			list[box.area_id] = list[box.area_id] == nil and id or false
 		end
 	end
@@ -515,8 +536,53 @@ function syncboxes:label_for(area_id)
 	return self:name_of(self.by_device[owner])
 end
 
--- After any change: the areas whose box changed and that stream now hand
--- their lamps to on_labels_changed once (sorted, each once).
+-- True while a bound box of this bridge that names `area_id` says keeping
+-- true (#586). An area id that is none, a box of another bridge and a box
+-- that sent no keeping flag count as false.
+function syncboxes:keeping(area_id)
+	local id = syncboxes.area_id(area_id)
+	if not id then
+		return false
+	end
+	local own = self:own_bridge_id()
+	for _, device_id in ipairs(sorted_ids(self.by_device)) do
+		local box = self.by_device[device_id]
+		if box.keeping == true and box.area_id == id and self:matches(box, own) then
+			return true
+		end
+	end
+	return false
+end
+
+-- The area a box keeps (#586): its area while it says keeping true and its
+-- bridge is this one, else nil.
+function syncboxes:kept_area(box, own)
+	if box and box.keeping == true and box.area_id and self:matches(box, own) then
+		return box.area_id
+	end
+	return nil
+end
+
+-- A box's change from `old` (a copy of what it was, or nil: not known) to
+-- `new` (what it is, or nil: gone): on_keeping hears each area the box kept or
+-- keeps now when they differ, the old one first, each once.
+function syncboxes:keeping_changed(old, new)
+	local own = self:own_bridge_id()
+	local before, after = self:kept_area(old, own), self:kept_area(new, own)
+	if before == after then
+		return
+	end
+	if before then
+		self:call("on_keeping", before)
+	end
+	if after then
+		self:call("on_keeping", after)
+	end
+end
+
+-- After any change: the areas whose box changed and that stream (or are kept
+-- by a keeping box) now hand their lamps to on_labels_changed once (sorted,
+-- each once).
 function syncboxes:check_labels()
 	local before, after = self.owners, self:label_owners()
 	self.owners = after
@@ -536,7 +602,7 @@ function syncboxes:check_labels()
 	end
 	local seen, rids = {}, {}
 	for _, area in ipairs(self:area_list()) do
-		if changed[area.id] and area.status == "active" then
+		if changed[area.id] and (area.status == "active" or self:keeping(area.id)) then
 			for _, rid in ipairs(type(area.lamps) == "table" and area.lamps or {}) do
 				if not seen[rid] then
 					seen[rid] = true
@@ -580,10 +646,11 @@ function syncboxes:drop(command, params, why)
 end
 
 -- A box message's values, checked (`command` names it in the debug line):
--- { device_id, box_id, bridge_id, area_id, syncing }, or nil (malformed). An
--- id left out is nil; an id given that is not one makes the message
--- malformed. `syncing` is true or false ("true", "false"), nil when left out;
--- any other value makes it malformed too.
+-- { device_id, box_id, bridge_id, area_id, syncing, keeping }, or nil
+-- (malformed). An id left out is nil; an id given that is not one makes the
+-- message malformed. `syncing` and `keeping` are true or false ("true",
+-- "false"), nil when left out; any other value makes the message malformed
+-- too.
 function syncboxes:checked_hello(params, command)
 	command = command or syncboxes.HELLO
 	local device_id = syncboxes.device_id(params.device_id)
@@ -608,6 +675,12 @@ function syncboxes:checked_hello(params, command)
 	elseif syncing ~= nil and syncing ~= "" then
 		return self:drop(command, params, "its sync state is neither true nor false")
 	end
+	local keeping = params.keeping
+	if keeping == "true" or keeping == "false" then
+		out.keeping = keeping == "true"
+	elseif keeping ~= nil and keeping ~= "" then
+		return self:drop(command, params, "its keeping flag is neither true nor false")
+	end
 	return out
 end
 
@@ -627,12 +700,13 @@ function syncboxes:accept(hello, later)
 	end
 	local old = self.by_device[id]
 	local box = { device_id = id, box_id = hello.box_id, bridge_id = hello.bridge_id, area_id = hello.area_id,
-		syncing = hello.syncing, name = old and old.name or nil }
+		syncing = hello.syncing, keeping = hello.keeping, name = old and old.name or nil }
 	self.by_device[id] = box
 	local name = self:name_of(box)
-	self.log.debug("syncboxes: hello from %s %s: bridge %s%s, area %s, %s", util.echo(name, 80), tag(box),
+	self.log.debug("syncboxes: hello from %s %s: bridge %s%s, area %s, %s%s", util.echo(name, 80), tag(box),
 		tostring(box.bridge_id or "none"), self:matches(box) and " (this one)" or "", tostring(box.area_id or "none"),
-		box.syncing == nil and "sync state unknown" or (box.syncing and "syncing" or "not syncing"))
+		box.syncing == nil and "sync state unknown" or (box.syncing and "syncing" or "not syncing"),
+		box.keeping and ", keeping" or "")
 	if not old then
 		self.log.info("syncboxes: %s %s is linked", util.echo(name, 80), tag(box))
 	end
@@ -640,6 +714,7 @@ function syncboxes:accept(hello, later)
 		self:configure(box)
 		self:check_labels()
 	end
+	self:keeping_changed(old, box)
 	return true
 end
 
@@ -683,10 +758,13 @@ function syncboxes:state(params)
 	if not box or box.box_id ~= state.box_id or box.bridge_id ~= state.bridge_id then
 		return self:greet(state, syncboxes.STATE)
 	end
-	box.area_id, box.syncing = state.area_id, state.syncing
-	self.log.debug("syncboxes: %s %s %s, area %s", util.echo(self:name_of(box), 80), tag(box),
-		state.syncing and "syncs" or "does not sync", tostring(box.area_id or "none"))
+	local old = { box_id = box.box_id, bridge_id = box.bridge_id, area_id = box.area_id, keeping = box.keeping }
+	box.area_id, box.syncing, box.keeping = state.area_id, state.syncing, state.keeping
+	self.log.debug("syncboxes: %s %s %s%s, area %s", util.echo(self:name_of(box), 80), tag(box),
+		state.syncing and "syncs" or "does not sync", box.keeping and " and keeps it" or "",
+		tostring(box.area_id or "none"))
 	self:check_labels()
+	self:keeping_changed(old, box)
 	return true
 end
 
@@ -700,6 +778,7 @@ function syncboxes:forget(device_id, why)
 	self.by_device[device_id] = nil
 	self.log.info("syncboxes: %s forgotten (%s)", tag(box), why)
 	self:check_labels()
+	self:keeping_changed(box, nil)
 	return true
 end
 
@@ -1105,7 +1184,7 @@ function syncboxes:boxes()
 	for _, id in ipairs(sorted_ids(self.by_device)) do
 		local box = self.by_device[id]
 		out[#out + 1] = { device_id = id, box_id = box.box_id, bridge_id = box.bridge_id, area_id = box.area_id,
-			syncing = box.syncing, name = box.name }
+			syncing = box.syncing, keeping = box.keeping, name = box.name }
 	end
 	return out
 end

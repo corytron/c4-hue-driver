@@ -29,7 +29,9 @@
 		     stage 2 rows), in that order, with stage 4's Entertainment Area after
 		     Bridge Link, then the routing settings of stage 3
 		     (docs/hdmi-sync-stage3-design.md §5) and the periods of stage 4
-		     (docs/hdmi-sync-stage4-design.md §1.3). Every stage 2 row but Debug
+		     (docs/hdmi-sync-stage4-design.md §1.3); #586's Sync Interruptions
+		     after Input Switching and When Sync Ends By Itself last
+		     (docs/syncbox-resync-design.md 7.3, 8). Every stage 2 row but Debug
 		     Mode is read-only. A long Last Action continues on the rows (2) to
 		     (6), word-wrapped, the unused ones hidden (as the bridge's). -->
 		<properties>
@@ -172,6 +174,16 @@
 			     switches inputs by itself; Sync Box Settings turns it off. -->
 			<property>
 				<name>Input Switching</name>
+				<default></default>
+				<type>STRING</type>
+				<readonly>true</readonly>
+			</property>
+			<!-- 2.0 beta 5 (#586, docs/syncbox-resync-design.md 7.3; contracts C1.4):
+			     the Resume Guard's episodes of the last 24 hours (kept in memory),
+			     "Not kept" while the box syncs with no sync of Control4's to keep,
+			     "Off" under When Sync Ends By Itself: Leave it. -->
+			<property>
+				<name>Sync Interruptions</name>
 				<default></default>
 				<type>STRING</type>
 				<readonly>true</readonly>
@@ -393,6 +405,24 @@
 				<readonly>false</readonly>
 				<tooltip>What the box does when the room stays on but watches a source that does not pass the box</tooltip>
 			</property>
+			<!-- 2.0 beta 5 (#586, docs/syncbox-resync-design.md 8; contracts C1.4):
+			     the Resume Guard's policy. The default resumes only a stop the box's
+			     own readings show was an HDMI change; the second also resumes a stop
+			     with no such sign once; Leave it is the behaviour before #586. A
+			     LIST item never changes meaning once released [verified: FUND
+			     14_updating_released_drivers/_2]. -->
+			<property>
+				<name>When Sync Ends By Itself</name>
+				<type>LIST</type>
+				<items>
+					<item>Resume after an HDMI change only</item>
+					<item>Resume unless someone stopped it</item>
+					<item>Leave it</item>
+				</items>
+				<default>Resume after an HDMI change only</default>
+				<readonly>false</readonly>
+				<tooltip>What the driver does when the box stops syncing by itself, as an HDMI change makes it do (HDR or Dolby Vision, another frame rate, a screensaver, the receiver changing input)</tooltip>
+			</property>
 		</properties>
 		<!-- The actions of stage 2 (docs/hdmi-sync-stage2-design.md §5, contracts
 		     C1.5), Set Source Sync Mode of stage 3
@@ -423,7 +453,10 @@
 			<!-- Design 5.4, O4, O18: the box's own input switching and CEC power
 			     behaviours turned off with one click while Control4 routes through
 			     the box, and restored exactly as they were with another; never
-			     changed by themselves (syncbox/offers.lua). -->
+			     changed by themselves (syncbox/offers.lua). Since #586 its list also
+			     holds Resume Sync Now while the Resume Guard has let a sync go and
+			     Control4's plan still says sync (docs/syncbox-resync-design.md 8):
+			     the What list is built when opened, so no item here changes. -->
 			<action>
 				<name>Sync Box Settings</name>
 				<command>Sync Box Settings</command>
@@ -774,6 +807,27 @@
 			<name>Offline</name>
 			<description>When NAME goes offline</description>
 			<sort_order>11</sort_order>
+		</event>
+		<!-- 2.0 beta 5 (#586, docs/syncbox-resync-design.md 7.2): the Resume
+		     Guard's, appended; the variable SYNC_INTERRUPTED is set before each
+		     fires. -->
+		<event>
+			<id>13</id>
+			<name>Sync Interrupted</name>
+			<description>When an HDMI change interrupts the sync of NAME and the driver holds it to start it again</description>
+			<sort_order>12</sort_order>
+		</event>
+		<event>
+			<id>14</id>
+			<name>Sync Resumed</name>
+			<description>When NAME syncs again after an HDMI change interrupted it</description>
+			<sort_order>13</sort_order>
+		</event>
+		<event>
+			<id>15</id>
+			<name>Sync Resume Given Up</name>
+			<description>When the driver stops trying to start the sync of NAME again after an HDMI change</description>
+			<sort_order>14</sort_order>
 		</event>
 	</events>
 	<!-- Contracts C1.8: TestCondition in driver.lua answers each by its name

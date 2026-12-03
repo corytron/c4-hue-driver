@@ -3,7 +3,10 @@
 -- contracts C5 the bridge sends them (docs/hdmi-sync-stage2-design.md §6);
 -- stage 4 (#568, docs/hdmi-sync-stage4-design.md §6): each box's sync state,
 -- the label it gives, and the take-over (STOP_AREA, O12) with research W10's
--- guard. Placeholders only: bridge 001788fffe123abc, box 0A1B2C3D4E5F.
+-- guard; 2.0 beta 5 (#586, docs/syncbox-resync-design.md §6.2 and §7.5): each
+-- box's `keeping` flag, s:keeping(area_id), the label a keeping box gives and
+-- the on_keeping dependency. Placeholders only: bridge 001788fffe123abc, box
+-- 0A1B2C3D4E5F.
 
 local json = require("dkjson")
 local log = require("common.log")
@@ -21,7 +24,7 @@ local function lamp(n)
 end
 
 describe("bridge.syncboxes", function()
-	local syncboxes, s, sent, lines, own, bound, names, areas, label_changes, rooms
+	local syncboxes, s, sent, lines, own, bound, names, areas, label_changes, rooms, keeping_calls
 
 	local function new_s(extra)
 		local deps = {
@@ -40,6 +43,7 @@ describe("bridge.syncboxes", function()
 				return out
 			end,
 			on_labels_changed = function(rids) label_changes[#label_changes + 1] = rids end,
+			on_keeping = function(area_id) keeping_calls[#keeping_calls + 1] = area_id end,
 			log = log,
 		}
 		for k, v in pairs(extra or {}) do
@@ -48,14 +52,14 @@ describe("bridge.syncboxes", function()
 		return syncboxes.new(deps)
 	end
 
-	local function hello(device_id, box_id, bridge_id, area_id, syncing)
+	local function hello(device_id, box_id, bridge_id, area_id, syncing, keeping)
 		return s:hello({ device_id = device_id and tostring(device_id) or nil, box_id = box_id, bridge_id = bridge_id,
-			area_id = area_id, syncing = syncing })
+			area_id = area_id, syncing = syncing, keeping = keeping })
 	end
 
-	local function state(device_id, box_id, bridge_id, area_id, syncing)
+	local function state(device_id, box_id, bridge_id, area_id, syncing, keeping)
 		return s:state({ device_id = device_id and tostring(device_id) or nil, box_id = box_id, bridge_id = bridge_id,
-			area_id = area_id, syncing = syncing })
+			area_id = area_id, syncing = syncing, keeping = keeping })
 	end
 
 	local function of(command)
@@ -102,7 +106,7 @@ describe("bridge.syncboxes", function()
 		log.set_debug(true)
 		package.loaded["bridge.syncboxes"] = nil
 		syncboxes = require("bridge.syncboxes")
-		sent, label_changes = {}, {}
+		sent, label_changes, keeping_calls = {}, {}, {}
 		own = BRIDGE
 		bound = nil
 		names = { [DEVICE] = "Living Room Sync Box", [DEVICE2] = "Den Sync Box", [DEVICE3] = "Office Sync Box" }
@@ -681,6 +685,290 @@ describe("bridge.syncboxes", function()
 			assert.is_nil(s:label_for(TV), "its next word: another app streams")
 			s:on_stream(areas[1], false)
 			assert.is_false(s:boxes()[1].syncing, "a stream that stops changes no word")
+		end)
+	end)
+
+	-- 2.0 beta 5 (#586): the box's `keeping` flag, the Resume Guard's word that
+	-- Control4 wants the sync kept through an HDMI resync.
+	describe("keeping (#586)", function()
+		it("keeps a hello's keeping flag: true, false, or unknown when left out (an older box)", function()
+			bind(DEVICE)
+			hello(DEVICE, BOX, BRIDGE, TV, "true", "true")
+			assert.is_true(s:boxes()[1].keeping)
+			assert.is_true(saw("area " .. TV .. ", syncing, keeping"))
+			lines = {}
+			hello(DEVICE, BOX, BRIDGE, TV, "true", "false")
+			assert.is_false(s:boxes()[1].keeping)
+			assert.is_false(saw(", keeping"), "named in the log only when it is true")
+			hello(DEVICE, BOX, BRIDGE, TV, "true")
+			assert.is_nil(s:boxes()[1].keeping)
+			hello(DEVICE, BOX, BRIDGE, TV, "true", "")
+			assert.is_nil(s:boxes()[1].keeping)
+			hello(DEVICE, BOX, BRIDGE, TV, "false", "true")
+			assert.is_true(saw("area " .. TV .. ", not syncing, keeping"))
+		end)
+
+		it("drops a hello or a STATE whose keeping is neither true nor false, with one debug line", function()
+			bind(DEVICE)
+			assert.is_false(hello(DEVICE, BOX, BRIDGE, TV, "true", "yes"))
+			assert.is_true(saw("its keeping flag is neither true nor false"))
+			assert.same({}, sent)
+			assert.is_true(hello(DEVICE, BOX, BRIDGE, TV, "true", "true"))
+			sent = {}
+			local before = #lines
+			assert.is_false(state(DEVICE, BOX, BRIDGE, TV, "true", "1"))
+			assert.equal(before + 1, #lines)
+			assert.truthy(lines[#lines]:find("HUE_SYNCBOX_STATE from device", 1, true), lines[#lines])
+			assert.truthy(lines[#lines]:find("its keeping flag is neither true nor false", 1, true), lines[#lines])
+			assert.is_true(s:boxes()[1].keeping, "the box keeps what it said")
+			assert.same({}, sent)
+		end)
+
+		it("takes a STATE's keeping quietly, as its sync state: no CONFIGURE", function()
+			bind(DEVICE)
+			hello(DEVICE, BOX, BRIDGE, TV, "true", "false")
+			sent = {}
+			assert.is_true(state(DEVICE, BOX, BRIDGE, TV, "true", "true"))
+			assert.same({}, sent)
+			assert.same({ device_id = DEVICE, box_id = BOX, bridge_id = BRIDGE, area_id = TV, syncing = true,
+				keeping = true, name = "Living Room Sync Box" }, s:boxes()[1])
+			assert.is_true(saw("Living Room Sync Box #4E5F (device 2001) syncs and keeps it, area " .. TV))
+			assert.is_true(state(DEVICE, BOX, BRIDGE, TV, "true", "false"))
+			assert.is_false(s:boxes()[1].keeping)
+			assert.is_true(state(DEVICE, BOX, BRIDGE, TV, "true"))
+			assert.is_nil(s:boxes()[1].keeping, "a STATE without the flag (an older box, or a guard that failed) clears it")
+		end)
+
+		it("greets a STATE of a box it does not know as a hello, keeping included", function()
+			bind(DEVICE)
+			assert.is_true(state(DEVICE, BOX, BRIDGE, TV, "false", "true"))
+			assert.is_true(s:boxes()[1].keeping)
+			assert.is_true(s:keeping(TV))
+			assert.same({ TV }, keeping_calls)
+		end)
+
+		it("keeps a hello that waits for its binding, keeping included", function()
+			bound = {}
+			assert.is_false(hello(DEVICE, BOX, BRIDGE, TV, "true", "true"))
+			assert.is_false(s:keeping(TV))
+			assert.same({}, keeping_calls)
+			bind(DEVICE)
+			assert.is_true(s:keeping(TV))
+			assert.same({ TV }, keeping_calls)
+		end)
+
+		describe("keeping(area_id)", function()
+			it("is true while a bound box of this bridge that names the area says keeping true", function()
+				bind(DEVICE)
+				assert.is_false(s:keeping(TV), "no hello")
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "false")
+				assert.is_false(s:keeping(TV))
+				state(DEVICE, BOX, BRIDGE, TV, "false", "true")
+				assert.is_true(s:keeping(TV), "whatever its raw sync state says")
+				assert.is_true(s:keeping(TV:upper()), "an area id in another case")
+				assert.is_false(s:keeping(OFFICE), "another area")
+				state(DEVICE, BOX, BRIDGE, TV, "true", "false")
+				assert.is_false(s:keeping(TV))
+			end)
+
+			it("is false for no id, a box of another bridge or of none, an older box and an unpaired bridge", function()
+				bind(DEVICE)
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "true")
+				assert.is_false(s:keeping(nil))
+				assert.is_false(s:keeping(""))
+				assert.is_false(s:keeping("x/y"))
+				assert.is_false(s:keeping(12))
+				hello(DEVICE, BOX, OTHER_BRIDGE, TV, "true", "true")
+				assert.is_false(s:keeping(TV))
+				hello(DEVICE, BOX, nil, TV, "true", "true")
+				assert.is_false(s:keeping(TV))
+				hello(DEVICE, BOX, BRIDGE, TV, "true")
+				assert.is_false(s:keeping(TV), "an older box sends none")
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "true")
+				assert.is_true(s:keeping(TV))
+				own = nil
+				assert.is_false(s:keeping(TV))
+			end)
+
+			it("is true while either of two boxes on the area keeps it", function()
+				bind(DEVICE)
+				bind(DEVICE2)
+				hello(DEVICE, BOX, BRIDGE, TV, "false", "false")
+				hello(DEVICE2, BOX2, BRIDGE, TV, "false", "true")
+				assert.is_true(s:keeping(TV))
+				s:goodbye({ device_id = tostring(DEVICE2), box_id = BOX2 })
+				assert.is_false(s:keeping(TV), "a box that is forgotten counts as false")
+			end)
+
+			it("follows this bridge's pairing: a box of another bridge keeps nothing here", function()
+				bind(DEVICE)
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "true")
+				own = OTHER_BRIDGE
+				assert.is_false(s:keeping(TV))
+			end)
+		end)
+
+		describe("the label", function()
+			it("names a keeping box although it reports itself not syncing: a resync does not read as another app", function()
+				bind(DEVICE)
+				hello(DEVICE, BOX, BRIDGE, TV, "false", "false")
+				assert.is_nil(s:label_for(TV))
+				state(DEVICE, BOX, BRIDGE, TV, "false", "true")
+				assert.equal("Living Room Sync Box", s:label_for(TV))
+				state(DEVICE, BOX, BRIDGE, TV, "false", "false")
+				assert.is_nil(s:label_for(TV), "and no longer when it stops keeping")
+			end)
+
+			it("counts a keeping box as syncing against one whose sync state is unknown", function()
+				bind(DEVICE)
+				bind(DEVICE2)
+				hello(DEVICE, BOX, BRIDGE, TV)
+				hello(DEVICE2, BOX2, BRIDGE, TV, "false", "true")
+				assert.equal("Den Sync Box", s:label_for(TV))
+			end)
+
+			it("is nil when two boxes say they sync or keep the area: neither is the one", function()
+				bind(DEVICE)
+				bind(DEVICE2)
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "false")
+				hello(DEVICE2, BOX2, BRIDGE, TV, "false", "true")
+				assert.is_nil(s:label_for(TV))
+				state(DEVICE, BOX, BRIDGE, TV, "false", "false")
+				assert.equal("Den Sync Box", s:label_for(TV))
+			end)
+
+			it("is unchanged for a box with no keeping flag: syncing false labels nothing", function()
+				bind(DEVICE)
+				hello(DEVICE, BOX, BRIDGE, TV, "false")
+				assert.is_nil(s:label_for(TV))
+				state(DEVICE, BOX, BRIDGE, TV, "true")
+				assert.equal("Living Room Sync Box", s:label_for(TV))
+			end)
+
+			it("hands on the lamps of a kept area, which is inactive, when its box begins or ends keeping", function()
+				bind(DEVICE)
+				hello(DEVICE, BOX, BRIDGE, TV, "false", "false")
+				assert.same({}, label_changes, "an inactive area that is not kept")
+				state(DEVICE, BOX, BRIDGE, TV, "false", "true")
+				assert.same({ { lamp(1), lamp(2), lamp(3) } }, label_changes)
+				state(DEVICE, BOX, BRIDGE, TV, "false", "true")
+				assert.equal(1, #label_changes, "the same word again changes nothing")
+				state(DEVICE, BOX, BRIDGE, TV, "false", "false")
+				assert.equal(1, #label_changes, "an area that is neither streaming nor kept hands on nothing")
+			end)
+
+			it("changes nothing for a streaming area when keeping begins while the box syncs", function()
+				areas[1].status = "active"
+				bind(DEVICE)
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "false")
+				assert.equal(1, #label_changes)
+				state(DEVICE, BOX, BRIDGE, TV, "true", "true")
+				assert.equal(1, #label_changes, "the same box labels the same area")
+			end)
+		end)
+
+		describe("on_keeping", function()
+			it("is told the area when a box's keeping begins and when it ends, once each", function()
+				bind(DEVICE)
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "false")
+				assert.same({}, keeping_calls, "false to false")
+				state(DEVICE, BOX, BRIDGE, TV, "true", "true")
+				assert.same({ TV }, keeping_calls)
+				state(DEVICE, BOX, BRIDGE, TV, "false", "true")
+				assert.same({ TV }, keeping_calls, "the raw state changed, keeping did not")
+				state(DEVICE, BOX, BRIDGE, TV, "false", "false")
+				assert.same({ TV, TV }, keeping_calls)
+				state(DEVICE, BOX, BRIDGE, TV, "false", "false")
+				assert.same({ TV, TV }, keeping_calls)
+			end)
+
+			it("is told the old area and then the new one when a keeping box moves, and the area it left", function()
+				bind(DEVICE)
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "true")
+				keeping_calls = {}
+				state(DEVICE, BOX, BRIDGE, OFFICE, "true", "true")
+				assert.same({ TV, OFFICE }, keeping_calls)
+				keeping_calls = {}
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "true")
+				assert.same({ OFFICE, TV }, keeping_calls, "a hello that moves it says the same")
+				keeping_calls = {}
+				state(DEVICE, BOX, BRIDGE, OFFICE, "true", "false")
+				assert.same({ TV }, keeping_calls, "moved and stopped keeping: only the area it left")
+			end)
+
+			it("is told when a keeping box leaves: a goodbye, an unbind, or a resync that finds it unbound", function()
+				bind(DEVICE)
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "true")
+				keeping_calls = {}
+				assert.is_true(s:goodbye({ device_id = tostring(DEVICE), box_id = BOX }))
+				assert.same({ TV }, keeping_calls)
+				assert.is_false(s:keeping(TV))
+				bind(DEVICE)
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "true")
+				keeping_calls = {}
+				s:binding_changed(2, "HUE_SYNCBOX", false, DEVICE)
+				assert.same({ TV }, keeping_calls)
+				bound = { [DEVICE] = "Hue Sync Box" }
+				bind(DEVICE)
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "true")
+				s.bound_ids[DEVICE] = nil
+				keeping_calls = {}
+				bound = {}
+				s:configure_all()
+				assert.same({ TV }, keeping_calls)
+			end)
+
+			it("is not told when a box that does not keep leaves, or for a box of another bridge", function()
+				bind(DEVICE)
+				bind(DEVICE2)
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "false")
+				hello(DEVICE2, BOX2, OTHER_BRIDGE, TV, "true", "true")
+				s:goodbye({ device_id = tostring(DEVICE) })
+				s:goodbye({ device_id = tostring(DEVICE2) })
+				assert.same({}, keeping_calls)
+			end)
+
+			it("is told when a STATE from an older box (no flag) ends what a newer one said", function()
+				bind(DEVICE)
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "true")
+				keeping_calls = {}
+				state(DEVICE, BOX, BRIDGE, TV, "true")
+				assert.same({ TV }, keeping_calls)
+				assert.is_false(s:keeping(TV))
+			end)
+
+			it("is told by a hello answered at a resync (configure_all) as by any other", function()
+				bound = {}
+				hello(DEVICE, BOX, BRIDGE, TV, "true", "true")
+				assert.same({}, keeping_calls, "waiting for its binding")
+				bound = { [DEVICE] = "Hue Sync Box" }
+				s:configure_all()
+				assert.same({ TV }, keeping_calls)
+			end)
+
+			it("may be left out, and one that raises is logged and breaks nothing", function()
+				s = new_s({ on_keeping = false })
+				bind(DEVICE)
+				assert.is_true(hello(DEVICE, BOX, BRIDGE, TV, "true", "true"))
+				assert.is_true(s:keeping(TV))
+				s = new_s({ on_keeping = function() error("no entertainment") end })
+				bind(DEVICE)
+				assert.is_true(hello(DEVICE, BOX, BRIDGE, TV, "true", "true"))
+				assert.is_true(state(DEVICE, BOX, BRIDGE, TV, "true", "false"))
+				assert.is_true(saw("on_keeping failed"))
+				assert.is_false(s:keeping(TV))
+			end)
+
+			it("is told after the labels: a kept area's lamps are handed on first", function()
+				local order = {}
+				s = new_s({
+					on_labels_changed = function() order[#order + 1] = "labels" end,
+					on_keeping = function() order[#order + 1] = "keeping" end,
+				})
+				bind(DEVICE)
+				hello(DEVICE, BOX, BRIDGE, TV, "false", "true")
+				assert.same({ "labels", "keeping" }, order)
+			end)
 		end)
 	end)
 

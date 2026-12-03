@@ -1,15 +1,18 @@
 -- The box's programming surface (#568, docs/hdmi-sync-stage4-design.md §3,
 -- contracts C1.6 to C1.9 in docs/hdmi-sync-contracts.md, design
 -- docs/hdmi-sync-design.md §5.3 and §5.5): the twelve commands as writes for
--- syncbox/queue.lua, the nine variables, the twelve events from the box's
--- state, the seven conditionals, and the manual hold the periods keep.
+-- syncbox/queue.lua, the ten variables, the fifteen events (twelve from the
+-- box's state, three from the Resume Guard), the seven conditionals, and the
+-- manual hold the periods keep.
 --
 --   local p = programming.new{ queue, model_now, periods, period, areas,
 --                              last_action, on_busy, changed, log,
 --                              set_variable, fire_event, add_variable,
 --                              persist_get, persist_set }
---   p:init()         OnDriverInit: the nine variables (C1.9) added in their
---                    fixed order, read-only, each at its persisted value
+--   p:init()         OnDriverInit: the ten variables (C1.9) added in their
+--                    fixed order, read-only, each at its persisted value (the
+--                    tenth, SYNC_INTERRUPTED, is volatile: always "0" at
+--                    start, never persisted)
 --   p:command(name, params)  a programming command (ExecuteCommand; the
 --                    names of C1.6, spaces or "_" alike, any case) -> true
 --                    when queued, else false and why; every outcome ends
@@ -23,6 +26,15 @@
 --                    the variables themselves are the baseline, kept
 --                    across a restart
 --   p:online(flag[, cause])  ONLINE: false fires Offline, true Online
+--   p:interruption(kind)  the Resume Guard's layer (#586, docs/syncbox-
+--                    resync-design.md 6.2, 7.2): "interrupted" sets
+--                    SYNC_INTERRUPTED "1", then fires Sync Interrupted (13);
+--                    "resumed" sets "0", then Sync Resumed (14); "given_up"
+--                    sets "0", then Sync Resume Given Up (15) only while it
+--                    was "1"; "released" sets "0" and fires nothing. A
+--                    given_up or released that finds SYNC_ACTIVE at "0"
+--                    releases the periods' holds (the stop that skipped it,
+--                    below, is now final) -> true, or false and why
 --   p:test(name, params)  TestCondition for the conditionals of C1.8
 --   p:manual(field)  "intensity" or "brightness" changed by hand: the
 --                    periods hold it (design 5.3)
@@ -38,7 +50,12 @@
 --   queue        syncbox/queue.lua's: q:set(fields, tag, cb) with
 --                cb(tag, ok, model, why, detail); q:target() the pending
 --                fields, when it has one
---   model_now()  the last good read's model (poller:last_model())
+--   model_now()  Control4's view of the box: the last good read's model
+--                (poller:last_model()), or, while the Resume Guard holds a
+--                sync through an HDMI resync, the guard's view of it
+--                (syncing true, the intent's mode; design 7.1). Every
+--                toggle, cycle and step starts from it, so a Toggle Sync
+--                (the Hue Sync button) during a hold reads "on" and stops
 --   periods      syncbox/periods.lua's: p:hold(field) on a manual change,
 --                p:release(reason) when sync stops or the input changes
 --                (seen in a read, any cause), p:held(field) when it has
@@ -131,7 +148,9 @@ programming.LEAVE = "Leave" -- Apply Sync Settings: a field left as it is
 programming.NAME_MAX = 64   -- bytes of a name kept in a variable
 programming.PARAM_MAX = 40  -- bytes of a parameter quoted in Last Action
 
--- C1.9, in this order for good (ids 1001 to 1009 when none existed).
+-- C1.9, in this order for good (ids 1001 to 1010 when none existed). A
+-- `volatile` variable (the tenth, #586) is the guard's: it starts at its
+-- default, is never read back from the store and never written to it.
 programming.VARIABLES = {
 	{ name = "SYNC_ACTIVE", type = "BOOL", default = "0" },
 	{ name = "SYNC_MODE", type = "STRING", default = "off" },
@@ -142,6 +161,7 @@ programming.VARIABLES = {
 	{ name = "ENTERTAINMENT_AREA", type = "STRING", default = "" },
 	{ name = "POWER", type = "STRING", default = "powersave" },
 	{ name = "ONLINE", type = "BOOL", default = "0" },
+	{ name = "SYNC_INTERRUPTED", type = "BOOL", default = "0", volatile = true },
 }
 
 -- C1.7: ids fixed, never renumbered.
@@ -149,10 +169,12 @@ programming.EVENTS = {
 	SYNC_STARTED = 1, SYNC_STOPPED = 2, SYNC_MODE_CHANGED = 3, INTENSITY_CHANGED = 4,
 	BRIGHTNESS_CHANGED = 5, HDMI_INPUT_CHANGED = 6, ENTERTAINMENT_AREA_CHANGED = 7,
 	SYNC_TAKEN_OVER = 8, POWERED_ON = 9, POWER_SAVE = 10, ONLINE = 11, OFFLINE = 12,
+	-- The Resume Guard's (#586), appended.
+	SYNC_INTERRUPTED = 13, SYNC_RESUMED = 14, SYNC_RESUME_GIVEN_UP = 15,
 }
 programming.EVENT_NAMES = { "Sync Started", "Sync Stopped", "Sync Mode Changed", "Intensity Changed",
 	"Brightness Changed", "HDMI Input Changed", "Entertainment Area Changed", "Sync Taken Over", "Powered On",
-	"Power Save", "Online", "Offline" }
+	"Power Save", "Online", "Offline", "Sync Interrupted", "Sync Resumed", "Sync Resume Given Up" }
 
 -- C1.6, in its order.
 programming.COMMANDS = { "Start Sync", "Stop Sync", "Toggle Sync", "Set Sync Mode", "Set Intensity",
@@ -349,7 +371,7 @@ function P:init()
 	local values = type(stored) == "table" and type(stored.v) == "table" and stored.v or {}
 	for _, v in ipairs(programming.VARIABLES) do
 		local s = values[v.name]
-		if type(s) == "string" and VALID[v.name](s) then
+		if not v.volatile and type(s) == "string" and VALID[v.name](s) then
 			self.vars[v.name], self.known[v.name] = s, true
 		end
 	end
@@ -555,7 +577,12 @@ function P:_after(changes, names, area_changed, cause)
 		self:_save()
 	end
 	local sync, input = changes.SYNC_ACTIVE, changes.HDMI_INPUT
-	if sync and sync.known and not sync.same and sync.to == "0" then
+	-- While the Resume Guard holds an interruption (SYNC_INTERRUPTED 1), a stop
+	-- seen here is the honest end of a hold that ran out, and the guard may
+	-- still resume it: the hand-set holds stay until it resumes or releases
+	-- (design 7.6; interruption("released") and ("given_up") release them).
+	local interrupted = self.vars.SYNC_INTERRUPTED == "1"
+	if sync and sync.known and not sync.same and sync.to == "0" and not interrupted then
 		self:_release("stop")
 	elseif input and input.known and not input.same then
 		self:_release("source")
@@ -587,6 +614,45 @@ end
 function P:online(flag, cause)
 	local changes, names = self:_set({ ONLINE = flag and "1" or "0" })
 	self:_after(changes, names, false, cause or (flag and "online" or "offline"))
+end
+
+-- The Resume Guard's layer (design 6.2, 7.2) -------------------------------------------------
+-- The variable is set before the event that reports it (C1.9, K29); nothing
+-- here is stored: SYNC_INTERRUPTED is volatile.
+
+local INTERRUPTION = {
+	interrupted = { value = "1", event = E.SYNC_INTERRUPTED },
+	resumed = { value = "0", event = E.SYNC_RESUMED },
+	given_up = { value = "0", event = E.SYNC_RESUME_GIVEN_UP, only_if_interrupted = true, final = true },
+	released = { value = "0", final = true },
+}
+
+function P:interruption(kind)
+	local k = type(kind) == "string" and INTERRUPTION[kind] or nil
+	if not k then
+		self.log.debug("programming: interruption %s is not one of the guard's", tostring(kind))
+		return false, "unknown kind"
+	end
+	local was = self.vars.SYNC_INTERRUPTED
+	local names = {}
+	if was ~= k.value then
+		self.vars.SYNC_INTERRUPTED = k.value
+		local ok, err = pcall(self.set_variable, "SYNC_INTERRUPTED", k.value)
+		if not ok then
+			self.log.warn("programming: SetVariable SYNC_INTERRUPTED failed: %s", tostring(err))
+		end
+		names[1] = "SYNC_INTERRUPTED"
+	end
+	-- The guard let go with the view already honest (the hold ran out while the
+	-- variable was 1, which kept the holds): the stop is final now.
+	if k.final and self.vars.SYNC_ACTIVE == "0" then
+		self:_release("stop")
+	end
+	if k.event and (not k.only_if_interrupted or was == "1") then
+		self:_fire({ k.event }, "guard")
+	end
+	self:_changed(names)
+	return true
 end
 
 -- Conditionals ---------------------------------------------------------------------------

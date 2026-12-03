@@ -20,6 +20,20 @@
 --                    (a wiring change, a restart of the routing)
 --   a:bound_inputs() the box inputs Composer binds (BINDING_CHANGE_ACTION)
 --   a:routes()       { video = n, audio = n }: the inputs Director routes
+--   a:wanted()       what Control4 plans for the box, the Resume Guard's
+--                    question (#586, docs/syncbox-resync-design.md 3.5):
+--                    kind, key. "sync" with a key (in line: "input<n>" for
+--                    the route's input; behind a receiver: "room:<source>:
+--                    <kind>" for the followed room's source), "off" (the
+--                    room is off), "none" (no route, a source set to Do not
+--                    sync, a Watch with the box not on the path, a Listen
+--                    answered "leave", or a second output: follow.lua's) or
+--                    "unknown" (behind a receiver, no room state yet). Reads
+--                    only, never a write.
+--   a:resume_now()   the "Resume Sync Now" click (design 3.6): the route's
+--                    own sync start again, an ordinary start (the
+--                    take-over may serve it), no proxy notification ->
+--                    true, or false and why (a text for Last Action)
 --
 -- deps:
 --   queue        syncbox/queue.lua's
@@ -131,6 +145,7 @@ av.INPUTS = 4
 av.VIDEO_IN, av.AUDIO_IN = 1000, 3000      -- input n is 999 + n and 2999 + n (C1.2)
 av.VIDEO_OUT, av.AUDIO_OUT = 2000, 4000
 av.PARAM_MAX = 40                          -- bytes of a parameter in a text
+av.MEMO_MS = 60000                         -- how long wanted() remembers a source's mode (A:_wanted_mode)
 -- Design 5.3: the input types that call for Game and for Music.
 av.GAME_TYPES = { xbox = true, playstation = true, nintendoswitch = true, game = true }
 av.MUSIC_TYPES = { avreceiver = true, soundbar = true, music = true, speaker = true }
@@ -151,6 +166,14 @@ av.TEXT = {
 	BUSY = "another app streams to the Hue Bridge's entertainment area, so the box is busy",
 	REFUSED = "the box refused it (%s)",
 	NOT_PAIRED = "the box is not paired; run Pair Sync Box",
+	-- A:resume_now's answers when there is nothing to resume (design 3.5, 3.6).
+	RESUME = {
+		off = "the room is off",
+		none = "Control4 has no sync planned for this source",
+		unknown = "the room's source is not known yet",
+		second_output = "Follow Room starts the box on a receiver's second output",
+		refused = "the box's queue did not take the start",
+	},
 }
 
 -- Commands noted without acting (C4), and the ones that act.
@@ -252,6 +275,7 @@ function av.new(deps)
 	a.model = nil     -- the last read a:confirm saw
 	a.off_at = nil    -- when the last OFF came (ms)
 	a.leave_timer = nil
+	a.memo = nil      -- { key, mode, at }: the source's mode wanted() remembers
 	return a
 end
 
@@ -410,17 +434,26 @@ function A:_queue_mode(n, mode, on_ok)
 		self:_failed("sync", why, detail)
 	end
 	local tag = { kind = "sync", input = n, mode = mode }
-	if not self.queue:set(fields, tag, done) and (fields.intensity ~= nil or fields.brightness ~= nil) then
+	local queued = self.queue:set(fields, tag, done)
+	if not queued and (fields.intensity ~= nil or fields.brightness ~= nil) then
 		self.log.warn("av: the period's settings were refused; syncing with the box's own")
 		fields.intensity, fields.brightness = nil, nil
-		self.queue:set(fields, tag, done)
+		queued = self.queue:set(fields, tag, done)
 	end
+	return queued
 end
 
+-- `reply` is the INPUT_OUTPUT_CHANGED the proxy hears once a read shows the
+-- input; nil (a Resume Sync Now) selects the input and tells the proxy
+-- nothing: Director's route is not touched (design 7.6).
 function A:_queue_input(n, reply)
 	local tag = { kind = "input", input = n, reply = reply }
 	self.queue:set({ hdmiActive = true, hdmiSource = "input" .. n }, tag, function(_, ok, _, why, detail)
 		if ok then
+			if reply == nil then
+				self.log.info("av: HDMI %d confirmed", n)
+				return
+			end
 			self.log.info("av: HDMI %d confirmed (input %s, output %s)", n, tostring(reply.INPUT), tostring(reply.OUTPUT))
 			return self:_notify("INPUT_OUTPUT_CHANGED", reply)
 		end
@@ -449,6 +482,31 @@ function A:_source_mode(n, audio_only, st)
 		word = ((st and st.kind == "listen") or audio_only) and "music" or "video"
 	end
 	return word
+end
+
+-- wanted() runs at every read of the box, and a source's mode can cost a
+-- C4:GetDevices call (sources:mode_for describes the device when nothing is
+-- set), so the answer is remembered while the room's selection, the
+-- source's own setting and the shape of the route stay the same, for at
+-- most av.MEMO_MS; a sources object that cannot tell its setting is asked
+-- every time.
+function A:_wanted_mode(n, audio_only, st)
+	local s, key = self.sources, nil
+	if type(s) == "table" and type(s.setting) == "function" then
+		local ok, set = pcall(s.setting, s, st.selected)
+		if ok then
+			key = table.concat({ tostring(st.selected), tostring(st.kind), tostring(set), tostring(n),
+				tostring(audio_only) }, "|")
+		end
+	end
+	local now = self.now()
+	local memo = self.memo
+	if key and memo and memo.key == key and now - memo.at < av.MEMO_MS then
+		return memo.mode
+	end
+	local mode = self:_source_mode(n, audio_only, st)
+	self.memo = key and { key = key, mode = mode, at = now } or nil
+	return mode
 end
 
 function A:_mode_for(n, audio_only, model, wiring)
@@ -492,7 +550,7 @@ function A:_listen_sync(mode, on_ok)
 				self:_failed("input", why, detail)
 			end
 		end)
-	self:_queue_mode(1, mode or "music", on_ok)
+	return self:_queue_mode(1, mode or "music", on_ok)
 end
 
 -- Proxy commands ---------------------------------------------------------------------------
@@ -644,6 +702,7 @@ function A:_binding(params)
 	end
 	local bound = flag(params.IS_BOUND)
 	self.bound[id] = bound == true
+	self.memo = nil -- the devices behind the box may have changed
 end
 
 function A:received(command, params)
@@ -713,10 +772,89 @@ function A:room_changed(state, prev)
 	self:_queue_mode(n, mode)
 end
 
+-- What Control4 plans for the box (design 3.5): kind, key. It reads and
+-- never writes; the guard asks it at every read of the box.
+local function room_key(st)
+	return string.format("room:%s:%s", tostring(st.selected), tostring(st.kind))
+end
+
+function A:wanted()
+	local wiring = self:_wiring()
+	if wiring == "second_output" then
+		return "none" -- Director never routes through the box here: follow.lua's wanted
+	end
+	if wiring == "behind_receiver" then
+		local st = self:_room()
+		local kind = st and st.kind
+		if kind == "off" then
+			return "off"
+		elseif kind == "listen" then
+			if av.LISTEN_BEHIND_RECEIVER ~= "sync" or self:_wanted_mode(1, true, st) == "none" then
+				return "none"
+			end
+			return "sync", room_key(st)
+		elseif kind == "watch" then
+			local n = self.route.video or self.route.audio
+			if not n or self:_wanted_mode(n, self.route.video == nil, st) == "none" then
+				return "none" -- the box is not on the path, or the source is Do not sync
+			end
+			return "sync", room_key(st)
+		end
+		return "unknown" -- no state yet, or a kind that is not known
+	end
+	local n = self.route.video or self.route.audio
+	if not n then
+		return "none"
+	end
+	if self:_mode_for(n, self.route.video == nil, self:_model(), wiring) == "none" then
+		return "none"
+	end
+	return "sync", "input" .. n
+end
+
+-- "Resume Sync Now" (design 3.6): the sync start of Director's own route
+-- again, as SET_INPUT or a room change would queue it, minus the
+-- notification (the route does not change). It goes through the same queue
+-- as every start, so a take-over may serve it and the guard arms on
+-- landing. -> true, or false and why.
+function A:resume_now()
+	local wiring = self:_wiring()
+	if wiring == "second_output" then
+		return false, av.TEXT.RESUME.second_output
+	end
+	local kind = self:wanted()
+	if kind ~= "sync" then
+		return false, av.TEXT.RESUME[kind]
+	end
+	local queued
+	if wiring == "behind_receiver" then
+		local st = self:_room()
+		if st.kind == "listen" then
+			queued = self:_listen_sync(self:_source_mode(1, true, st))
+		else
+			local n = self.route.video or self.route.audio
+			queued = self:_queue_mode(n, self:_source_mode(n, self.route.video == nil, st))
+		end
+	else
+		local n = self.route.video or self.route.audio
+		local model = self:_model()
+		if type(model) ~= "table" or model.input ~= n then
+			self:_queue_input(n, nil) -- the box is on another input: select Director's
+		end
+		queued = self:_queue_mode(n, self:_mode_for(n, self.route.video == nil, model, wiring))
+	end
+	if not queued then
+		return false, av.TEXT.RESUME.refused
+	end
+	self.log.info("av: Resume Sync Now: the route's sync starts again")
+	return true
+end
+
 function A:reset()
 	self:_cancel_leave()
 	self.route = {}
 	self.off_at = nil
+	self.memo = nil
 end
 
 function A:routes()

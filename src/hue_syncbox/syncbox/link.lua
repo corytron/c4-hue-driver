@@ -9,11 +9,12 @@
 -- a stream from each other).
 --
 --   box → bridge   HUE_SYNCBOX_HELLO     { device_id, box_id, bridge_id, area_id,
---                                          syncing ("true"/"false") }
+--                                          syncing ("true"/"false"), keeping
+--                                          ("true"/"false") }
 --                  HUE_SYNCBOX_STATE     { device_id, box_id, bridge_id, area_id,
---                                          syncing }: the sync state changed, or
---                                          the bridge said a stream started or
---                                          stopped (AREA)
+--                                          syncing, keeping }: the sync state or
+--                                          the keeping flag changed, or the bridge
+--                                          said a stream started or stopped (AREA)
 --                  HUE_SYNCBOX_STOP_AREA { device_id, box_id, bridge_id, area_id }:
 --                                          the box was refused with code 16, stop
 --                                          the stream on area_id (O12)
@@ -35,6 +36,14 @@
 -- (the bridge has no such area), "not_linked" (the box's bridge is not that
 -- bridge, or the bridge is not paired), "failed" (the bridge's request
 -- failed; `detail` says why), "busy" (too many stops waiting on the bridge).
+--
+-- `keeping` (2.0 beta 5, #586; docs/syncbox-resync-design.md §6.2 and §7.5) is
+-- the Resume Guard's word: "true" while the box keeps Control4's intent that
+-- it syncs (a sync Control4 started is on, or paused by an HDMI change the
+-- guard is waiting out), "false" otherwise. The bridge holds the lamps' put-back
+-- and their "Syncing with the TV" state while a bound box says it. It rides on
+-- the hello and on STATE next to `syncing`, and is left out while the driver
+-- does not pass it (an older box); an older bridge ignores it.
 --
 -- Every parameter is a string, as in every message between these drivers
 -- (contracts C5). `device_id` is not in C5's table: Control4 tells a driver
@@ -67,17 +76,21 @@
 --     decode(text)                       optional: JSON text → value, or nil and an
 --                                        error (default common.https.decode, which
 --                                        runs C4:JsonDecode under pcall)
---   l:hello(box_id, bridge_id, area_id, syncing)
+--   l:hello(box_id, bridge_id, area_id, syncing, keeping)
 --                                        HUE_SYNCBOX_HELLO on binding 1; true when sent.
 --                                        `syncing` is the model's (true or false; nil
---                                        while unknown, then left out)
---   l:update(box_id, bridge_id, area_id, syncing)
---                                        after each read: the hello again when the box,
+--                                        while unknown, then left out); `keeping` the
+--                                        guard's (true or false; nil, then left out)
+--   l:update(box_id, bridge_id, area_id, syncing, keeping)
+--                                        after each read, and at once when the guard's
+--                                        word changes: the hello again when the box,
 --                                        its bridge or its area changed since the last
 --                                        one sent; else HUE_SYNCBOX_STATE when `syncing`
---                                        changed, or once after an AREA (the bridge
---                                        waits for every box's word after a stream
---                                        starts); true when either went out
+--                                        or `keeping` changed (and the sync state is
+--                                        known: the bridge reads no STATE without it),
+--                                        or once after an AREA (the bridge waits for
+--                                        every box's word after a stream starts); true
+--                                        when either went out
 --   l:stop_area(area_id, box_id, bridge_id)
 --                                        HUE_SYNCBOX_STOP_AREA on binding 1 (O12); false,
 --                                        sending nothing, when area_id is no area id;
@@ -187,7 +200,8 @@ function link.area_id(v)
 	return nil
 end
 
--- The sync state as the messages carry it: "true" or "false"; nil while unknown.
+-- A flag as the messages carry it (the sync state, the keeping flag): "true"
+-- or "false"; nil while unknown.
 local function syncing_text(v)
 	if v == true or v == "true" then
 		return "true"
@@ -267,38 +281,43 @@ function link:params(command, box_id, bridge_id, area_id)
 	}
 end
 
-function link:hello(box_id, bridge_id, area_id, syncing)
+function link:hello(box_id, bridge_id, area_id, syncing, keeping)
 	local params = self:params(link.HELLO, box_id, bridge_id, area_id)
 	params.syncing = syncing_text(syncing)
+	params.keeping = syncing_text(keeping)
 	if not self:send(link.HELLO, params) then
 		return false
 	end
 	self.last = { box_id = params.box_id, bridge_id = params.bridge_id, area_id = params.area_id,
-		syncing = params.syncing }
+		syncing = params.syncing, keeping = params.keeping }
 	self.recheck = false
 	return true
 end
 
--- After each read: the hello again when the box's id, its bridge or its area
--- changed since the last one sent (or none was sent); else STATE when the
--- sync state is known and changed, or an AREA asked for it. True when either
--- went out.
-function link:update(box_id, bridge_id, area_id, syncing)
+-- After each read (and at once when the guard's keeping flag changes): the
+-- hello again when the box's id, its bridge or its area changed since the
+-- last one sent (or none was sent); else STATE when the sync state is known
+-- and it or the keeping flag changed, or an AREA asked for it. A flag the
+-- caller does not pass (nil) is compared as it is: nil after a "true" tells
+-- the bridge, which then reads the box as not keeping. True when either went
+-- out.
+function link:update(box_id, bridge_id, area_id, syncing, keeping)
 	local last = self.last
 	if not (last and last.box_id == link.box_id(box_id) and last.bridge_id == link.bridge_id(bridge_id)
 		and last.area_id == link.area_id(area_id)) then
-		return self:hello(box_id, bridge_id, area_id, syncing)
+		return self:hello(box_id, bridge_id, area_id, syncing, keeping)
 	end
-	local text = syncing_text(syncing)
-	if text == nil or (text == last.syncing and not self.recheck) then
+	local text, kept = syncing_text(syncing), syncing_text(keeping)
+	if text == nil or (text == last.syncing and kept == last.keeping and not self.recheck) then
 		return false
 	end
 	local params = self:params(link.STATE, box_id, bridge_id, area_id)
 	params.syncing = text
+	params.keeping = kept
 	if not self:send(link.STATE, params) then
 		return false
 	end
-	last.syncing, self.recheck = text, false
+	last.syncing, last.keeping, self.recheck = text, kept, false
 	return true
 end
 

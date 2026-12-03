@@ -1,7 +1,9 @@
 -- syncbox/link.lua (2.0 beta stage 2, #534): the sync box's side of the
 -- HUE_SYNCBOX binding (docs/hdmi-sync-stage2-design.md §3.8, contracts C5);
 -- stage 4 (#568, docs/hdmi-sync-stage4-design.md §6): the sync state, STATE,
--- STOP_AREA and STOPPED (O12, research W10).
+-- STOP_AREA and STOPPED (O12, research W10); 2.0 beta 5 (#586,
+-- docs/syncbox-resync-design.md §6.2 and §7.5): `keeping`, the Resume Guard's
+-- word, on the hello and on STATE.
 -- Placeholders only: bridge 001788fffe123abc, box 0A1B2C3D4E5F.
 package.path = "src/hue_syncbox/?.lua;" .. package.path
 
@@ -182,6 +184,26 @@ describe("syncbox.link", function()
 			end
 		end)
 
+		it("carries keeping (#586) as true or false, and leaves it out while the driver passes none", function()
+			l:hello(BOX, BRIDGE, TV, true, true)
+			assert.same({ device_id = "2001", box_id = BOX, bridge_id = BRIDGE, area_id = TV, syncing = "true",
+				keeping = "true" }, sent[1].params)
+			l:hello(BOX, BRIDGE, TV, true, false)
+			assert.equal("false", sent[2].params.keeping)
+			l:hello(BOX, BRIDGE, TV, false, "true")
+			assert.equal("true", sent[3].params.keeping, "the message's own text is taken too")
+			assert.equal("false", sent[3].params.syncing, "keeping does not follow the raw sync state")
+			l:hello(BOX, BRIDGE, TV, true, nil)
+			assert.is_nil(sent[4].params.keeping, "nil: left out")
+			for i, value in ipairs({ "yes", 1, {} }) do
+				l:hello(BOX, BRIDGE, TV, true, value)
+				assert.is_nil(sent[4 + i].params.keeping, tostring(value))
+			end
+			l:hello(BOX, BRIDGE, TV)
+			assert.same({ device_id = "2001", box_id = BOX, bridge_id = BRIDGE, area_id = TV }, sent[8].params,
+				"an older caller's message is what it was")
+		end)
+
 		it("is false when nothing went out: no bridge bound, or the send raised (with a warning)", function()
 			answer = false
 			assert.is_false(l:hello(BOX, BRIDGE, TV))
@@ -252,6 +274,77 @@ describe("syncbox.link", function()
 			assert.is_false(l:update(BOX, BRIDGE, TV, nil), "not while the sync state is unknown")
 			assert.is_true(l:update(BOX, BRIDGE, TV, false), "but at the first read that knows it")
 			assert.equal(3, #sent)
+		end)
+
+		it("sends STATE when only keeping changed, with the sync state next to it (#586)", function()
+			assert.is_true(l:update(BOX, BRIDGE, TV, true, false))
+			assert.same({ "HUE_SYNCBOX_HELLO", "true", "false" },
+				{ sent[1].command, sent[1].params.syncing, sent[1].params.keeping })
+			assert.is_false(l:update(BOX, BRIDGE, TV, true, false), "nothing changed")
+			assert.is_true(l:update(BOX, BRIDGE, TV, true, true), "armed: the guard keeps the sync")
+			assert.same({ binding = 1, command = "HUE_SYNCBOX_STATE", params = { device_id = "2001", box_id = BOX,
+				bridge_id = BRIDGE, area_id = TV, syncing = "true", keeping = "true" } }, sent[2])
+			assert.is_false(l:update(BOX, BRIDGE, TV, true, true))
+			-- The box leaves sync for a resync: the raw state changes, keeping holds.
+			assert.is_true(l:update(BOX, BRIDGE, TV, false, true))
+			assert.same({ "HUE_SYNCBOX_STATE", "false", "true" },
+				{ sent[3].command, sent[3].params.syncing, sent[3].params.keeping })
+			-- A deliberate stop clears the guard before the box stops: keeping goes first.
+			assert.is_true(l:update(BOX, BRIDGE, TV, true, false))
+			assert.same({ "HUE_SYNCBOX_STATE", "true", "false" },
+				{ sent[4].command, sent[4].params.syncing, sent[4].params.keeping })
+			assert.equal(4, #sent)
+		end)
+
+		it("sends the hello, with keeping, when the area changed too (#586)", function()
+			l:update(BOX, BRIDGE, TV, true, true)
+			assert.is_true(l:update(BOX, BRIDGE, OFFICE, true, true))
+			assert.same({ "HUE_SYNCBOX_HELLO", OFFICE, "true" },
+				{ sent[2].command, sent[2].params.area_id, sent[2].params.keeping })
+		end)
+
+		it("sends no STATE for a keeping change while the sync state is unknown: the bridge reads none (#586)", function()
+			l:update(BOX, BRIDGE, TV, nil, false)
+			assert.is_nil(sent[1].params.syncing)
+			assert.equal("false", sent[1].params.keeping)
+			assert.is_false(l:update(BOX, BRIDGE, TV, nil, true))
+			assert.equal(1, #sent)
+			assert.is_true(l:update(BOX, BRIDGE, TV, false, true), "at the first read that knows it")
+			assert.same({ "HUE_SYNCBOX_STATE", "false", "true" },
+				{ sent[2].command, sent[2].params.syncing, sent[2].params.keeping })
+		end)
+
+		it("tells the bridge when the driver stops passing keeping, and sends nothing for a caller that never did", function()
+			l:update(BOX, BRIDGE, TV, true)
+			assert.is_false(l:update(BOX, BRIDGE, TV, true), "an older caller: no STATE for no change")
+			assert.is_false(l:update(BOX, BRIDGE, TV, true, "maybe"), "no flag, no change")
+			l:update(BOX, BRIDGE, TV, true, true)
+			assert.equal("HUE_SYNCBOX_STATE", sent[2].command)
+			assert.equal("true", sent[2].params.keeping)
+			assert.is_true(l:update(BOX, BRIDGE, TV, true, nil), "the guard failed: the bridge must not keep a stale true")
+			assert.same({ "HUE_SYNCBOX_STATE", "true" }, { sent[3].command, sent[3].params.syncing })
+			assert.is_nil(sent[3].params.keeping)
+			assert.is_false(l:update(BOX, BRIDGE, TV, true, nil))
+		end)
+
+		it("tries a STATE that carries keeping again after one that did not go out (#586)", function()
+			l:update(BOX, BRIDGE, TV, true, false)
+			answer = false
+			assert.is_false(l:update(BOX, BRIDGE, TV, true, true))
+			answer = nil
+			assert.is_true(l:update(BOX, BRIDGE, TV, true, true))
+			assert.same({ "HUE_SYNCBOX_STATE", "true" }, { sent[3].command, sent[3].params.keeping })
+		end)
+
+		it("sends keeping again with the STATE after an AREA, and forgets it at reset() (#586)", function()
+			l:update(BOX, BRIDGE, TV, true, true)
+			l:received("HUE_SYNCBOX_AREA", { id = TV, status = "active", streamer = "this_box" })
+			assert.is_true(l:update(BOX, BRIDGE, TV, true, true))
+			assert.same({ "HUE_SYNCBOX_STATE", "true" }, { sent[2].command, sent[2].params.keeping })
+			l:reset()
+			assert.is_true(l:update(BOX, BRIDGE, TV, true, true))
+			assert.equal("HUE_SYNCBOX_HELLO", sent[3].command)
+			assert.equal("true", sent[3].params.keeping)
 		end)
 
 		it("tries STATE again after one that did not go out", function()
@@ -658,6 +751,45 @@ describe("syncbox.link", function()
 			assert.equal("HUE_SYNCBOX_STOPPED", reply.command)
 			assert.same({ kind = "stopped", area_id = TV, ok = true, reason = "stopped" },
 				l:received(reply.command, reply.params))
+		end)
+
+		it("takes keeping to the bridge: the label and the kept area follow the box's word (#586)", function()
+			local syncboxes = require("bridge.syncboxes")
+			local kept = {}
+			local s = syncboxes.new({
+				send = function() end,
+				bridge_id = function() return BRIDGE end,
+				areas = function()
+					return { { id = TV, name = "Living Room TV", kind = "screen", status = "inactive", lamps = {} } }
+				end,
+				display_name = function() return "Living Room Sync Box" end,
+				on_keeping = function(id) kept[#kept + 1] = id end,
+				log = log,
+			})
+			s:binding_changed(2, "HUE_SYNCBOX", true, DEVICE)
+			l:update(BOX, BRIDGE, TV, true, false)
+			assert.is_true(s:hello(sent[1].params))
+			assert.is_false(s:keeping(TV))
+			-- Armed at the landing read: keeping goes first, in a STATE of its own.
+			l:update(BOX, BRIDGE, TV, true, true)
+			assert.is_true(s:state(sent[2].params))
+			assert.is_true(s:keeping(TV))
+			assert.same({ TV }, kept)
+			-- The box leaves sync for a resync: the raw state says no, keeping holds the label.
+			l:update(BOX, BRIDGE, TV, false, true)
+			assert.is_true(s:state(sent[3].params))
+			assert.is_false(s:boxes()[1].syncing)
+			assert.is_true(s:keeping(TV))
+			assert.equal("Living Room Sync Box", s:label_for(TV), "a keeping box labels its area")
+			assert.same({ TV }, kept, "no change of keeping, no word")
+			-- A deliberate stop: keeping false first, then the box stops.
+			l:update(BOX, BRIDGE, TV, true, false)
+			assert.is_true(s:state(sent[4].params))
+			assert.is_false(s:keeping(TV))
+			assert.same({ TV, TV }, kept)
+			l:update(BOX, BRIDGE, TV, false, false)
+			assert.is_true(s:state(sent[5].params))
+			assert.is_nil(s:label_for(TV))
 		end)
 
 		it("a bridge restarted alone asks at its first resync, and then knows the box syncs (W10, #568)", function()

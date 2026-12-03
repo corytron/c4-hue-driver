@@ -20,10 +20,25 @@ those no one can practically test).
       restore by reading the box again, and writes the report (Markdown) and the redacted answers as
       candidate fixtures.
   hands --address A --step N [--input inputK]
-      Hands-on step N (2 to 5; step 1 is `register --twice`): sets the box up, says what to do, reads
+      Hands-on step N (2 to 6; step 1 is `register --twice`): sets the box up, says what to do, reads
       the box meanwhile, records the verdicts and restores the box. `hands --list` prints the steps.
-  forget --address A
-      DELETE the probe's own registrations (each with its own token) and remove probe.json's entry.
+  hands --address A --step 6 [--phase no-hands|visit1|visit2|all] [--input inputK] [--window S]
+      [--bridge-key-file F [--bridge-address A]]
+      The resync probe of docs/syncbox-resync-design.md section 13 (#586): what a real box reads while an HDMI
+      resync ends its sync, so the Resume Guard's constants and default can be fixed. Phase no-hands
+      (phase 0, read-only, then phase H, hands-free) needs nobody; visit1 and visit2 are the owner's two
+      visits (the box syncing the Apple TV's input, a trigger every 60 s: screensaver, format, frame rate,
+      receiver, source asleep, app stop; the second round with linkAutoSync 1 and no trial PUT). The probe
+      records the box every 500 ms (1 s once an answer took over 400 ms), marks every trigger and every
+      write of its own on the same clock, runs the restart trial (one start PUT 0.25, 1, 2, 5 and 11 s
+      after the link reads linked again), replays the record at every phase offset of the driver's 2 s and
+      5 s cadences, and prints the decisions of 13.4. --bridge-key-file names a 0600 file outside the
+      repository holding a Hue application key: the read-only recorder of tools/fakebox/recorder.py then
+      records the bridge's event stream beside the box (the key is never printed or written). Step 6 is
+      the one step that asks for the box's button itself, once, when probe.json holds no registration.
+  forget --address A [--discard-pending]
+      Put the box back from a pending restore first (--discard-pending drops one that cannot be applied),
+      then DELETE the probe's own registrations (each with its own token) and remove probe.json's entry.
   report
       Writes the report again from the last run and the hands-on steps.
 
@@ -35,6 +50,11 @@ Identity before any token: TLS pinned to Signify's root src/hue_syncbox/certs/hs
 verified, the host name is not: a box's leaf names its id, not its address), then the unkeyed GET
 /api/v1/device, whose uniqueId must be the leaf's common name, as syncbox/identity.lua does; a box
 already registered must also be the one probe.json names. Only then does a token leave this VM.
+
+PENDING RESTORE. Before the first write `run` and `hands` save pending-restore.json (mode 0600, beside
+probe.json, never in the repository) with everything a visit can change; `forget`, `run` and `hands` apply it
+first (a visit that was killed leaves the box changed) and delete it once a read confirms. SIGTERM and SIGHUP
+end a run as Ctrl-C does (restore, then exit 130).
 
 Never sent: PUT /hue with a bridge (bridgeUniqueId, username, clientKey); a device action, update or
 bluetooth change (no restart, no firmware); anything under /ir or /presets but a GET; a DELETE of a
@@ -49,7 +69,9 @@ after its time budget (290 s) and still restores.
 Privacy: the box's address and id, the bridge's, the Wi-Fi name, every name in the state and every
 token are replaced in everything written (placeholders 10.0.2.150, 0A1B2C3D4E5F, 10.0.2.143,
 001788fffe123abc; generic names); keys, tokens and secrets read "<redacted>". Files go to
-build/conformance/ (gitignored): report.md, run.json, hands.json, fixtures/*.json.
+build/conformance/ (gitignored): report.md, run.json, hands.json, fixtures/*.json, and for step 6
+resync.json (what each phase measured), resync-report.md (with the decisions of 13.4) and
+fixtures/resync_<phase>_record.json (the record, rows and marks).
 
 Test options (tools/tests/test_fakebox_conformance.py runs the probe against the Python fake box):
 --cafile trusts another root (the fake's CA), --probe-file and --out move the files, --pace-ms 0.
@@ -60,15 +82,22 @@ runs under python3 -I.
 """
 
 import argparse
+import bisect
+import contextlib
 import copy
 import datetime
 import http.client
+import importlib.util
 import json
+import math
 import os
 import re
+import signal
+import socket
 import ssl
 import sys
 import tempfile
+import threading
 import time
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -146,6 +175,48 @@ NOT_PROBED = {
     "SB114": "needs the router to move the box: table C",
     "SB121": "needs a firmware update: table C",
     "SB122": "needs a firmware update that raises the API level: table C",
+}
+
+# The resync probe (#586, docs/syncbox-resync-design.md section 13): its rules are those of section 11.
+PENDING_NAME = "pending-restore.json"
+PHASES = ("no-hands", "visit1", "visit2", "all")
+RESYNC_RULES = ("SB123", "SB124", "SB125", "SB126", "SB127", "SB128", "SB129")
+HANDS.update(
+    {
+        "SB123": "an HDMI resync: hands-on step 6, visit 1 and 2",
+        "SB124": "an output-port loss: hands-on step 6, visit 1 (the TV or receiver side)",
+        "SB125": "a start with no link: hands-on step 6, phase no-hands (or visit 1's source asleep)",
+        "SB126": "another app stopping sync: hands-on step 6, visit 1 (the Hue Sync app)",
+        "SB127": "a re-link with linkAutoSync 1: hands-on step 6, visit 2",
+        "SB128": "the area after the box's own stop: hands-on step 6, phase no-hands",
+        "SB129": "the box on a receiver's second output: hands-on step 6 cannot show it (Q9)",
+    }
+)
+# The contract's numbers (13.0 to 13.2); a test shrinks them through `resync=` of Run.
+RESYNC_DEFAULTS = {
+    "record_ms": 500,  # the record's pace; the floor of the probe is 250 ms between requests
+    "slow_ms": 400,  # an answer slower than this backs the record off ...
+    "backoff_ms": 1000,  # ... to this, and it stays there
+    "phase0_s": 20.0,  # phase 0's reads
+    "window_s": 60.0,  # one trigger
+    "ready_s": 30.0,  # a visit's wait before its first trigger
+    "lead_s": 10.0,  # the wait before each trigger's prompt
+    "trial_delays_s": (0.25, 1.0, 2.0, 5.0, 11.0),  # the restart trial, one delay per flap, rotating
+    "late_s": 5.0,  # a trial start that is not syncing this long after its PUT is late
+    "flip_s": 10.0,  # a sync that ends again inside this long after a trial start flipped back
+    "recover_s": 15.0,  # after a refused or late trial, a start this long after the link read linked
+    "ensure_s": 20.0,  # how long the end of a trigger waits for sync to be back
+    "q4_watch_s": 4.0,  # a start with no link is watched this long
+    "q4_asleep_s": 5.0,  # the Apple TV's sleep: link absent this long before the one extra PUT of Q4
+    "q5_runs": 10,
+    "q5_gap_s": 0.25,  # stop, then start this much later
+    "q5_look_s": 1.0,  # and the state this long after the stop
+    "q5_free_s": 15.0,  # how long a refused start waits for the area to be freed
+    "cadences_s": (2.0, 5.0),  # the driver's armed cadence (with the bridge hint) and its regular one
+    "hold_s": 1.0,  # the guard's fast read after a stop without evidence (READ_HOLD_MS)
+    "horizon_s": 6.0,  # a flap the probe's own start cut short is replayed as lasting this long
+    "poller_window_s": 10.0,  # a registration whose lastUsed moved this recently is "a poller"
+    "quiet_s": 10.0,  # rung 6: a registration that had not moved this long before the stop discriminates
 }
 
 
@@ -463,6 +534,17 @@ class BoxClient:
             observer(method, path, body, answer)
         return answer
 
+    def _quick_ack(self):
+        """Acknowledge the answer's first segment at once. A box that sends the headers and the body in two
+        segments waits for that acknowledgement, and a client that delays it (Linux does, 40 ms) would add 40
+        ms to every request: the service time the record keeps would be that and not the box's. A no-op where
+        the option does not exist."""
+        quick = getattr(socket, "TCP_QUICKACK", None)
+        sock = getattr(self._conn, "sock", None)
+        if quick is not None and sock is not None:
+            with contextlib.suppress(OSError):
+                sock.setsockopt(socket.IPPROTO_TCP, quick, 1)
+
     def _once(self, method, url, headers, data, retried=False):
         self._pace()
         reused = self._conn is not None
@@ -470,6 +552,7 @@ class BoxClient:
             if self._conn is None:
                 self._connect()
             self._conn.request(method, url, body=data, headers=headers)
+            self._quick_ack()
             response = self._conn.getresponse()
             payload = response.read()
             status = response.status
@@ -684,6 +767,60 @@ def restore_diff(snapshot, now):
     return out
 
 
+# -- the pending restore and signals ------------------------------------------------------------------
+
+_MISSING = object()
+
+
+def _nest(root, path, value):
+    parts = path.split(".")
+    for part in parts[:-1]:
+        root = root.setdefault(part, {})
+    root[parts[-1]] = value
+
+
+def pending_snapshot(snapshot):
+    """What a visit can change (restore_paths, plus what restoring reads), as a document shaped like the
+    box's state: each input's linkAutoSync (all of behavior), hdmiSource, mode, lastSyncMode, the three
+    modes' intensity and background, brightness, hueTarget, names and types."""
+    out = {}
+    for path in restore_paths(snapshot) + ["hue.operatingMode", "device.apiLevel"]:
+        value = dig(snapshot, path, _MISSING)
+        if value is not _MISSING:
+            _nest(out, path, copy.deepcopy(value))
+    return out
+
+
+def pending_path(store):
+    """pending-restore.json, beside probe.json."""
+    return os.path.join(os.path.dirname(os.path.abspath(store.path)), PENDING_NAME) if store else None
+
+
+@contextlib.contextmanager
+def orderly_signals():
+    """SIGTERM and SIGHUP end a run as Ctrl-C does (KeyboardInterrupt: the run restores the box, then
+    exits 130), once: a second one while it restores is ignored. Only the main thread can ask for it."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    fired, old = [], {}
+
+    def handler(_signum, _frame):
+        if not fired:
+            fired.append(True)
+            raise KeyboardInterrupt
+
+    for name in ("SIGTERM", "SIGHUP"):
+        number = getattr(signal, name, None)
+        if number is not None:
+            old[number] = signal.signal(number, handler)
+    try:
+        yield
+    finally:
+        for number, previous in old.items():
+            signal.signal(number, previous)
+
+
 # -- the run ------------------------------------------------------------------------------------------
 
 CHECKS = []
@@ -720,6 +857,9 @@ class Run:
         restart_silence_s=RESTART_SILENCE_S,
         on_prompt=None,
         address=None,
+        phase="all",
+        bridge=None,
+        resync=None,
     ):
         self.client = client
         self.store = store
@@ -731,6 +871,9 @@ class Run:
         self.restart_silence_s = restart_silence_s
         self.on_prompt = on_prompt
         self.address = address
+        self.phase = phase  # step 6: no-hands, visit1, visit2 or all
+        self.bridge = bridge  # step 6: {"address", "port", "key_file", "cafile", "bridge_id"} or None
+        self.resync = dict(RESYNC_DEFAULTS, **(resync or {}))
         self.redactor = Redactor()
         self.v = Verdicts(self.redactor, log=self._log)
         self.started = client.clock()
@@ -796,19 +939,80 @@ class Run:
         if require_registration:
             if not entry or not entry.get("token"):
                 raise ProbeError("the probe is not registered with this box: run `register` first")
-            self.reg = {"id": str(entry.get("registration")), "token": entry["token"]}
-            self.redactor.secret(entry["token"])
-            self.own_ids.add(self.reg["id"])
-            second = entry.get("second")
-            if isinstance(second, dict) and second.get("token"):
-                self.second = {"id": str(second.get("registration")), "token": second["token"]}
-                self.redactor.secret(second["token"])
-                self.own_ids.add(self.second["id"])
+            self.use_registration(entry)
         self._log(
             "the box answers as %s (firmware %s, API level %s); its certificate chains to the pinned root and"
             " names it" % (self.model, answer.body.get("firmwareVersion"), answer.body.get("apiLevel"))
         )
         return box_id
+
+    def use_registration(self, entry):
+        """The probe's tokens from its probe.json entry (and their ids as the probe's own)."""
+        self.reg = {"id": str(entry.get("registration")), "token": entry["token"]}
+        self.redactor.secret(entry["token"])
+        self.own_ids.add(self.reg["id"])
+        second = entry.get("second")
+        if isinstance(second, dict) and second.get("token"):
+            self.second = {"id": str(second.get("registration")), "token": second["token"]}
+            self.redactor.secret(second["token"])
+            self.own_ids.add(self.second["id"])
+
+    # -- the pending restore (docs/syncbox-resync-design.md 13.0) -----------------------------------
+
+    @property
+    def pending_file(self):
+        return pending_path(self.store)
+
+    def save_pending(self):
+        """Before the first write: what a visit can change, in a 0600 file beside probe.json, so a visit
+        that is killed (or whose machine goes down) leaves a way back."""
+        path = self.pending_file
+        if path is None or self.snapshot is None:
+            return
+        held = _read_json(path, None)
+        if isinstance(held, dict) and str(held.get("box") or "").upper() != self.box_id:
+            raise ProbeError(
+                "%s holds the visit of another box: put that box back (run `forget` there), or delete the file"
+                % PENDING_NAME
+            )
+        _write_private(
+            path,
+            {"version": 1, "box": self.box_id, "saved": iso_now(), "snapshot": pending_snapshot(self.snapshot)},
+        )
+
+    def clear_pending(self):
+        path = self.pending_file
+        if path and os.path.exists(path):
+            os.unlink(path)
+
+    def apply_pending(self):
+        """A pending restore of this box, applied first and deleted once a read confirms; False when there
+        is none (or it names another box). ProbeError when the box does not read as saved afterwards."""
+        path = self.pending_file
+        data = _read_json(path, None) if path else None
+        if not isinstance(data, dict):
+            return False
+        snapshot = data.get("snapshot")
+        if str(data.get("box") or "").upper() != self.box_id or not isinstance(snapshot, dict):
+            self._log("%s names another box: left alone" % PENDING_NAME)
+            return False
+        current = self.read()
+        if current is not None:
+            self.redactor.learn(current, address=self.address or self.client.host, box_id=self.box_id)
+        self._log("a visit that did not finish left a pending restore: putting the box back first")
+        self.snapshot = snapshot
+        try:
+            diffs = self.restore_all()
+        finally:
+            self.snapshot = None
+        if diffs:
+            raise ProbeError(
+                "the pending restore did not bring the box back (%s): look at it, then try again, or `forget "
+                "--discard-pending`" % "; ".join("%s %s -> %s" % d for d in diffs[:4])
+            )
+        self.clear_pending()
+        self._log("the box reads as saved; the pending restore is deleted")
+        return True
 
     # -- requests ----------------------------------------------------------------------------------
 
@@ -2103,6 +2307,12 @@ HANDS_STEPS = {
         ("SB56", "SB91", "SB93"),
     ),
     5: ("Restart the box from the Hue Sync app", "hands --step 5", ("SB120",)),
+    6: (
+        "The resync probe: phase no-hands needs nobody; in visit 1 and visit 2 the source syncs and the owner "
+        "triggers each HDMI change in turn (screensaver, format, frame rate, receiver, source asleep, app stop)",
+        "hands --step 6 [--phase no-hands|visit1|visit2|all]",
+        RESYNC_RULES,
+    ),
 }
 
 
@@ -2349,7 +2559,1688 @@ def hands_restart(run, given=None):
     )
 
 
-HANDS_FNS = {2: hands_source, 3: hands_hotplug, 4: hands_bridge, 5: hands_restart}
+# -- hands-on step 6: the resync probe (#586, docs/syncbox-resync-design.md section 13) ------------------
+#
+# Part 1: reading a record (pure). A row is one GET /api/v1 of the record; marks (every trigger, every write
+# of the probe) are on the same clock; episodes are the flaps found in the rows; the replay asks what the
+# driver's own cadence would have seen of each.
+
+SPECS_RE = re.compile(r"^\s*(\d+)\s*x\s*(\d+)\s*@\s*(\d+(?:\.\d+)?)\s*(?:-\s*(\S.*?))?\s*$")
+LOST_CONNECTIONS = ("disconnected", "connecting")  # rung 4's bridge states (3.2)
+
+
+def specs_of(text):
+    """A contentSpecs text as (width, height, whole hertz, SDR/HDR/Dolby Vision), "none" for no signal ("" or
+    0 x 0 @ 0), None when the box does not report it or the text cannot be read."""
+    if not isinstance(text, str):
+        return None
+    if not text.strip():
+        return "none"
+    match = SPECS_RE.match(text)
+    if not match:
+        return None
+    width, height, rate = int(match.group(1)), int(match.group(2)), float(match.group(3))
+    if not width or not height or not rate:
+        return "none"
+    hertz = int(round(rate / 1000.0)) if rate >= 1000 else int(round(rate))
+    kind = (match.group(4) or "").strip().lower().replace(" ", "")
+    if "dolby" in kind or kind in ("dv", "dovi"):
+        kind = "dv"
+    elif "sdr" in kind or not kind:
+        kind = "sdr"
+    elif any(word in kind for word in ("hdr", "hlg", "pq")):
+        kind = "hdr"
+    return (width, height, hertz, kind)
+
+
+def median(values):
+    ordered = sorted(values)
+    n = len(ordered)
+    if not n:
+        return None
+    return ordered[n // 2] if n % 2 else (ordered[n // 2 - 1] + ordered[n // 2]) / 2.0
+
+
+def stats_ms(values):
+    ordered = sorted(v for v in values if v is not None)
+    if not ordered:
+        return None
+    p95 = ordered[min(len(ordered) - 1, int(math.ceil(0.95 * len(ordered))) - 1)]
+    return {
+        "n": len(ordered), "min": round(ordered[0], 1), "median": round(median(ordered), 1),
+        "p95": round(p95, 1), "max": round(ordered[-1], 1),
+    }  # fmt: skip
+
+
+def wiring_of(state):
+    """The wiring the guard judges the link by (3.5): the output counts unless soloMode (a second output)."""
+    return "second_output" if dig(state, "behavior.soloMode") == 1 else "in_line"
+
+
+def link_ok(row, wiring):
+    """The selected input reads linked, and the output where it counts (3.2 rung 4, gate 3)."""
+    return row.get("in") == "linked" and (wiring == "second_output" or row.get("out") in (None, "linked"))
+
+
+def specs_ok(row):
+    return specs_of(row.get("specs")) != "none"
+
+
+def disturbed(row, wiring):
+    """Not the box of a sync that runs: not syncing, a link lost, no signal, or the bridge link lost."""
+    return not (
+        row.get("sync") is True and link_ok(row, wiring) and specs_ok(row) and row.get("conn") not in LOST_CONNECTIONS
+    )
+
+
+def starts_sync(mark):
+    """A write mark that asks for sync."""
+    body = mark.get("body") or {}
+    return (
+        mark.get("kind") == "write"
+        and mark.get("method") == "PUT"
+        and mark.get("path") == "/execution"
+        and (body.get("syncActive") is True or body.get("mode") in SYNC_MODES)
+    )
+
+
+def numbers_of(row):
+    """The numeric settings of a row: what must be the same before and after a flap (K15)."""
+    return {"brightness": row.get("bright"), "modes": row.get("modes")}
+
+
+def _episode(rows, before, end, starts, wiring):
+    first = rows[0]
+    everything = rows + ([end] if end else [])
+    ep = {
+        "start": first["t"],
+        "end": end["t"] if end else None,
+        "open": end is None,
+        "modes": sorted({r.get("mode") for r in rows if r.get("mode")}),
+        "modes_down": sorted({r.get("mode") for r in rows if r.get("in") != "linked" and r.get("mode")}),
+        "powersave": any(r.get("mode") == "powersave" for r in rows),
+        "hdmi_active_false": any(r.get("active") is False for r in rows if r.get("in") != "linked"),
+        "input_lost": any(r.get("in") != "linked" for r in rows),
+        "output_lost": any(r.get("out") not in (None, "linked") for r in rows),
+        "conn_lost": any(r.get("conn") in LOST_CONNECTIONS for r in rows),
+        "sync_ended": any(r.get("sync") is not True for r in rows),
+        "down_status": sorted({r.get("in") for r in rows if r.get("in") != "linked"}),
+        "last_kept": all(r.get("last") == before.get("last") for r in rows if r.get("last")),
+        "specs_before": before.get("specs"),
+        "specs_during": sorted({r.get("specs") for r in rows if r.get("specs") is not None}),
+        "specs_down": sorted({r.get("specs") for r in rows if r.get("in") != "linked" and r.get("specs") is not None}),
+        "before": before,
+        "stream_stopped": any(
+            r.get("conn") not in (None, "streaming", "busy") or (r.get("area") or {}).get("active") is False
+            for r in rows
+        ),
+    }  # fmt: skip
+    ep["link_lost"] = ep["input_lost"] or (wiring != "second_output" and ep["output_lost"])
+    back = next((r for r in everything if link_ok(r, wiring) and specs_ok(r)), None)
+    ep["link_back"] = back["t"] if back else None
+    ep["specs_after"] = (back or everything[-1]).get("specs")
+    a, b = specs_of(before.get("specs")), specs_of(ep["specs_after"]) if back else None
+    ep["specs_changed"] = a not in (None, "none") and b not in (None, "none") and a != b
+    ep["evidence"] = (
+        "+".join(w for w, on in (("link", ep["link_lost"] or ep["conn_lost"]), ("specs", ep["specs_changed"])) if on)
+        or None
+    )
+    ep["duration_s"] = round(end["t"] - first["t"], 3) if end else None
+    ep["healed_by"], ep["probe_start"] = None, None
+    if end:
+        until = end["t"] + (end.get("rt") or 0) / 1000.0
+        mine = [m["t"] for m in starts if first["t"] - 1e-9 <= m["t"] <= until]
+        ep["healed_by"] = "probe" if mine else "box"
+        ep["probe_start"] = mine[0] if mine else None
+        if not mine and ep["link_back"] is not None:
+            ep["heal_after_link_s"] = round(max(0.0, end["t"] - ep["link_back"]), 3)
+    ep["numbers_before"] = numbers_of(before)
+    if end:
+        ep["numbers_after"] = numbers_of(end)
+        ep["numbers_kept"] = ep["numbers_before"] == ep["numbers_after"]
+    return ep
+
+
+def episodes(rows, marks, wiring):
+    """The flaps of a record, in order: each run of disturbed rows after a row of a running sync, with what
+    the rows show of it (links, specs, modes, who ended it)."""
+    starts = [m for m in marks if starts_sync(m)]
+    out, cur, base = [], None, None
+    for row in rows:
+        if not row.get("ok"):
+            continue
+        if cur is None:
+            if not disturbed(row, wiring):
+                base = row
+            elif base is not None:
+                cur = [row]
+            continue
+        if disturbed(row, wiring):
+            cur.append(row)
+        else:
+            out.append(_episode(cur, base, row, starts, wiring))
+            base, cur = row, None
+    if cur is not None:
+        out.append(_episode(cur, base, None, starts, wiring))
+    return out
+
+
+def windows_of(marks):
+    """[{trigger, start, end}] from the trigger marks."""
+    out, opened = [], {}
+    for mark in marks:
+        if mark.get("kind") != "trigger":
+            continue
+        if mark.get("edge") == "start":
+            opened[mark["trigger"]] = mark["t"]
+        elif mark["trigger"] in opened:
+            out.append({"trigger": mark["trigger"], "start": opened.pop(mark["trigger"]), "end": mark["t"]})
+    for trigger, start in opened.items():
+        out.append({"trigger": trigger, "start": start, "end": None})
+    return out
+
+
+def rung_of(row, before, wiring):
+    """The evidence of 3.2's ladder on one read of a stopped sync: 4 (a link or the bridge lost), 5 (the
+    specs differ from the last read taken while syncing), or None."""
+    if not link_ok(row, wiring) or row.get("conn") in LOST_CONNECTIONS:
+        return 4
+    now, was = specs_of(row.get("specs")), specs_of(before.get("specs"))
+    if now is not None and was is not None and now != was:
+        return 5
+    return None
+
+
+def _view_at(rows, times, t, ep):
+    """The row the box showed at `t`; for a flap the probe's own start cut short, a box that stayed off."""
+    i = bisect.bisect_right(times, t) - 1
+    if i < 0:
+        return None
+    row = rows[i]
+    if ep.get("healed_by") == "probe" and ep["end"] is not None and t >= ep["end"]:
+        row = dict(row, sync=False, mode="passthrough")
+    return row
+
+
+def replay_episode(ep, rows, times, cadence_s, offset_s, wiring, hold_s, horizon_s):
+    """What a guard reading every `cadence_s`, its reads falling at `offset_s` past the record's zero, would
+    make of this flap: "evidence" (rung 4 or 5 on the first stop read or on the one fast read after it),
+    "unexplained" (neither), "power" (rung 0: the box read powersave) or "healed" (the box was back before
+    a read could see a stop: nothing to resume)."""
+    start = ep["start"]
+    if ep["end"] is None:
+        stop = times[-1] + 1e-6
+    elif ep.get("healed_by") == "probe":
+        stop = max(ep["end"], start + horizon_s)
+    else:
+        stop = ep["end"]
+    n = max(0, int(math.ceil((start - offset_s) / cadence_s - 1e-9)))
+    first = offset_s + n * cadence_s
+    if first >= stop:
+        return "healed"
+    for t in (first, first + hold_s):
+        if t >= stop:
+            return "healed"
+        row = _view_at(rows, times, t, ep)
+        if row is None:
+            return "healed"
+        if row.get("mode") == "powersave":
+            return "power"
+        if rung_of(row, ep["before"], wiring):
+            return "evidence"
+    return "unexplained"
+
+
+def replay(eps, rows, wiring, step_s, cfg):
+    """Per cadence: every phase offset the record's step allows, and what each makes of every flap."""
+    rows = [r for r in rows if r.get("ok")]
+    times = [r["t"] for r in rows]
+    out = {}
+    if not rows:
+        return out
+    for cadence in cfg["cadences_s"]:
+        offsets = max(1, int(round(cadence / step_s)))
+        per = []
+        for j in range(offsets):
+            counts = {"evidence": 0, "unexplained": 0, "healed": 0, "power": 0}
+            for ep in eps:
+                counts[
+                    replay_episode(ep, rows, times, cadence, j * step_s, wiring, cfg["hold_s"], cfg["horizon_s"])
+                ] += 1
+            per.append(counts)
+        out["%g" % cadence] = {
+            "offsets": offsets,
+            **{k: [min(c[k] for c in per), max(c[k] for c in per)] for k in counts},
+        }  # fmt: skip
+    return out
+
+
+def reliable(n, replays):
+    """13.4: evidence is reliable when every flap of a trigger shows rung 4 or 5 evidence at every replay
+    offset, at both cadences, with n of at least 2 (a flap the box healed first needs no resume and does not
+    count against). None when n is too small to say."""
+    if n < 2:
+        return None
+    for cadence in replays.values():
+        if cadence["unexplained"][1] or cadence["power"][1]:
+            return False
+    return True
+
+
+def lastused_report(rows, ep, step_s, cfg):
+    """Rung 6: the other registrations whose lastUsed moved at the stop and had been quiet before it."""
+    moves, prev, apps = {}, {}, {}
+    for row in rows:
+        if not row.get("ok"):
+            continue
+        for rid, item in (row.get("others") or {}).items():
+            apps[rid] = item.get("appName")
+            if rid in prev and prev[rid] != item.get("used"):
+                moves.setdefault(rid, []).append(row["t"])
+            prev[rid] = item.get("used")
+    lo, hi = ep["start"] - 2 * step_s - 1.0, ep["start"] + 1.0
+    traced = []
+    for rid, times in sorted(moves.items()):
+        inside = [t for t in times if lo <= t <= hi]
+        before = [t for t in times if lo - cfg["quiet_s"] <= t < lo]
+        if inside and not before:
+            traced.append({"appName": apps.get(rid), "moves": len(times)})
+    return {
+        "moved": sorted(apps.get(rid) or "?" for rid, ts in moves.items() if any(lo <= t <= hi for t in ts)),
+        "traced": traced,
+    }
+
+
+def own_used(rows):
+    """Q6, SB88: how the probe's own lastUsed ticks, from the record."""
+    values = [r["own"] for r in rows if r.get("ok") and r.get("own") is not None]
+    out = {"reads": len(values), "ticks": sum(1 for a, b in zip(values, values[1:], strict=False) if a != b)}
+    out["ticks_per_read"] = round(out["ticks"] / max(1, len(values) - 1), 3)
+    numbers, scale, kind = [], 1.0, "other"
+    if values and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
+        kind, numbers = "number", [float(v) for v in values]
+        scale = 1000.0 if numbers[-1] >= 1e11 else 1.0
+        out["unit"] = "ms" if scale == 1000.0 else ("s" if numbers[-1] >= 1e9 else "unknown (raw)")
+    elif values and all(isinstance(v, str) for v in values):
+        try:
+            numbers = [datetime.datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp() for v in values]
+            kind, out["unit"] = "iso", "s"
+        except ValueError:
+            kind = "other"
+    out["kind"] = kind
+    steps = [b - a for a, b in zip(numbers, numbers[1:], strict=False) if b - a > 0]
+    if steps:
+        out["min_step"] = round(min(steps), 6)
+        seconds = min(steps) / scale if out.get("unit") != "unknown (raw)" else None
+        out["finer_than_1s"] = None if seconds is None else seconds < 1.0
+    else:
+        out["finer_than_1s"] = None
+    return out
+
+
+def classify_no_link_start(answer, samples):
+    """Q4, SB125: what a start with no link on the selected input did: "refused16", "refused" (another
+    code), "ignored" (syncActive never true), "reverts" (true, then false again) or "syncs" (stays true).
+    `samples` are the syncActive reads after the PUT, in order."""
+    if answer.status != 200:
+        return "refused16" if answer.code == 16 else "refused"
+    seen = [bool(s) for s in samples]
+    if not any(seen):
+        return "ignored"
+    return "reverts" if seen[-1] is False else "syncs"
+
+
+# Part 2: the record and the visit's engine.
+
+
+def _recorder_module():
+    """tools/fakebox/recorder.py: as a sibling module of the package, or by its path when this file runs as
+    a script (python3 -I does not put the script's folder on sys.path)."""
+    if __package__:
+        from . import recorder
+
+        return recorder
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recorder.py")
+    spec = importlib.util.spec_from_file_location("fakebox_recorder", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class BoxRecord:
+    """The record of a phase: one GET /api/v1 every `record_ms` (every `backoff_ms` for good once an answer
+    took more than `slow_ms`), each row with its service time, and the marks of the triggers and of every
+    write the probe makes, all on one clock (docs/syncbox-resync-design.md 13.0)."""
+
+    def __init__(self, run, t0, wiring):
+        self.run, self.cfg, self.wiring = run, run.resync, wiring
+        self.clock = run.client.clock
+        self.t0 = t0
+        self.rows, self.marks = [], []
+        self.step_s = self.cfg["record_ms"] / 1000.0
+        self.backed_off = False
+        self.next_read = self.clock()
+        self._prev, self._moved = {}, {}
+        self._regs = set()
+        run.client.observers.append(self._watch)
+
+    def close(self):
+        with contextlib.suppress(ValueError):
+            self.run.client.observers.remove(self._watch)
+
+    def mark(self, kind, **data):
+        self.marks.append(dict({"t": round(self.clock() - self.t0, 3), "kind": kind}, **data))
+
+    def _watch(self, method, path, body, answer):
+        if method in ("PUT", "POST", "DELETE"):
+            self.mark("write", method=method, path=path, body=body, status=answer.status, code=answer.code)
+
+    def read(self):
+        """One row, and when the next one is due."""
+        start = self.clock()
+        state = self.run.read()
+        rt = (self.clock() - start) * 1000.0
+        row = self._row(state, start - self.t0, rt)
+        self.rows.append(row)
+        if rt > self.cfg["slow_ms"] and not self.backed_off:
+            self.backed_off = True
+            self.step_s = self.cfg["backoff_ms"] / 1000.0
+            self.mark(
+                "note", text="an answer took %.0f ms: the record backs off to %d ms" % (rt, self.cfg["backoff_ms"])
+            )
+        self.next_read = start + self.step_s
+        return row
+
+    def _row(self, st, t, rt):
+        if st is None:
+            return {"t": round(t, 3), "rt": round(rt, 1), "ok": False}
+        run = self.run
+        e, hdmi = st.get("execution") or {}, st.get("hdmi") or {}
+        source, mode = e.get("hdmiSource"), e.get("mode")
+        ports = {p: (hdmi.get(p) or {}).get("status") for p in inputs_of(st) + ["output"]}
+        target = e.get("hueTarget") or dig(st, "hue.groupId")
+        group = dig(st, "hue.groups.%s" % target) if target else None
+        regs = st.get("registrations") or {}
+        if set(regs) - self._regs:
+            self._regs |= set(regs)
+            run.redactor.learn(st, address=run.address or run.client.host, box_id=run.box_id)
+        others = {
+            str(rid): {"appName": reg.get("appName"), "used": reg.get("lastUsed")}
+            for rid, reg in regs.items()
+            if str(rid) not in run.own_ids and isinstance(reg, dict)
+        }
+        for rid, item in others.items():
+            if rid in self._prev and self._prev[rid] != item["used"]:
+                self._moved[rid] = t
+            self._prev[rid] = item["used"]
+        return {
+            "t": round(t, 3), "rt": round(rt, 1), "ok": True, "mode": mode,
+            "sync": bool(e["syncActive"]) if "syncActive" in e else mode in SYNC_MODES,
+            "active": e.get("hdmiActive"), "source": source, "last": e.get("lastSyncMode"),
+            "bright": e.get("brightness"),
+            "modes": {m: dict(e[m]) for m in SYNC_MODES if isinstance(e.get(m), dict)},
+            "in": ports.get(source), "out": ports.get("output"), "ports": ports,
+            "specs": hdmi.get("contentSpecs"), "vs": hdmi.get("videoSyncSupported"),
+            "as": hdmi.get("audioSyncSupported"),
+            "conn": dig(st, "hue.connectionState"),
+            "area": {"active": group.get("active"), "owner": group.get("owner")} if isinstance(group, dict) else None,
+            "own": (regs.get(run.reg["id"]) or {}).get("lastUsed"), "others": others,
+            "shared": any(t - self._moved.get(rid, -1e9) <= self.cfg["poller_window_s"] for rid in others),
+        }  # fmt: skip
+
+
+class Live:
+    """The probe's own view of the flap in progress, from the rows as they come (the rule of episodes())."""
+
+    def __init__(self, wiring):
+        self.wiring, self.base, self.cur = wiring, None, None
+
+    def feed(self, row):
+        """The events this row brings: "start", "linked" (the link reads linked again after it was lost),
+        "end" (the box syncs and every link holds)."""
+        events = []
+        if not row.get("ok"):
+            return events
+        bad = disturbed(row, self.wiring)
+        if self.cur is None:
+            if not bad:
+                self.base = row
+                return events
+            if self.base is None:
+                return events
+            self.cur = {"start": row["t"], "lost_at": None, "linked": False}
+            events.append("start")
+        if not link_ok(row, self.wiring):
+            if self.cur["lost_at"] is None:
+                self.cur["lost_at"] = row["t"]
+            self.cur["linked"] = False
+        elif self.cur["lost_at"] is not None and not self.cur["linked"] and specs_ok(row):
+            self.cur["linked"] = True
+            events.append("linked")
+        if not bad:
+            events.append("end")
+            self.base, self.cur = row, None
+        return events
+
+
+class ResyncVisit:
+    """The engine of a visit (or of a part of one): one loop that records, prints the owner's prompts when
+    they are due and acts on what the record shows: the restart trial (13.2), the start that brings sync
+    back after a refused or late trial and at the end of a trigger, and Q4's one extra start with the source
+    asleep."""
+
+    def __init__(self, run, rec, wiring, *, trials=True, q4_wanted=False, bridge=None):
+        self.run, self.rec, self.cfg, self.wiring = run, rec, run.resync, wiring
+        self.trials_on, self.q4_wanted, self.bridge = trials, q4_wanted, bridge
+        self.clock = run.client.clock
+        self.delays = tuple(self.cfg["trial_delays_s"])
+        self.live = Live(wiring)
+        self.last = None
+        self.trigger = None
+        self.prompts = []
+        self.pending = None  # a trial waiting for its delay
+        self.trial = None  # a trial sent and not yet resolved
+        self.recover_at = None  # when a start brings sync back after a refused or late trial
+        self.sent = 0  # trials sent: the rotation of the delays
+        self.trials = []  # resolved (and void) ones
+        self.q4 = None
+        self.q4_result = None
+        self.link_since = None  # when the link (or a sleeping box, whose link is hidden) was last seen to be up
+
+    # -- the loop ---------------------------------------------------------------------------------
+
+    def pump(self, until):
+        """Read, and act on what is due, until the clock reaches `until`."""
+        sleep = self.run.client.sleep
+        while True:
+            now = self.clock()
+            if now >= until:
+                return
+            wake = min([until, self.rec.next_read] + [t for t in self._wakes() if t > now])
+            if wake > now:
+                sleep(wake - now)
+                now = self.clock()
+            self._due(now)
+            if now >= self.rec.next_read - 1e-3:
+                self._on_row(self.rec.read())
+
+    def _wakes(self):
+        times = [p[0] for p in self.prompts]
+        if self.pending:
+            times.append(self.pending["due"])
+        if self.recover_at is not None:
+            times.append(self.recover_at)
+        if self.q4:
+            times.append(self.q4["until"])
+        cur = self.live.cur
+        if self.q4_wanted and self._asleep_trigger() and cur and cur.get("lost_at") is not None:
+            times.append(self.rec.t0 + cur["lost_at"] + self.cfg["q4_asleep_s"])
+        return times
+
+    def _link_known_ok(self, row):
+        """The link reads linked, or the box sleeps: a sleeping box shows every port as plugged (SB72), so
+        the link cannot be judged and a start is the only way to see it."""
+        return link_ok(row, self.wiring) or row.get("mode") == "powersave"
+
+    def _link_is_down(self):
+        """A flap whose link has not read linked again: its trial is still to come."""
+        cur = self.live.cur
+        return bool(self.trials_on and cur and cur.get("lost_at") is not None and not cur["linked"])
+
+    def _asleep_trigger(self):
+        return bool(self.trigger and self.trigger.get("q4"))
+
+    def _due(self, now):
+        while self.prompts and self.prompts[0][0] <= now + 1e-3:
+            _, trigger, i, text = self.prompts.pop(0)
+            self.run.prompt(6, "trigger:%s:%d" % (trigger, i), text)
+        if self.pending and now >= self.pending["due"]:
+            self._send_trial()
+        if self.recover_at is not None and now >= self.recover_at:
+            self._recover()
+        if self.q4:
+            if now >= self.q4["until"]:
+                self._finish_q4()
+        elif self.q4_wanted and self._asleep_trigger():
+            cur = self.live.cur
+            asleep = cur and cur.get("lost_at") is not None and not cur["linked"]
+            if asleep and self.last and self.last.get("in") != "linked":
+                if now - (self.rec.t0 + cur["lost_at"]) >= self.cfg["q4_asleep_s"]:
+                    self._start_q4()
+
+    # -- what a row brings ---------------------------------------------------------------------------
+
+    def _on_row(self, row):
+        if not row.get("ok"):
+            return
+        self.last = row
+        t_ans = row["t"] + (row.get("rt") or 0) / 1000.0
+        if self._link_known_ok(row):
+            if self.link_since is None:
+                self.link_since = self.rec.t0 + t_ans
+        else:
+            self.link_since = None
+        events = self.live.feed(row)
+        trial_on = self.trials_on and self.trigger and self.trigger.get("trial")
+        if "linked" in events and trial_on and self.pending is None and self.trial is None:
+            delay = self.delays[self.sent % len(self.delays)]
+            self.pending = {"delay_s": delay, "linked_t": round(t_ans, 3), "due": self.rec.t0 + t_ans + delay}
+        if self.pending is not None:
+            if "end" in events or row.get("sync") is True:
+                self._void("the box started sync itself first")
+            elif not link_ok(row, self.wiring):
+                self._void("the link dropped again")
+        if self.trial is not None:
+            self._trial_row(row, t_ans)
+        if self.q4 is not None:
+            self.q4["samples"].append(row.get("sync"))
+
+    def _area_view(self, t):
+        row = self.last or {}
+        view = {"conn": row.get("conn"), "area": row.get("area")}
+        if self.bridge is not None:
+            status, streamer = self.bridge.area_at(t)
+            view["bridge"] = {"status": status, "streamer": streamer}
+        return view
+
+    def _void(self, why):
+        pending, self.pending = self.pending, None
+        self.trials.append(
+            {"trigger": self.trigger["id"] if self.trigger else None, "delay_s": pending["delay_s"],
+             "linked_t": pending["linked_t"], "void": why}
+        )  # fmt: skip
+
+    def _send_trial(self):
+        pending, self.pending = self.pending, None
+        sent_t = round(self.clock() - self.rec.t0, 3)
+        answer = self.run.req("PUT", "/execution", {"syncActive": True})
+        self.rec.mark("note", text="trial start, %.2f s after the link read linked" % pending["delay_s"])
+        self.sent += 1
+        self.trial = {
+            "trigger": self.trigger["id"] if self.trigger else None, "delay_s": pending["delay_s"],
+            "linked_t": pending["linked_t"], "sent_t": sent_t, "status": answer.status, "code": answer.code,
+            "synced_s": None, "flip": False, "area_send": self._area_view(sent_t),
+        }  # fmt: skip
+        self.recover_at = self.rec.t0 + pending["linked_t"] + self.cfg["recover_s"]
+
+    def _trial_row(self, row, t_ans):
+        tr = self.trial
+        if "area_after" not in tr and t_ans >= tr["sent_t"] + 1.0:
+            tr["area_after"] = self._area_view(t_ans)
+        if tr["synced_s"] is None:
+            if row.get("sync") is True:
+                tr["synced_s"], tr["synced_t"] = round(t_ans - tr["sent_t"], 3), t_ans
+            elif not link_ok(row, self.wiring) and row["t"] > tr["sent_t"]:
+                # a new flap came before the box showed sync: the start tells nothing about the delay
+                self.trial = None
+                self.recover_at = None
+                self.sent -= 1  # it gave no answer: the next flap tries this delay again
+                self.trials.append(
+                    {"trigger": tr["trigger"], "delay_s": tr["delay_s"], "linked_t": tr["linked_t"],
+                     "status": tr["status"], "code": tr["code"],
+                     "void": "a new flap came before the box showed sync"}
+                )  # fmt: skip
+        elif row.get("sync") is not True:
+            if link_ok(row, self.wiring) and row.get("conn") not in LOST_CONNECTIONS:
+                tr["flip"] = True  # the box ended the sync again with every link steady
+            else:
+                tr["interrupted"] = True  # a new flap, not the box's answer to the start
+            self._resolve_trial()
+        elif t_ans - tr["synced_t"] >= self.cfg["flip_s"]:
+            self._resolve_trial()
+
+    def _resolve_trial(self):
+        tr, self.trial = self.trial, None
+        late = self.cfg["late_s"]
+        tr["accepted"] = (
+            tr["status"] == 200 and tr["synced_s"] is not None and tr["synced_s"] <= late and not tr["flip"]
+        )
+        tr["late"] = tr["status"] == 200 and (tr["synced_s"] is None or tr["synced_s"] > late)
+        tr.pop("synced_t", None)
+        tr.setdefault("area_after", self._area_view(tr["sent_t"] + 1.0))
+        self.trials.append(tr)
+        if tr["accepted"]:
+            self.recover_at = None
+
+    def _recover(self):
+        """After a refused, late or flipped trial: a start, so that sync is back for the next trigger."""
+        now = self.clock()
+        if self.trial is not None:
+            self._resolve_trial()
+        if self.last and self.last.get("sync") is not True:
+            if not self._link_known_ok(self.last):
+                self.recover_at = now + 1.0  # no link yet: ask again in a second
+                return
+            self.run.req("PUT", "/execution", {"syncActive": True})
+            self.rec.mark("note", text="start to bring sync back after the trial")
+        self.recover_at = None
+
+    def _start_q4(self):
+        sent = self.clock()
+        answer = self.run.req("PUT", "/execution", {"syncActive": True})
+        self.rec.mark("note", text="Q4: a start with the source asleep")
+        self.q4 = {
+            "answer": answer, "sent_t": round(sent - self.rec.t0, 3), "samples": [],
+            "until": sent + self.cfg["q4_watch_s"],
+        }  # fmt: skip
+
+    def _finish_q4(self):
+        q4, self.q4 = self.q4, None
+        self.q4_wanted = False
+        answer = q4["answer"]
+        self.q4_result = {
+            "class": classify_no_link_start(answer, q4["samples"]), "status": answer.status, "code": answer.code,
+            "reads": len(q4["samples"]), "source": "visit 1, the source asleep",
+        }  # fmt: skip
+
+    # -- a trigger -----------------------------------------------------------------------------------
+
+    def run_trigger(self, trig):
+        """The trigger's window, then whatever its trial and recovery still need, then sync back."""
+        cfg = self.cfg
+        if cfg["lead_s"] > 0:
+            self.trigger = None
+            self.run._log("next, in %.0f s: %s" % (cfg["lead_s"], trig["label"]))
+            self.pump(self.clock() + cfg["lead_s"])
+        start = self.clock()
+        self.trigger = trig
+        self.rec.mark("trigger", trigger=trig["id"], edge="start", window_s=round(trig["window_s"], 3))
+        self.prompts = [(start + off, trig["id"], i, text) for i, (off, text) in enumerate(trig["prompts"])]
+        self.pump(start + trig["window_s"])
+        cap = self.clock() + cfg["recover_s"] + cfg["flip_s"] + cfg["late_s"]
+        tick = max(self.rec.step_s, 0.05) * 4
+        while self.clock() < cap and (
+            self.pending or self.trial or self.q4 or self.recover_at is not None or self._link_is_down()
+        ):
+            self.pump(min(cap, self.clock() + tick))
+        self.pending, self.recover_at = None, None
+        if self.trial is not None:
+            self._resolve_trial()
+        if self.q4 is not None:
+            self._finish_q4()
+        self.rec.mark("trigger", trigger=trig["id"], edge="end")
+        self.ensure_syncing()
+        self.trigger = None
+
+    def ensure_syncing(self):
+        """Sync back for the next trigger. A start is sent once the link has read linked for `recover_s`: a
+        box with linkAutoSync 1 starts by itself after a re-link (Q2), and an earlier start would hide it. A
+        stop with the link steady (the app's) has nothing to wait for."""
+        cfg = self.cfg
+        deadline = self.clock() + cfg["ensure_s"] + cfg["recover_s"]
+        sent_at = None
+        while True:
+            if self.last and self.last.get("sync") is True:
+                return True
+            now = self.clock()
+            if now >= deadline:
+                break
+            cur = self.live.cur
+            relinked = cur is not None and cur.get("lost_at") is not None
+            waited = self.link_since is not None and now - self.link_since >= (cfg["recover_s"] if relinked else 0.0)
+            if self.last and waited and (sent_at is None or now - sent_at >= cfg["late_s"]):
+                sent_at = now
+                self.run.req("PUT", "/execution", {"syncActive": True})
+                self.rec.mark("note", text="start to bring sync back")
+            self.pump(min(deadline, now + max(self.rec.step_s * 2, 0.05)))
+        self.run._log("sync did not come back within %.0f s: the next trigger starts without it" % cfg["ensure_s"])
+        return False
+
+
+# Part 3: the triggers, the phases and what they settle.
+
+
+def make_triggers(visit, cfg):
+    """The owner's triggers of a visit, in turn (13.2). `window_s` is a multiple of cfg["window_s"]; a prompt's
+    offset is a fraction of it. Visit 1 asks for the restart trial; visit 2 asks only whether a re-link fires
+    linkAutoSync, so it sends no trial start."""
+    w = cfg["window_s"]
+
+    def trig(id_, group, label, factor, prompts, **extra):
+        base = {
+            "id": id_, "group": group, "label": label, "window_s": factor * w,
+            "prompts": [(off * w, text) for off, text in prompts], "trial": visit == 1, "long": False, "q4": False,
+        }  # fmt: skip
+        return dict(base, **extra)
+
+    start = trig(
+        "screensaver_start", "screensaver_start", "the source's screensaver starts", 1 / 3,
+        [(0, "On the source (tvOS): Settings, Screen Saver, Start Now. Then wait.")],
+    )  # fmt: skip
+    end = trig(
+        "screensaver_end", "screensaver_end", "the source's screensaver ends", 2 / 3,
+        [(0, "Now wake the source: any button on its remote.")],
+    )  # fmt: skip
+
+    def fmt(id_):
+        return trig(
+            id_, "format", "the picture's format changes", 2,
+            [(0, "On the source (tvOS): Settings, Video and Audio, Format: 4K Dolby Vision (from 4K SDR 60 Hz)."),
+             (1, "Now back to 4K SDR 60 Hz.")],
+        )  # fmt: skip
+
+    if visit == 2:
+        return [start, end, fmt("format_1"), fmt("format_2")]
+    return [
+        start, end, fmt("format"),
+        trig("frame_rate", "format", "a 24 Hz title with Match Frame Rate", 2,
+             [(0, "Start a 24 Hz title with Match Frame Rate on."), (1, "Now stop it.")]),
+        trig("receiver", "receiver", "the AV receiver changes input", 1,
+             [(0, "On the AV receiver: another input."), (0.5, "And back to this one.")]),
+        trig("source_asleep", "source_asleep", "the source goes to sleep", 2,
+             [(0, "Put the source to sleep (Settings, Sleep Now)."), (1, "Wake it now.")], long=True, q4=True),
+        trig("app_stop", "app_stop", "the Hue Sync app stops the sync", 1,
+             [(0, "Open the Hue Sync app only now and stop the sync; leave the picture alone.")], trial=False),
+    ]  # fmt: skip
+
+
+class ResyncState:
+    """What the phases of one `hands --step 6` share: the zero of the timeline, the bridge recorder, the
+    records (for the fixtures) and Q4's answer."""
+
+    def __init__(self, run):
+        self.run = run
+        self.t0 = run.client.clock()
+        self.bridge = None
+        self.records = {}
+        self.q4 = None
+
+    def q4_done(self):
+        """Q4 is settled when phase H (this run, or an earlier one on file) classified a start with no link."""
+        if self.q4 and self.q4.get("class"):
+            return True
+        hands = _read_json(os.path.join(self.run.out_dir, "hands.json"), {}).get("verdicts", {})
+        return any(
+            e.get("verdict") in ("confirmed", "contradicted") and "no-hands" in str(e.get("source"))
+            for e in hands.get("SB125", ())
+        )
+
+
+def start_bridge(run, rs):
+    """The bridge recorder of recorder.py, when --bridge-key-file names a key: read-only, on the probe's timeline."""
+    config = run.bridge
+    if not config:
+        return None
+    module = _recorder_module()
+    try:
+        key = module.read_key(config["key_file"])
+    except module.RecorderError as error:
+        raise ProbeError("the bridge recorder: %s" % error) from None
+    address = config.get("address") or dig(run.snapshot, "hue.bridgeIpAddress")
+    if not address:
+        raise ProbeError("the bridge's address is not known: pass --bridge-address")
+    run.redactor.secret(key)
+    run.redactor._map(address, PLACEHOLDER_BRIDGE_ADDRESS)
+    kwargs = {"cafile": config["cafile"]} if config.get("cafile") else {}
+    bridge = module.BridgeRecorder(
+        address, key, port=config.get("port") or 443, areas=[run.area0] if run.area0 else [],
+        bridge_id=config.get("bridge_id"), clock=run.client.clock, origin=rs.t0, **kwargs,
+    )  # fmt: skip
+    bridge.start()
+    bridge.connected.wait(5.0)
+    run._log(
+        "the bridge recorder %s (read-only; the key stays in its file)"
+        % ("is listening" if bridge.connected.is_set() else "has not connected yet")
+    )
+    return bridge
+
+
+def _stat_text(stats):
+    if not stats:
+        return "no reads"
+    return "%d reads, %g ms median, %g ms at the 95th percentile, %g ms the slowest" % (
+        stats["n"], stats["median"], stats["p95"], stats["max"],
+    )  # fmt: skip
+
+
+def _skipping(run, rules, title, fn):
+    """A part of phase H: its setup failing reads "not checked" for its rules, never stops the phase."""
+    try:
+        return fn()
+    except Precondition as error:
+        for rule in rules:
+            run.v.skip(rule, "%s: %s" % (title, error))
+        return {"skipped": str(error)}
+    finally:
+        run.restore_settings()
+
+
+def phase0(run, rs):
+    """Phase 0, read-only (13.1): the box's identity facts, its behavior flags, and `phase0_s` of reads: the
+    service time, who else polls and how the probe's own lastUsed ticks."""
+    cfg = run.resync
+    st = run.read()
+    if st is None:
+        raise ProbeError("phase 0: the box did not answer GET /api/v1")
+    behavior = st.get("behavior") or {}
+    regs = st.get("registrations") or {}
+    facts = {
+        "model": run.model, "firmware": dig(st, "device.firmwareVersion"), "apiLevel": run.level,
+        "wiring": wiring_of(st),
+        "flags": {
+            k: behavior[k]
+            for k in ("hpdInputSwitch", "arcBypassMode", "soloMode", "inactivePowersave", "cecPowersave")
+            if k in behavior
+        },
+        "inputs": {
+            k: {f: v for f, v in behavior[k].items() if f in ("linkAutoSync", "cecInputSwitch", "hpdInputPortSwitch")}
+            for k in run.inputs
+            if isinstance(behavior.get(k), dict)
+        },
+        "connectionState": dig(st, "hue.connectionState"), "source": dig(st, "execution.hdmiSource"),
+        "registrations": {
+            "count": len(regs),
+            "apps": sorted(str(r.get("appName")) for r in regs.values() if isinstance(r, dict)),
+        },
+    }  # fmt: skip
+    rec = BoxRecord(run, rs.t0, facts["wiring"])
+    rs.records["phase0"] = rec
+    clock, sleep = run.client.clock, run.client.sleep
+    try:
+        end = clock() + cfg["phase0_s"]
+        while True:
+            rec.read()
+            if clock() >= end:
+                break
+            sleep(max(0.0, rec.next_read - clock()))
+    finally:
+        rec.close()
+    rows = [r for r in rec.rows if r.get("ok")]
+    facts["service_ms"] = {
+        "all": stats_ms([r["rt"] for r in rows]),
+        "shared": stats_ms([r["rt"] for r in rows if r.get("shared")]),
+        "alone": stats_ms([r["rt"] for r in rows if not r.get("shared")]),
+    }
+    facts.update({"step_ms": round(rec.step_s * 1000), "backed_off": rec.backed_off, "rows": len(rows)})
+    moves, prev, apps = {}, {}, {}
+    for row in rows:
+        for rid, item in row["others"].items():
+            apps[rid] = item.get("appName")
+            if rid in prev and prev[rid] != item["used"]:
+                moves.setdefault(rid, []).append(row["t"])
+            prev[rid] = item["used"]
+    facts["pollers"] = [
+        {
+            "appName": apps.get(rid),
+            "changes": len(ts),
+            "every_s": round(median([b - a for a, b in zip(ts, ts[1:], strict=False)]), 2),
+        }
+        for rid, ts in sorted(moves.items())
+        if len(ts) >= 2
+    ]
+    facts["own_used"] = own_used(rows)
+    polling = "no other registration polls"
+    if facts["pollers"]:
+        polling = "another registration polls (%s)" % ", ".join(
+            "%s every %s s" % (p["appName"], p["every_s"]) for p in facts["pollers"]
+        )
+    run._log(
+        "phase 0: firmware %s, API level %s, service time %s; %s; the probe's lastUsed ticked on %.0f%% of the reads"
+        % (
+            facts["firmware"], facts["apiLevel"], _stat_text(facts["service_ms"]["all"]),
+            polling,
+            100 * facts["own_used"]["ticks_per_read"],
+        )
+    )  # fmt: skip
+    return facts
+
+
+def _sync_now(state):
+    value = dig(state, "execution.syncActive")
+    return bool(value) if value is not None else mode_of(state) in SYNC_MODES
+
+
+def phase_q4(run, rs):
+    """Q4 (13.1): a start with no link on the selected input: ignored, accepted and then off, or refused 16."""
+    cfg = run.resync
+    st = run.ensure("passthrough")
+    cands = [k for k in run.inputs if dig(st, "hdmi.%s.status" % k) in ("plugged", "unplugged")]
+    if not cands:
+        run.v.skip("SB125", "every input reads linked: Q4 waits for visit 1's source asleep")
+        return {"skipped": "every input reads linked"}
+    k = sorted(cands, key=lambda p: (dig(st, "hdmi.%s.status" % p) != "plugged", p))[0]
+    run.prep({"hdmiSource": k})
+    status = dig(run.state, "hdmi.%s.status" % k)
+    answer = run.req("PUT", "/execution", {"syncActive": True})
+    samples, end = [], run.client.clock() + cfg["q4_watch_s"]
+    while True:
+        st = run.read()
+        samples.append(_sync_now(st) if st is not None else None)
+        if run.client.clock() >= end:
+            break
+        run.client.sleep(run.poll_s)
+    cls = classify_no_link_start(answer, samples)
+    if _sync_now(run.state):
+        run.put({"syncActive": False})
+    result = {"class": cls, "status": answer.status, "code": answer.code, "input": status, "reads": len(samples),
+              "source": "phase H"}  # fmt: skip
+    words = {
+        "ignored": "ignored: syncActive stays false", "reverts": "accepted, then syncActive goes false again",
+        "refused16": "refused with code 16", "refused": "refused (HTTP %s, code %s)" % (answer.status, answer.code),
+        "syncs": "taken: the box syncs a blank source",
+    }  # fmt: skip
+    run.v.check(
+        "SB125", cls == "ignored",
+        "a start with no link (%s reads %s) is ignored: syncActive stays false for %g s"
+        % (k, status, cfg["q4_watch_s"]),
+        words[cls],
+    )  # fmt: skip
+    return result
+
+
+def phase_q5(run, rs, given):
+    """Q5 (13.1): stop, then start 0.25 s later, ten times: code 16 or not, and what the link and the area read
+    one second after each stop."""
+    cfg = run.resync
+    if not run.bridge_mode or not run.area0:
+        run.v.skip("SB128", "the box has no bridge area")
+        return {"skipped": "no bridge area"}
+    st = run.ensure("passthrough")
+    try:
+        k = _linked_input(run, st, given)
+    except ProbeError as error:
+        raise Precondition(str(error)) from None
+    run.ensure("video", k)
+    area, clock, sleep = run.area0, run.client.clock, run.client.sleep
+    runs = []
+    for _ in range(cfg["q5_runs"]):
+        held, _ = run.wait_for(run.streaming_to(area))
+        if not held:
+            break
+        stop = clock()
+        run.req("PUT", "/execution", {"syncActive": False})
+        sleep(max(0.0, stop + cfg["q5_gap_s"] - clock()))
+        started = run.req("PUT", "/execution", {"syncActive": True})
+        sleep(max(0.0, stop + cfg["q5_look_s"] - clock()))
+        look = run.read()
+        item = {
+            "start": started.status, "code": started.code, "conn": dig(look, "hue.connectionState"),
+            "area_active": dig(look, "hue.groups.%s.active" % area), "mode": mode_of(look),
+        }  # fmt: skip
+        if started.code == 16:
+            freed, _ = run.wait_for(run.stopped(area), timeout=cfg["q5_free_s"])
+            item["stale_s"] = round(clock() - stop, 2) if freed else None
+            run.put({"syncActive": True})
+        runs.append(item)
+    refused = sum(1 for r in runs if r["code"] == 16)
+    busy = sum(1 for r in runs if r["conn"] == "busy")
+    stale = [r["stale_s"] for r in runs if r.get("stale_s") is not None]
+    result = {"runs": len(runs), "refused16": refused, "busy": busy, "stale_s": stale,
+              "max_stale_s": max(stale) if stale else None, "source": "phase H"}  # fmt: skip
+    if not runs:
+        raise Precondition("the box did not stream to its area: nothing to stop")
+    run.v.check(
+        "SB128", refused == 0 and busy == 0,
+        "after the box's own stop the area is free at once: %d starts 0.25 s later all accepted, the link never "
+        "read busy" % len(runs),
+        "%d of %d starts refused 16 (the area stale for up to %s s), the link read busy %d times"
+        % (refused, len(runs), max(stale) if stale else "?", busy),
+    )  # fmt: skip
+    return result
+
+
+def phase_q7(run, rs):
+    """Q7 (13.1): each input in turn, contentSpecs and the two flags with and without a link (SB78)."""
+    st = run.ensure("passthrough")
+    if dig(st, "hdmi.contentSpecs") is None:
+        run.v.skip("SB78", "this box shows no hdmi.contentSpecs")
+        return {"skipped": "no contentSpecs"}
+    table = {}
+    for k in run.inputs:
+        run.prep({"hdmiSource": k})
+        _, st = run.wait_for(lambda s, p=k: dig(s, "execution.hdmiSource") == p, timeout=4.0)
+        status, specs = dig(st, "hdmi.%s.status" % k), dig(st, "hdmi.contentSpecs")
+        video, audio = dig(st, "hdmi.videoSyncSupported"), dig(st, "hdmi.audioSyncSupported")
+        if status == "linked":
+            good = isinstance(specs, str) and bool(specs) and video is True and audio is True
+        else:
+            good = specs == "" and video is False and audio is False
+        table[k] = {"status": status, "specs": specs, "video": video, "audio": audio, "consistent": good}
+    bad = {k: v for k, v in table.items() if not v["consistent"]}
+    linked = next((v["specs"] for v in table.values() if v["status"] == "linked"), None)
+    unlinked = next((v["specs"] for v in table.values() if v["status"] != "linked"), None)
+    run.v.check(
+        "SB78", not bad,
+        "contentSpecs and the flags follow the link on every input (linked: %r; no link: %r)" % (linked, unlinked),
+        "; ".join(
+            "%s reads %s: %r, %s, %s" % (k, v["status"], v["specs"], v["video"], v["audio"]) for k, v in bad.items()
+        ),
+    )  # fmt: skip
+    return {"table": table, "linked_text": linked, "no_link_text": unlinked}
+
+
+def phase_nohands(run, rs, given, data):
+    """Phase 0 and phase H: needs nobody. `data` is filled as the parts finish, so an interrupt keeps them."""
+    data["facts"] = phase0(run, rs)
+    data["q4"] = rs.q4 = _skipping(run, ("SB125",), "Q4", lambda: phase_q4(run, rs))
+    data["q5"] = _skipping(run, ("SB128",), "Q5", lambda: phase_q5(run, rs, given))
+    data["q7"] = _skipping(run, ("SB78",), "Q7", lambda: phase_q7(run, rs))
+
+
+def _compact(ep):
+    """An episode as kept in resync.json (without its rows), with the length of the flap: the box healed
+    it (its whole length), or the link was out (until it read linked again); None for a stop with the link
+    steady, which is not a flap."""
+    out = {k: v for k, v in ep.items() if k != "before"}
+    out["flap_s"] = None
+    if ep.get("healed_by") == "box" and ep.get("duration_s") is not None and ep["link_lost"]:
+        out["flap_s"] = ep["duration_s"]
+    elif ep["link_lost"] and ep.get("link_back") is not None:
+        out["flap_s"] = round(max(0.0, ep["link_back"] - ep["start"]), 3)
+    return out
+
+
+def analyse_visit(run, rec, engine, triggers, wiring):
+    """The visit's record read: per trigger the flaps found, the replay at every phase offset, whether the
+    evidence is reliable; the trials, Q4's extra start, the probe's own lastUsed."""
+    cfg = run.resync
+    rows, step_s = rec.rows, rec.step_s
+    eps = episodes(rows, rec.marks, wiring)
+    wins = {w["trigger"]: w for w in windows_of(rec.marks)}
+    claimed, out = set(), []
+    for trig in triggers:
+        win = wins.get(trig["id"])
+        mine = []
+        if win:
+            limit = win["end"] if win["end"] is not None else float("inf")
+            mine = [ep for ep in eps if win["start"] <= ep["start"] <= limit]
+        claimed.update(id(ep) for ep in mine)
+        rep = replay(mine, rows, wiring, step_s, cfg)
+        item = {
+            "id": trig["id"], "group": trig["group"], "label": trig["label"], "long": trig["long"],
+            "window_s": round(trig["window_s"], 3), "ran": win is not None, "n": len(mine),
+            "episodes": [_compact(ep) for ep in mine], "replay": rep, "reliable": reliable(len(mine), rep),
+        }  # fmt: skip
+        if trig["group"] == "app_stop" and mine:
+            item["lastused"] = lastused_report(rows, mine[0], step_s, cfg)
+        out.append(item)
+    ok_rows = [r for r in rows if r.get("ok")]
+    return {
+        "wiring": wiring, "step_ms": round(step_s * 1000), "backed_off": rec.backed_off, "rows": len(ok_rows),
+        "out_while_sync": sorted({str(r.get("out")) for r in ok_rows if r.get("sync")}),
+        "syncing_rows": sum(1 for r in ok_rows if r.get("sync")),
+        "triggers": out, "unassigned": len(eps) - len(claimed), "trials": list(engine.trials),
+        "q4": engine.q4_result, "own_used": own_used(ok_rows),
+        "service_ms": stats_ms([r["rt"] for r in ok_rows]),
+        "bridge": engine.bridge.summary() if engine.bridge is not None else None,
+    }  # fmt: skip
+
+
+def visit_verdicts(run, data, visit):
+    """What a visit settles of SB123 to SB127."""
+    v = run.v
+    eps = [(t["id"], ep) for t in data["triggers"] for ep in t["episodes"]]
+    # SB123: a resync, as the fakes model it.
+    lost = [(tid, ep) for tid, ep in eps if ep["input_lost"] and ep["end"] is not None and tid != "app_stop"]
+    if not lost:
+        v.skip("SB123", "visit %d: no HDMI resync (a link lost and back) was seen" % visit)
+    else:
+        issues = []
+        for tid, ep in lost:
+            bad = []
+            if set(ep["down_status"]) - {"plugged"}:
+                bad.append("the dropped port read %s" % "/".join(sorted(set(ep["down_status"]) - {"plugged"})))
+            if set(ep["modes_down"]) - {"passthrough"}:
+                bad.append("the box read %s" % "/".join(sorted(set(ep["modes_down"]) - {"passthrough"})))
+            if ep["hdmi_active_false"]:
+                bad.append("hdmiActive read false")
+            if not ep["last_kept"]:
+                bad.append("lastSyncMode changed")
+            if set(ep.get("specs_down", [])) - {"", "0 x 0 @ 0 - SDR"}:
+                bad.append(
+                    "contentSpecs read %s with no link" % sorted(set(ep["specs_down"]) - {"", "0 x 0 @ 0 - SDR"})
+                )
+            if not ep["stream_stopped"]:
+                bad.append("the stream did not stop")
+            if bad:
+                issues.append("%s at %.1f s: %s" % (tid, ep["start"], ", ".join(bad)))
+        texts = sorted({s for _, ep in lost for s in ep.get("specs_down", [])})
+        v.check(
+            "SB123", not issues,
+            "visit %d, %d resyncs: the dropped port read plugged, the box read passthrough with hdmiActive true and "
+            "lastSyncMode kept, contentSpecs read %s with no link, the stream stopped" % (visit, len(lost), texts),
+            "%d of %d differ: %s" % (len(issues), len(lost), "; ".join(issues[:4])),
+        )  # fmt: skip
+    # SB124: an output-only flap.
+    if data.get("wiring") == "second_output":
+        v.skip("SB124", "visit %d: the box is on a second output: the output is ignored (SB129)" % visit)
+    else:
+        only = [(tid, ep) for tid, ep in eps if ep["output_lost"] and not ep["input_lost"] and ep["end"] is not None]
+        if not only:
+            v.skip("SB124", "visit %d: the output never flapped alone (Q8)" % visit)
+        else:
+            kept = [tid for tid, ep in only if not ep["sync_ended"]]
+            v.check(
+                "SB124", not kept,
+                "visit %d: an output-port loss ended the sync (%d flaps)" % (visit, len(only)),
+                "the sync kept running through %d of %d output-only flaps" % (len(kept), len(only)),
+            )  # fmt: skip
+    # SB125: Q4 with the source asleep.
+    q4 = data.get("q4")
+    if q4:
+        words = {"ignored": "ignored", "reverts": "accepted, then off", "refused16": "refused 16", "syncs": "taken"}
+        v.check(
+            "SB125", q4["class"] == "ignored",
+            "visit %d: a start with the source asleep is ignored: syncActive stays false" % visit,
+            words.get(q4["class"], "refused (HTTP %s, code %s)" % (q4["status"], q4["code"])),
+        )  # fmt: skip
+    # SB126: the Hue Sync app's stop.
+    stop = next((t for t in data["triggers"] if t["group"] == "app_stop"), None)
+    if stop is not None:
+        mine = stop["episodes"][0] if stop["episodes"] else None
+        if mine is None or not mine["sync_ended"]:
+            v.skip("SB126", "visit %d: no app stop was seen: the sync never ended in the trigger's window" % visit)
+        else:
+            steady = not mine["link_lost"] and not mine["conn_lost"]
+            traced = (stop.get("lastused") or {}).get("traced") or []
+            v.check(
+                "SB126", steady and bool(traced),
+                "visit %d: another registration's stop ended the sync with the link steady and moved its lastUsed (%s)"
+                % (visit, ", ".join(str(t["appName"]) for t in traced)),
+                "the sync ended %s, and %s"
+                % (
+                    "with the link steady" if steady else "with a link lost",
+                    "no registration that had been quiet moved its lastUsed at the stop (moved: %s)"
+                    % (", ".join((stop.get("lastused") or {}).get("moved") or []) or "none"),
+                ),
+            )  # fmt: skip
+    # SB127: a re-link with linkAutoSync 1 (visit 2 only).
+    if visit == 2:
+        relinks = [(tid, ep) for tid, ep in eps if ep["link_lost"] and ep["sync_ended"] and ep["end"] is not None]
+        if not relinks:
+            v.skip("SB127", "visit 2: no re-link of a sync that had ended was seen")
+        else:
+            silent = [tid for tid, ep in relinks if ep["healed_by"] != "box"]
+            v.check(
+                "SB127", not silent,
+                "visit 2: a re-link with linkAutoSync 1 started sync by itself (%d re-links)" % len(relinks),
+                "silent in %d of %d re-links (%s): the probe's own start brought sync back"
+                % (len(silent), len(relinks), ", ".join(sorted(set(silent)))),
+            )  # fmt: skip
+    # SB129: the box on a receiver's second output (Q9).
+    if data.get("wiring") == "second_output":
+        outputs = data.get("out_while_sync") or []
+        v.check(
+            "SB129", "linked" not in outputs and data.get("syncing_rows", 0) > 0,
+            "visit %d: on a second output the output reads %s and a sync needs only the input" % (visit, outputs),
+            "the output read %s while the box synced" % outputs,
+        )  # fmt: skip
+    else:
+        v.skip("SB129", "visit %d: the box is not on a receiver's second output (Q9)" % visit)
+
+
+def phase_visit(run, rs, given, visit, data):
+    """Visit 1 or 2 (13.2): the box syncing the source's input; each trigger in turn, the record running."""
+    cfg = run.resync
+    st = run.ensure("passthrough")
+    k = _linked_input(run, st, given)
+    wiring = wiring_of(st)
+    if wiring != "second_output" and dig(st, "hdmi.output.status") != "linked":
+        raise ProbeError("visit %d: the output does not read linked (is the TV on?)" % visit)
+    if visit == 2 and "linkAutoSync" not in (dig(st, "behavior.%s" % k) or {}):
+        raise ProbeError("visit 2: %s has no linkAutoSync on this box" % k)
+    run.ensure("video", k)
+    if visit == 2:
+        run.prep({k: {"linkAutoSync": 1}}, "/behavior")
+    triggers = make_triggers(visit, cfg)
+    rec = BoxRecord(run, rs.t0, wiring)
+    rs.records["visit%d" % visit] = rec
+    engine = ResyncVisit(
+        run, rec, wiring, trials=visit == 1, q4_wanted=visit == 1 and not rs.q4_done(), bridge=rs.bridge
+    )
+    data.update({"visit": visit, "input": k})
+    run.prompt(
+        6, "visit%d:ready" % visit,
+        "Visit %d: the source on %s playing a film, the box syncing video; keep the Hue Sync app closed until its "
+        "own trigger. In turn, %.0f s apart: %s. The first in %.0f s."
+        % (visit, k, cfg["window_s"], "; ".join(t["label"] for t in triggers), cfg["ready_s"]),
+    )  # fmt: skip
+    try:
+        engine.pump(run.client.clock() + cfg["ready_s"])
+        for trig in triggers:
+            engine.run_trigger(trig)
+    finally:
+        rec.close()
+        data.update(analyse_visit(run, rec, engine, triggers, wiring))
+        visit_verdicts(run, data, visit)
+
+
+PHASE_FNS = {
+    "no-hands": lambda run, rs, given, data: phase_nohands(run, rs, given, data),
+    "visit1": lambda run, rs, given, data: phase_visit(run, rs, given, 1, data),
+    "visit2": lambda run, rs, given, data: phase_visit(run, rs, given, 2, data),
+}
+
+
+def save_phase(run, rs, phase, data):
+    """resync.json (one entry per phase) and the redacted record as a candidate fixture."""
+    path = os.path.join(run.out_dir, "resync.json")
+    store = _read_json(path, {"version": 1, "phases": {}})
+    store["phases"][phase] = run.redactor.json(dict(data, time=iso_now()))
+    _write_json(path, store)
+    keys = {"no-hands": ("phase0",), "visit1": ("visit1",), "visit2": ("visit2",)}[phase]
+    rows = {}
+    for key in keys:
+        rec = rs.records.get(key)
+        if rec is not None:
+            rows[key] = {"rows": rec.rows, "marks": rec.marks, "step_ms": round(rec.step_s * 1000)}
+    if rs.bridge is not None and phase != "no-hands":
+        rows["bridge"] = rs.bridge.rows()
+    if rows:
+        _write_json(os.path.join(run.out_dir, "fixtures", "resync_%s_record.json" % phase), run.redactor.json(rows))
+
+
+def hands_resync(run, given=None):
+    """Step 6: the phases asked for, in order; each phase's results are saved as it ends (or is interrupted)."""
+    if run.phase not in PHASES:
+        raise ProbeError("--phase is one of %s" % ", ".join(PHASES))
+    phases = ("no-hands", "visit1", "visit2") if run.phase == "all" else (run.phase,)
+    rs = ResyncState(run)
+    rs.bridge = start_bridge(run, rs)
+    run._log("step 6, the resync probe: %s" % ", ".join(phases))
+    try:
+        for phase in phases:
+            run.v.source = "hands step 6 %s" % phase
+            data = {}
+            try:
+                PHASE_FNS[phase](run, rs, given, data)
+            finally:
+                save_phase(run, rs, phase, data)
+            if phase != phases[-1]:
+                diffs = run.restore_all()
+                if diffs:
+                    run._log(
+                        "restore after %s INCOMPLETE: %s" % (phase, "; ".join("%s %s -> %s" % d for d in diffs[:4]))
+                    )
+    finally:
+        if rs.bridge is not None:
+            rs.bridge.stop()
+        _, printout = write_resync_report(run.out_dir)
+        for line in printout:
+            run._log(line)
+
+
+# Part 4: from the results to the constants and the default (13.4), and the report.
+
+GROUP_ORDER = ("screensaver_start", "screensaver_end", "format", "receiver", "source_asleep", "app_stop")
+GROUP_TEXT = {
+    "screensaver_start": "screensaver start",
+    "screensaver_end": "screensaver end",
+    "format": "format change (the 24 Hz title included)",
+    "receiver": "receiver input",
+    "source_asleep": "source asleep",
+    "app_stop": "app stop",
+}
+NO_GO = (
+    "NO-GO: rung 0 would release every resync and waking blind is forbidden; "
+    "the contract is reopened and the owner decides"
+)
+NOT_RELIABLE = (
+    "not reliable: goes into the owner's question issue with the house counters (widen the default, set \"Resume "
+    'unless someone stopped it" for his house, or leave the screensaver off); the shipped default stays'
+)
+
+
+def _trial_state(tr):
+    if tr.get("accepted"):
+        return "accepted"
+    if tr["status"] != 200:
+        return "refused (HTTP %s, code %s)" % (tr["status"], tr["code"])
+    if tr.get("flip"):
+        return "flipped back"
+    return "interrupted by a new flap" if tr.get("interrupted") else "late"
+
+
+def _trial_text(trials):
+    return "; ".join(
+        "%g s: %s" % (tr["delay_s"], _trial_state(tr)) for tr in sorted(trials, key=lambda t: t["delay_s"])
+    )
+
+
+def _group_rows(triggers):
+    """One row per trigger group: is the evidence reliable (13.4), with its n."""
+    groups = {}
+    for _, t in triggers:
+        g = groups.setdefault(t["group"], {"n": 0, "unexplained": 0, "power": 0, "no_sign": 0, "cadences": set()})
+        g["n"] += t["n"]
+        g["no_sign"] += sum(1 for ep in t["episodes"] if not ep.get("evidence"))
+        for cadence, r in t["replay"].items():
+            g["unexplained"] = max(g["unexplained"], r["unexplained"][1])
+            g["power"] = max(g["power"], r["power"][1])
+            g["cadences"].add("%s s: %d offsets" % (cadence, r["offsets"]))
+    rows = []
+    for name in [g for g in GROUP_ORDER if g in groups]:
+        g, label = groups[name], "Per trigger: " + GROUP_TEXT[name]
+        if name == "app_stop":
+            rows.append((label, "n=%d; a person's stop, released by design" % g["n"], "rung 6 (below) could tell it"))
+        elif g["n"] == 0:
+            rows.append((label, "no flap seen", "not observed"))
+        elif g["n"] < 2:
+            result = "n=%d, %d with no sign of a link or spec change" % (g["n"], g["no_sign"])
+            rows.append((label, result, "too few to call it reliable; reported with n"))
+        elif not g["unexplained"] and not g["power"]:
+            result = "n=%d: every flap showed rung 4 or 5 evidence at every offset (%s)"
+            result %= (g["n"], ", ".join(sorted(g["cadences"])))
+            rows.append((label, result, 'reliable; the default stays "Resume after an HDMI change only"'))
+        else:
+            result = "n=%d: %d flaps with no sign (no link or spec change); at the worst offset %d were unexplained"
+            rows.append((label, result % (g["n"], g["no_sign"], g["unexplained"]), NOT_RELIABLE))
+    return rows
+
+
+def _timing_rows(triggers, visits, constants):
+    """L and HOLD_MS, d and STABLE_MS."""
+    rows = []
+    lengths = [
+        ep["flap_s"]
+        for _, t in triggers
+        if not t.get("long") and t["group"] != "app_stop"
+        for ep in t["episodes"]
+        if ep.get("flap_s") is not None
+    ]
+    if lengths:
+        longest = max(lengths)
+        hold = min(30, max(10, int(math.ceil(1.5 * longest))))
+        constants.update({"HOLD_MS": hold * 1000, "KEEP_CAP_S": hold + 5})
+        result = "%.1f s of %d flaps (a source asleep is a dropout, not counted)" % (longest, len(lengths))
+        decision = "HOLD_MS = %d s (shipped 20 s); the bridge's KEEP_CAP_S = %d s follows" % (hold, hold + 5)
+        rows.append(("L, the longest flap", result, decision))
+    else:
+        rows.append(("L, the longest flap", "no flap measured", "HOLD_MS stays 20 s"))
+    trials = [tr for _, p in visits for tr in p.get("trials", []) if "void" not in tr]
+    accepted = [tr for tr in trials if tr.get("accepted")]
+    topic = "d, the shortest accepted start delay"
+    if accepted:
+        d = min(tr["delay_s"] for tr in accepted)
+        stable = max(2000, int(round(d * 1000 + 1000)))
+        constants["STABLE_MS"] = stable
+        rows.append(
+            (
+                topic,
+                "%g s (%d trials: %s)" % (d, len(trials), _trial_text(trials)),
+                "STABLE_MS = %d (shipped 3000)" % stable,
+            )
+        )
+    elif trials:
+        result = "no start accepted in %d trials: %s" % (len(trials), _trial_text(trials))
+        rows.append((topic, result, "STABLE_MS stays 3000; the coordinator reads the trials"))
+    else:
+        rows.append((topic, "no trial ran", "STABLE_MS stays 3000"))
+    return rows
+
+
+def _lastused_row(phases, triggers):
+    own = (phases.get("visit1") or {}).get("own_used")
+    own = own or ((phases.get("no-hands") or {}).get("facts") or {}).get("own_used")
+    if not own:
+        return None
+    stop = next((t for _, t in triggers if t["group"] == "app_stop"), None)
+    traced = ((stop or {}).get("lastused") or {}).get("traced") or []
+    text = "the probe's lastUsed ticked on %.0f%% of the reads (unit %s, smallest step %s)" % (
+        100 * own.get("ticks_per_read", 0),
+        own.get("unit", "?"),
+        own.get("min_step", "none"),
+    )
+    if stop is not None:
+        who = ", ".join(str(t["appName"]) for t in traced)
+        text += "; at the app stop: %s" % (
+            "%s moved after being quiet" % who if traced else "no quiet registration moved"
+        )
+    if own.get("finer_than_1s") and traced:
+        return ("lastUsed (Q6, Q11)", text, "finer than 1 s and it moves for the app stop: build step 2 (rung 6)")
+    return ("lastUsed (Q6, Q11)", text, "rung 6 (build step 2) is skipped" if stop is not None else "waits for visit 1")
+
+
+def _q2_row(triggers):
+    relinks = [
+        (t["id"], ep)
+        for i, t in triggers
+        if i == 2
+        for ep in t["episodes"]
+        if ep.get("link_lost") and ep.get("sync_ended") and ep.get("end") is not None
+    ]
+    if not relinks:
+        return None
+    causes = {}
+    for tid, ep in relinks:
+        c = causes.setdefault("format" if tid.startswith("format") else tid, [0, 0])
+        c[0] += ep.get("healed_by") == "box"
+        c[1] += 1
+    fired = sum(c[0] for c in causes.values())
+    per = ", ".join("%s %d/%d" % (k, a, b) for k, (a, b) in sorted(causes.items()))
+    decision = "n per cause reported; the candidate for the later offer (17); no change to the guard"
+    return ("Q2, a re-link with linkAutoSync 1", "fired in %d of %d (%s)" % (fired, len(relinks), per), decision)
+
+
+def _q5_row(q5, constants):
+    if not q5.get("runs"):
+        return None
+    topic = "Q5, the area after the box's own stop"
+    if not (q5["refused16"] or q5["busy"]):
+        return (
+            topic,
+            "0 of %d starts refused, never busy" % q5["runs"],
+            "neither shows: the transient retry stays as a safety",
+        )
+    stale = q5.get("max_stale_s")
+    s = stale if stale is not None else 15.0
+    constants.update(
+        {"TRANSIENT_16_MS": int(round((s + 1) * 1000)), "BUSY_RELEASE_MS": int(max(12000, round((s + 2) * 1000)))}
+    )
+    result = "%d of %d starts refused 16, busy %d times, stale up to %s s"
+    result %= (q5["refused16"], q5["runs"], q5["busy"], stale if stale is not None else "?")
+    decision = "TRANSIENT_16_MS = %d, BUSY_RELEASE_MS = %d" % (
+        constants["TRANSIENT_16_MS"],
+        constants["BUSY_RELEASE_MS"],
+    )
+    return (topic, result, decision)
+
+
+def decide(phases):
+    """The decisions of 13.4 from whichever phases have run: [(topic, result, decision)] and the candidate
+    constants. Every result carries its n: a round has too few flaps for a percentage."""
+    rows, constants = [], {}
+    visits = [(i, phases[k]) for i, k in ((1, "visit1"), (2, "visit2")) if phases.get(k)]
+    nohands = phases.get("no-hands") or {}
+    triggers = [(i, t) for i, p in visits for t in p.get("triggers", []) if t.get("ran")]
+    flaps = sum(t["n"] for _, t in triggers)
+    topic = "Q13, the mode a resync leaves"
+    power = sorted({t["id"] for _, t in triggers if any(ep.get("powersave") for ep in t["episodes"])})
+    if power:
+        rows.append((topic, "powersave during %s" % ", ".join(power), NO_GO))
+    elif flaps:
+        rows.append((topic, "passthrough in all %d flaps seen" % flaps, "go"))
+    else:
+        rows.append((topic, "no flap seen yet", "go or no-go waits for visit 1"))
+    rows += _group_rows(triggers)
+    rows += _timing_rows(triggers, visits, constants)
+    for row in (_lastused_row(phases, triggers), _q2_row(triggers)):
+        if row:
+            rows.append(row)
+    q4 = nohands.get("q4") if (nohands.get("q4") or {}).get("class") else (phases.get("visit1") or {}).get("q4")
+    if q4 and q4.get("class"):
+        rows.append(
+            ("Q4, a start with no link", "%s (%s)" % (q4["class"], q4.get("source")), "SB125's default is fixed to it")
+        )
+    row = _q5_row(nohands.get("q5") or {}, constants)
+    if row:
+        rows.append(row)
+    receiver = next((t for _, t in triggers if t["group"] == "receiver"), None)
+    if receiver is not None:
+        starts = ", ".join("%.1f s" % ep["start"] for ep in receiver["episodes"]) or "no flap"
+        decision = "recorded; the room's variables are read on the controller, not here; the design is safe either way"
+        rows.append(("Q14, which moves first on a receiver change", "the box's link flapped at %s" % starts, decision))
+    return rows, constants
+
+
+def _cell(text):
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def _replay_cell(t, cadence):
+    r = t["replay"].get(cadence)
+    if not r:
+        return "-"
+    return "evidence %d-%d, unexplained %d-%d, healed %d-%d (%d offsets)" % (
+        r["evidence"][0], r["evidence"][1], r["unexplained"][0], r["unexplained"][1],
+        r["healed"][0], r["healed"][1], r["offsets"],
+    )  # fmt: skip
+
+
+def _facts_lines(facts):
+    reg = facts.get("registrations") or {}
+    svc = facts.get("service_ms") or {}
+    pollers = facts.get("pollers") or []
+    seen = ", ".join("%s: %d changes, about every %s s" % (p["appName"], p["changes"], p["every_s"]) for p in pollers)
+    return [
+        "## Phase 0, read-only",
+        "",
+        "- Box: %s, firmware %s, API level %s, wiring %s"
+        % (facts.get("model"), facts.get("firmware"), facts.get("apiLevel"), facts.get("wiring")),
+        "- Behavior: %s; inputs: %s"
+        % (json.dumps(facts.get("flags"), sort_keys=True), json.dumps(facts.get("inputs"), sort_keys=True)),
+        "- Link to the bridge: %s; selected input: %s; registrations: %s (%s)"
+        % (facts.get("connectionState"), facts.get("source"), reg.get("count"), ", ".join(reg.get("apps") or [])),
+        "- Service time: %s (shared with a poller: %s; alone: %s); the record's step %s ms%s"
+        % (
+            _stat_text(svc.get("all")),
+            _stat_text(svc.get("shared")),
+            _stat_text(svc.get("alone")),
+            facts.get("step_ms"),
+            ", backed off" if facts.get("backed_off") else "",
+        ),  # fmt: skip
+        "- Other registrations that poll: %s" % (seen or "none seen"),
+        "- The probe's own lastUsed: %s" % json.dumps(facts.get("own_used"), sort_keys=True),
+        "",
+    ]
+
+
+def _visit_lines(p, title):
+    found = sorted({c for t in p.get("triggers", []) for c in t["replay"]}, key=float)
+    cadences = tuple((found + ["-", "-"])[:2])
+    lines = [
+        "## %s" % title,
+        "",
+        "The box on %s (%s), the record's step %s ms%s, %s rows."
+        % (
+            p.get("input"),
+            p.get("wiring"),
+            p.get("step_ms"),
+            ", backed off" if p.get("backed_off") else "",
+            p.get("rows"),
+        ),
+        "",
+        "| Trigger | n | Link lost | Specs changed | No sign | Longest flap (s) | Replay %s s | Replay %s s "
+        "| Reliable |" % cadences,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for t in p.get("triggers", []):
+        eps = t["episodes"]
+        flap = [e["flap_s"] for e in eps if e.get("flap_s") is not None]
+        verdict = {True: "yes", False: "no", None: "n too small"}[t["reliable"]] if t["ran"] else "not run"
+        lines.append(
+            "| %s | %d | %d | %d | %d | %s | %s | %s | %s |"
+            % (
+                t["id"],
+                t["n"],
+                sum(1 for e in eps if e["link_lost"]),
+                sum(1 for e in eps if e["specs_changed"]),
+                sum(1 for e in eps if not e.get("evidence")),
+                "%.1f" % max(flap) if flap else "-",
+                _replay_cell(t, cadences[0]),
+                _replay_cell(t, cadences[1]),
+                verdict,
+            )  # fmt: skip
+        )
+    if p.get("unassigned"):
+        lines += ["", "%d flaps fell outside every trigger's window." % p["unassigned"]]
+    trials = p.get("trials") or []
+    if trials:
+        lines += [
+            "",
+            "### Restart trial",
+            "",
+            "| Trigger | Delay (s) | HTTP | Code | To sync (s) | Flipped | Accepted | Area (box) | Area (bridge) |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for tr in trials:
+            if "void" in tr:
+                lines.append(
+                    "| %s | %g | - | - | - | - | void | %s | |" % (tr.get("trigger"), tr["delay_s"], _cell(tr["void"]))
+                )
+                continue
+            after = tr.get("area_after") or {}
+            box = json.dumps({"conn": after.get("conn"), "area": after.get("area")}, sort_keys=True)
+            lines.append(
+                "| %s | %g | %s | %s | %s | %s | %s | %s | %s |"
+                % (
+                    tr.get("trigger"),
+                    tr["delay_s"],
+                    tr["status"],
+                    tr["code"],
+                    tr.get("synced_s"),
+                    "yes" if tr.get("flip") else "no",
+                    "yes" if tr.get("accepted") else "no",
+                    _cell(box),
+                    _cell(json.dumps(after.get("bridge"), sort_keys=True)),
+                )  # fmt: skip
+            )
+    numbers = [e for t in p.get("triggers", []) for e in t["episodes"] if e.get("numbers_kept") is not None]
+    if numbers:
+        kept = sum(1 for e in numbers if e["numbers_kept"])
+        lines += [
+            "",
+            "Brightness and the three modes' intensity and background (K15): the same before and after "
+            "%d of %d flaps." % (kept, len(numbers)),
+        ]
+    return lines + [""]
+
+
+def write_resync_report(out_dir):
+    """resync-report.md from resync.json (what each phase measured, and 13.4's decisions); returns its path
+    and the decisions as lines for the log. (None, []) when no phase has run."""
+    phases = _read_json(os.path.join(out_dir, "resync.json"), {}).get("phases") or {}
+    if not phases:
+        return None, []
+    rows, constants = decide(phases)
+    lines = [
+        "# The resync probe (#586)",
+        "",
+        "docs/syncbox-resync-design.md section 13 against a real box (`conformance.py hands --step 6`). Every",
+        "address, id, name and token is replaced by a placeholder. The shipped default stays",
+        '"Resume after an HDMI change only" whatever this shows; the decisions below are the candidates of 13.4.',
+        "",
+    ]
+    nohands = phases.get("no-hands") or {}
+    if nohands.get("facts"):
+        lines += _facts_lines(nohands["facts"])
+    parts = (("q4", "Q4, a start with no link"), ("q5", "Q5, the area after the box's own stop"))
+    parts += (("q7", "Q7, contentSpecs with and without a link"),)
+    shown = [(label, nohands[key]) for key, label in parts if nohands.get(key)]
+    lines += ["- **%s**: %s" % (label, json.dumps(item, sort_keys=True)) for label, item in shown]
+    lines += [""] if shown else []
+    for key, title in (
+        ("visit1", "Visit 1, linkAutoSync as found, with the restart trial"),
+        ("visit2", "Visit 2, linkAutoSync 1, no trial start"),
+    ):
+        if phases.get(key):
+            lines += _visit_lines(phases[key], title)
+    lines += ["## Decisions (13.4)", "", "| Topic | Result | Decision |", "| --- | --- | --- |"]
+    lines += ["| %s | %s | %s |" % (_cell(a), _cell(b), _cell(c)) for a, b, c in rows]
+    text = ", ".join("%s = %s" % kv for kv in sorted(constants.items()))
+    if constants:
+        lines += ["", "Candidate constants: %s." % text]
+    path = os.path.join(out_dir, "resync-report.md")
+    os.makedirs(out_dir, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines + [""]))
+    printout = ["13.4, from results to constants and the default (n per trigger, not percentages):"]
+    printout += ["  %s: %s -> %s" % row for row in rows]
+    printout += ["  candidate constants: %s" % (text or "none changed"), "  the report: %s" % path]
+    return path, printout
+
+
+HANDS_FNS = {2: hands_source, 3: hands_hotplug, 4: hands_bridge, 5: hands_restart, 6: hands_resync}
 
 
 # -- the report ---------------------------------------------------------------------------------------
@@ -2381,6 +4272,18 @@ def merge_hands(out_dir, verdicts, source):
             data["verdicts"].setdefault(rule, []).append(dict(entry, source=source, time=iso_now()))
     _write_json(path, data)
     return data
+
+
+def merge_step(out_dir, items, step):
+    """Merge one hands-on step's verdicts. Step 6's carry the source of their phase ("hands step 6 visit1"),
+    so a later phase never replaces an earlier one's."""
+    sources = {}
+    for rule, entries in items.items():
+        for entry in entries:
+            source = entry.get("source") or "hands step %d" % step
+            sources.setdefault(source, {}).setdefault(rule, []).append(entry)
+    for source in sources or {"hands step %d" % step: {}}:
+        merge_hands(out_dir, sources.get(source, {}), source)
 
 
 def write_report(out_dir, report_path=None):
@@ -2521,14 +4424,27 @@ def register(
     return box_id
 
 
-def forget(client, store, *, log=print, out_dir=DEFAULT_OUT):
-    """`forget`: DELETE the probe's registrations (each with its own token) and its probe.json entry."""
+def forget(client, store, *, log=print, out_dir=DEFAULT_OUT, discard_pending=False):
+    """`forget`: put the box back from a pending restore (13.0), then DELETE the probe's registrations (each
+    with its own token) and its probe.json entry. A pending restore that does not bring the box back stops
+    it (the token is the only way back), unless --discard-pending says the owner will look at the box."""
     run = Run(client, store, out_dir=out_dir, log=log)
     box_id = run.identify(require_registration=False)
     entry = store.box(box_id)
     if not entry:
         log("the probe holds no registration for this box")
         return 0
+    if discard_pending:
+        if run.pending_file and os.path.exists(run.pending_file):
+            run.clear_pending()
+            log("the pending restore is discarded")
+    elif entry.get("token") and run.pending_file and os.path.exists(run.pending_file):
+        run.use_registration(entry)
+        try:
+            run.apply_pending()
+        except ProbeError as error:
+            log("forget: %s" % error)
+            return 1
     for record in [entry.get("second"), entry]:
         if isinstance(record, dict) and record.get("token"):
             run.redactor.secret(record["token"])
@@ -2543,73 +4459,103 @@ def run_probe(client, store, *, only=None, out_dir=DEFAULT_OUT, report=None, log
     """`run`: identity, snapshot, checks, restore, report. Returns (exit code, {rule: verdict}, Run)."""
     run = Run(client, store, out_dir=out_dir, log=log, **options)
     run.identify()
+    run.apply_pending()
     snapshot = run.begin()
+    run.save_pending()
     run._log(
         "snapshot taken: %s on %s, %d inputs, %d areas; the lights will change while it runs"
         % (mode_of(snapshot), dig(snapshot, "execution.hdmiSource"), len(run.inputs), len(run.areas))
     )
     restore, code = None, 0
-    try:
-        run.run_checks(only)
-    except KeyboardInterrupt:
-        code = 130
-        run._log("interrupted: restoring")
-    finally:
-        diffs = run.restore_all()
-        restore = None if not diffs else "INCOMPLETE: " + "; ".join("%s %s → %s" % d for d in diffs)
-        run._log("restore %s" % ("checked: the box reads as before" if not diffs else run.redactor.text(restore)))
-        run.finish_invariants()
-        run.sample("end", run.read())
-        run.save_fixtures()
-        only_rules = sorted(set(only or ()), key=lambda r: int(r[2:]) if r[2:].isdigit() else 0)
-        meta = {
-            "model": run.model,
-            "firmware": dig(snapshot, "device.firmwareVersion"),
-            "apiLevel": run.level,
-            "time": iso_now(),
-            "requests": client.count,
-            "seconds": round(client.clock() - run.started, 1),
-            "only": only_rules,
-            "restore": run.redactor.text(restore) if restore else None,
-        }
-        verdicts = run.v.items
-        if only:
-            verdicts = {r: e for r, e in verdicts.items() if r in set(only)}
-        _write_json(os.path.join(out_dir, "run.json"), {"version": 1, "meta": meta, "verdicts": verdicts})
-        path, final = write_report(out_dir, report)
-        run._log("report: %s" % path)
+    with orderly_signals():
+        try:
+            run.run_checks(only)
+        except KeyboardInterrupt:
+            code = 130
+            client.close()
+            run._log("interrupted: restoring")
+        finally:
+            diffs = run.restore_all()
+            if not diffs:
+                run.clear_pending()
+            restore = None if not diffs else "INCOMPLETE: " + "; ".join("%s %s → %s" % d for d in diffs)
+            run._log("restore %s" % ("checked: the box reads as before" if not diffs else run.redactor.text(restore)))
+            run.finish_invariants()
+            run.sample("end", run.read())
+            run.save_fixtures()
+            only_rules = sorted(set(only or ()), key=lambda r: int(r[2:]) if r[2:].isdigit() else 0)
+            meta = {
+                "model": run.model,
+                "firmware": dig(snapshot, "device.firmwareVersion"),
+                "apiLevel": run.level,
+                "time": iso_now(),
+                "requests": client.count,
+                "seconds": round(client.clock() - run.started, 1),
+                "only": only_rules,
+                "restore": run.redactor.text(restore) if restore else None,
+            }
+            verdicts = run.v.items
+            if only:
+                verdicts = {r: e for r, e in verdicts.items() if r in set(only)}
+            _write_json(os.path.join(out_dir, "run.json"), {"version": 1, "meta": meta, "verdicts": verdicts})
+            path, final = write_report(out_dir, report)
+            run._log("report: %s" % path)
     if restore and code == 0:
         code = 1
     return code, final, run
 
 
-def hands_probe(client, store, step, *, given=None, out_dir=DEFAULT_OUT, log=print, **options):
-    """`hands --step N`: one hands-on step. Returns (exit code, {rule: [entries]}, Run)."""
+def hands_probe(
+    client,
+    store,
+    step,
+    *,
+    given=None,
+    out_dir=DEFAULT_OUT,
+    log=print,
+    on_wait=None,
+    register_wait_s=REGISTER_WAIT_S,
+    register_every_s=REGISTER_EVERY_S,
+    **options,
+):
+    """`hands --step N`: one hands-on step. Returns (exit code, {rule: [entries]}, Run). Step 6 is the one
+    that registers the probe itself when probe.json holds no registration for this box: the contract's one
+    button press (13.2); the other steps ask for `register` first."""
     if step not in HANDS_FNS:
-        raise ProbeError("hands-on steps are 2 to 5 here; step 1 is `register --twice`")
+        raise ProbeError("hands-on steps are 2 to 6 here; step 1 is `register --twice`")
+    if step == 6:
+        register(
+            client, store, wait_s=register_wait_s, every_s=register_every_s, log=log, on_wait=on_wait, out_dir=out_dir
+        )
     run = Run(client, store, out_dir=out_dir, log=log, **options)
     run.v.source = "hands step %d" % step
     run.identify()
+    run.apply_pending()
     run.begin()
+    run.save_pending()
     run._log("hands-on step %d: %s" % (step, HANDS_STEPS[step][0]))
     code = 0
-    try:
-        HANDS_FNS[step](run, given)
-    except Precondition as error:
-        run._log("step %d could not be set up: %s" % (step, error))
-        code = 1
-    except KeyboardInterrupt:
-        code = 130
-    finally:
-        diffs = run.restore_all()
-        if diffs:
-            run._log("restore INCOMPLETE: %s" % run.redactor.text("; ".join("%s %s → %s" % d for d in diffs)))
-            code = code or 1
-        else:
-            run._log("restore checked: the box reads as before")
-        merge_hands(out_dir, run.v.items, "hands step %d" % step)
-        path, _ = write_report(out_dir)
-        run._log("report: %s" % path)
+    with orderly_signals():
+        try:
+            HANDS_FNS[step](run, given)
+        except Precondition as error:
+            run._log("step %d could not be set up: %s" % (step, error))
+            code = 1
+        except KeyboardInterrupt:
+            code = 130
+            client.close()
+            run._log("interrupted: restoring")
+        finally:
+            diffs = run.restore_all()
+            if diffs:
+                run._log("restore INCOMPLETE: %s" % run.redactor.text("; ".join("%s %s → %s" % d for d in diffs)))
+                code = code or 1
+            else:
+                run._log("restore checked: the box reads as before")
+                run.clear_pending()
+            merge_step(out_dir, run.v.items, step)
+            path, _ = write_report(out_dir)
+            run._log("report: %s" % path)
     return code, run.v.items, run
 
 
@@ -2659,15 +4605,24 @@ def build_parser():
     p.add_argument("--report", help="the report's path (default <out>/report.md)")
     p.add_argument("--budget", type=float, default=BUDGET_S, help="seconds after which no check starts")
     common(p)
-    p = sub.add_parser("hands", help="one hands-on step (2 to 5): set up, say what to do, read the box")
+    p = sub.add_parser("hands", help="one hands-on step (2 to 6): set up, say what to do, read the box")
     p.add_argument("--step", type=int, help="the step")
     p.add_argument("--list", action="store_true", help="list the steps")
-    p.add_argument("--input", help="the input of the source for steps 2 and 3 (default the one that reads linked)")
+    p.add_argument("--input", help="the input of the source for steps 2, 3 and 6 (default the one that reads linked)")
     p.add_argument("--wait", type=float, default=HANDS_WAIT_S, help="seconds to wait for each action")
     p.add_argument("--address", help="the box's address (host or host:port)")
     p.add_argument("--port", type=int, default=None, help="the box's port (default 443)")
+    six = p.add_argument_group("step 6, the resync probe (docs/syncbox-resync-design.md 13)")
+    six.add_argument("--phase", choices=PHASES, default="all", help="no-hands (phase 0 and H), visit1, visit2 or all")
+    six.add_argument("--window", type=float, default=RESYNC_DEFAULTS["window_s"], help="seconds per trigger")
+    six.add_argument("--bridge-key-file", help="a 0600 file outside the repository holding a Hue application key")
+    six.add_argument("--bridge-address", help="the bridge's address (default: the one the box reports)")
+    six.add_argument("--bridge-port", type=int, default=None, help="the bridge's port (default 443)")
+    six.add_argument("--bridge-id", help="pin the bridge's id (the certificate's common name)")
+    six.add_argument("--bridge-cafile", help="the root to trust for the bridge (a test option; default its bundle)")
     common(p, address=False)
-    p = sub.add_parser("forget", help="delete the probe's registrations and its tokens")
+    p = sub.add_parser("forget", help="put the box back from a pending restore, then delete the probe's registrations")
+    p.add_argument("--discard-pending", action="store_true", help="drop a pending restore that cannot be applied")
     common(p)
     p = sub.add_parser("report", help="write the report again")
     p.add_argument("--report", help="the report's path (default <out>/report.md)")
@@ -2687,6 +4642,9 @@ def main(argv=None):
         for verdict in final.values():
             counts[verdict] = counts.get(verdict, 0) + 1
         log("%s: %s" % (path, ", ".join("%d %s" % (n, k) for k, n in sorted(counts.items()))))
+        _, printout = write_resync_report(args.out)
+        for line in printout:
+            log(line)
         return 0
     if args.cmd == "hands" and (args.list or not args.step):
         for n, (action, command, rules) in sorted(HANDS_STEPS.items()):
@@ -2703,7 +4661,7 @@ def main(argv=None):
             register(client, store, twice=args.twice, wait_s=args.wait, log=log, out_dir=args.out)
             return 0
         if args.cmd == "forget":
-            return forget(client, store, log=log, out_dir=args.out)
+            return forget(client, store, log=log, out_dir=args.out, discard_pending=args.discard_pending)
         if args.cmd == "run":
             code, final, _ = run_probe(
                 client,
@@ -2720,9 +4678,20 @@ def main(argv=None):
                 counts[verdict] = counts.get(verdict, 0) + 1
             log("verdicts: %s" % ", ".join("%d %s" % (n, k) for k, n in sorted(counts.items())))
             return code
+        options = {}
+        if args.step == 6:
+            options = {
+                "phase": args.phase,
+                "resync": {"window_s": args.window},
+                "bridge": {
+                    "key_file": args.bridge_key_file, "address": args.bridge_address, "port": args.bridge_port,
+                    "bridge_id": args.bridge_id, "cafile": args.bridge_cafile,
+                } if args.bridge_key_file else None,
+            }  # fmt: skip
         code, _, _ = hands_probe(
-            client, store, args.step, given=args.input, out_dir=args.out, log=log, hands_wait_s=args.wait, address=host
-        )
+            client, store, args.step, given=args.input, out_dir=args.out, log=log, hands_wait_s=args.wait,
+            address=host, **options,
+        )  # fmt: skip
         return code
     except ProbeError as error:
         print("conformance.py: %s" % error, file=sys.stderr)

@@ -2559,6 +2559,13 @@ local function new_syncboxes()
 			end
 			refresh_lights_props()
 		end,
+		-- A box keeping its intent through a resync changed (#586): the
+		-- entertainment module ends the keeps that are over and settles.
+		on_keeping = function()
+			if state.entertainment then
+				state.entertainment:keeping_changed()
+			end
+		end,
 		log = log,
 	})
 end
@@ -2581,6 +2588,10 @@ local function new_entertainment()
 		-- The stream label names the bound sync box that owns the area (#534).
 		label_for = function(area_id)
 			return state.syncboxes and state.syncboxes:label_for(area_id) or nil
+		end,
+		-- A bound box keeps its sync intent through a resync (#586): the put-back waits.
+		keeping = function(area_id)
+			return state.syncboxes and state.syncboxes:keeping(area_id) or false
 		end,
 		-- Each module on its own: one that raises leaves the others told.
 		on_lamps_changed = function(rids)

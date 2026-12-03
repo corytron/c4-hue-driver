@@ -1,5 +1,8 @@
 -- syncbox/state.lua (#534, docs/hdmi-sync-stage2-design.md §3.5, contracts
 -- C2): the model of one GET /api/v1, its changes, and the row texts. The
+-- signal fields of #586 (docs/syncbox-resync-design.md 6.1: the output's
+-- status, contentSpecs parsed, the two support flags; case K27) are read
+-- with the same rules. The
 -- states below are written by hand here from the field names of
 -- docs/syncbox-api-research.md §2 (never copied from Signify's or a
 -- library's examples), so this spec needs no fixture file. Placeholders
@@ -424,6 +427,253 @@ describe("syncbox/state.lua (#534)", function()
 			local m, changes = state.from_api(hsb2(), "junk")
 			assert.truthy(contains(changes, "id"))
 			assert.equal(m.id, "0A1B2C3D4E5F")
+		end)
+	end)
+
+	-- #586: what the Resume Guard reads of the signal (docs/syncbox-resync-design.md
+	-- 3.2, 3.5, 6.1; K27 and K47). The box's own spelling is "3840 x 2160 @ 60000 -
+	-- SDR" (docs/syncbox-api-research.md 2.7): size, frame rate in mHz, range.
+	describe("the signal (#586)", function()
+		local function with_signal(specs, video, audio)
+			local raw = hsb2()
+			raw.hdmi.contentSpecs = specs
+			raw.hdmi.videoSyncSupported = video
+			raw.hdmi.audioSyncSupported = audio
+			return raw
+		end
+
+		local function specs_of(text)
+			return state.from_api(with_signal(text, true, true)).specs
+		end
+
+		it("reads the output's status, the specs and the two support flags", function()
+			local m = state.from_api(with_signal("3840 x 2160 @ 60000 - SDR", true, false))
+			assert.same({ status = "linked" }, m.output)
+			assert.same({ text = "3840 x 2160 @ 60000 - SDR", w = 3840, h = 2160, hz = 60, range = "sdr", none = false },
+				m.specs)
+			assert.is_true(m.video_supported)
+			assert.is_false(m.audio_supported)
+		end)
+
+		it("reads every status the output can have, and a word it does not know as unknown", function()
+			local raw = hsb2()
+			for _, st in ipairs({ "unplugged", "plugged", "linked", "unknown" }) do
+				raw.hdmi.output.status = st
+				assert.same({ status = st }, state.from_api(raw).output)
+			end
+			raw.hdmi.output.status = "dreaming"
+			assert.same({ status = "unknown" }, state.from_api(raw).output)
+			raw.hdmi.output.status = 7
+			assert.same({ status = "unknown" }, state.from_api(raw).output)
+		end)
+
+		it("leaves the output out when the box sends none, and without a status when it has none", function()
+			local raw = hsb2()
+			raw.hdmi.output = nil
+			assert.is_nil(state.from_api(raw).output)
+			raw.hdmi.output = "not an object"
+			assert.is_nil(state.from_api(raw).output)
+			raw.hdmi.output = { name = "Receiver", type = "avreceiver" }
+			assert.same({}, state.from_api(raw).output)
+			assert.is_nil(state.from_api(raw).output.status)
+		end)
+
+		-- K27: an older level sends none of it, and nothing raises.
+		it("leaves all of it nil for a box or level that does not send it (K27)", function()
+			for _, raw in ipairs({ hsb1(), hsb3() }) do
+				raw.hdmi.output, raw.hdmi.contentSpecs = nil, nil
+				raw.hdmi.videoSyncSupported, raw.hdmi.audioSyncSupported = nil, nil
+				local m = state.from_api(raw)
+				assert.is_nil(m.output)
+				assert.is_nil(m.specs)
+				assert.is_nil(m.video_supported)
+				assert.is_nil(m.audio_supported)
+				assert.equal("0A1B2C3D4E5F", m.id)
+			end
+			-- hsb2() as the older specs write it: an output, nothing of the signal.
+			local m = state.from_api(hsb2())
+			assert.same({ status = "linked" }, m.output)
+			assert.is_nil(m.specs)
+			assert.is_nil(m.video_supported)
+			assert.is_nil(m.audio_supported)
+			-- No hdmi object at all (the camera).
+			local raw = hsb2()
+			raw.hdmi = nil
+			m = state.from_api(raw)
+			assert.is_nil(m.output)
+			assert.is_nil(m.specs)
+			assert.is_nil(m.video_supported)
+			assert.is_nil(m.audio_supported)
+		end)
+
+		it("parses the box's spelling: size, whole hertz, range", function()
+			local cases = {
+				{ "3840 x 2160 @ 60000 - SDR", 3840, 2160, 60, "sdr" },
+				{ "1920 x 1080 @ 59940 - SDR", 1920, 1080, 60, "sdr" },
+				{ "3840 x 2160 @ 60000 - HDR10", 3840, 2160, 60, "hdr" },
+				{ "3840 x 2160 @ 23976 - HDR10+", 3840, 2160, 24, "hdr" },
+				{ "3840 x 2160 @ 24000 - HLG", 3840, 2160, 24, "hdr" },
+				{ "3840 x 2160 @ 24000 - Dolby Vision", 3840, 2160, 24, "dolby_vision" },
+				{ "3840 x 2160 @ 59940 - DolbyVision", 3840, 2160, 60, "dolby_vision" },
+				{ "3840 x 2160 @ 60000 - DV", 3840, 2160, 60, "dolby_vision" },
+				{ "7680 x 4320 @ 30000 - hdr10", 7680, 4320, 30, "hdr" },
+				{ "1280 x 720 @ 50000 - SDR", 1280, 720, 50, "sdr" },
+				{ "  1920x1080@60000-SDR  ", 1920, 1080, 60, "sdr" },
+				{ "1920 X 1080 @ 60000", 1920, 1080, 60, nil },
+			}
+			for _, c in ipairs(cases) do
+				local sp = specs_of(c[1])
+				assert.equal(c[2], sp.w, c[1])
+				assert.equal(c[3], sp.h, c[1])
+				assert.equal(c[4], sp.hz, c[1])
+				assert.equal(c[5], sp.range, c[1])
+				assert.is_false(sp.none, c[1])
+				assert.equal(c[1]:match("^%s*(.-)%s*$"), sp.text)
+			end
+		end)
+
+		it("takes a rate under 1000 as hertz, and rounds hertz with decimals", function()
+			assert.equal(60, specs_of("3840 x 2160 @ 60 - SDR").hz)
+			assert.equal(24, specs_of("3840 x 2160 @ 23.976 - SDR").hz)
+			assert.equal(60, specs_of("3840 x 2160 @ 59.94 - SDR").hz)
+			assert.equal(120, specs_of("3840 x 2160 @ 119880 - SDR").hz)
+		end)
+
+		it("reads the same picture the same way, whichever way the rate is spelled (rung 5 compares these)", function()
+			local a, b = specs_of("3840 x 2160 @ 59940 - HDR10"), specs_of("3840 x 2160 @ 60000 - HDR10+")
+			assert.same({ a.w, a.h, a.hz, a.range, a.none }, { b.w, b.h, b.hz, b.range, b.none })
+			local c = specs_of("3840 x 2160 @ 24000 - HDR10")
+			assert.not_equal(a.hz, c.hz)
+			local d = specs_of("3840 x 2160 @ 60000 - Dolby Vision")
+			assert.not_equal(a.range, d.range)
+			local e = specs_of("1920 x 1080 @ 60000 - HDR10")
+			assert.not_equal(a.h, e.h)
+		end)
+
+		it("reads \"no signal\" from empty text and from a size of 0 x 0 (Q7)", function()
+			for _, text in ipairs({ "", "   ", "0 x 0 @ 0", "0 x 0 @ 0 - SDR", "0x0@0", "0 x 0 @ 60000 - SDR" }) do
+				local sp = specs_of(text)
+				assert.is_true(sp.none, "[" .. text .. "]")
+				assert.equal(text:match("^%s*(.-)%s*$"), sp.text)
+			end
+			local sp = specs_of("0 x 0 @ 0 - SDR")
+			assert.same({ text = "0 x 0 @ 0 - SDR", w = 0, h = 0, hz = 0, range = "sdr", none = true }, sp)
+			assert.same({ text = "", none = true }, specs_of(""))
+			-- A picture with a size is a signal even when its rate reads 0.
+			assert.is_false(specs_of("1920 x 1080 @ 0 - SDR").none)
+		end)
+
+		it("keeps the text only for a spelling it does not know, and says it is not \"no signal\"", function()
+			for _, text in ipairs({ "4K HDR", "unknown", "no picture", "@", "x", "1920 x", "-- SDR" }) do
+				local sp = specs_of(text)
+				assert.equal(text, sp.text)
+				assert.is_false(sp.none, text)
+				assert.is_nil(sp.w, text)
+				assert.is_nil(sp.h, text)
+				assert.is_nil(sp.hz, text)
+			end
+			-- Only the range of one it half knows.
+			assert.equal("hdr", specs_of("4K HDR").range)
+			-- A size too large to be a picture is not read.
+			local sp = specs_of("99999999 x 99999999 @ 99999999999999999999 - SDR")
+			assert.is_nil(sp.w)
+			assert.is_nil(sp.h)
+			assert.is_nil(sp.hz)
+			assert.is_false(sp.none)
+		end)
+
+		it("leaves the specs out when contentSpecs is not text", function()
+			for _, v in ipairs({ 42, true, false, {}, { text = "3840 x 2160 @ 60000 - SDR" } }) do
+				assert.is_nil(state.from_api(with_signal(v, true, true)).specs)
+			end
+		end)
+
+		it("caps the text, strips control characters and never raises (#486, #487, #489)", function()
+			local sp = specs_of("3840 x 2160\n@ 60000\0 - SDR")
+			assert.equal("3840 x 2160@ 60000 - SDR", sp.text)
+			assert.equal(3840, sp.w)
+			assert.equal(60, sp.hz)
+			sp = specs_of("3840 x 2160 @ 60000 - SDR" .. string.rep(" and more", 100))
+			assert.is_true(#sp.text <= state.SPECS_MAX)
+			assert.equal(2160, sp.h)
+			sp = specs_of(string.rep("9", 1000000))
+			assert.is_true(#sp.text <= state.SPECS_MAX)
+			assert.is_false(sp.none)
+			assert.is_nil(sp.w)
+			sp = specs_of(string.rep("\1", 500))
+			assert.is_true(#sp.text <= state.SPECS_MAX)
+			assert.is_nil(sp.text:find("%c")) -- nothing but the cut mark is left
+			assert.is_nil(sp.w)
+		end)
+
+		it("reads the two support flags as true, false or unknown, like every flag", function()
+			local cases = { { true, true }, { false, false }, { 1, true }, { 0, false }, { "yes", nil }, { 2, nil },
+				{ {}, nil }, { 0.5, nil } }
+			for _, c in ipairs(cases) do
+				local m = state.from_api(with_signal("1920 x 1080 @ 60000 - SDR", c[1], c[1]))
+				assert.equal(c[2], m.video_supported)
+				assert.equal(c[2], m.audio_supported)
+			end
+			local m = state.from_api(with_signal("1920 x 1080 @ 60000 - SDR", true, nil))
+			assert.is_true(m.video_supported)
+			assert.is_nil(m.audio_supported)
+			m = state.from_api(with_signal("", false, false))
+			assert.is_false(m.video_supported)
+			assert.is_false(m.audio_supported)
+		end)
+
+		it("reports the signal's changes after the inputs, in the documented order", function()
+			local before = state.from_api(with_signal("3840 x 2160 @ 60000 - SDR", true, true))
+			local _, none = state.from_api(with_signal("3840 x 2160 @ 60000 - SDR", true, true), before)
+			assert.same({}, none)
+			local _, changes = state.from_api(with_signal("3840 x 2160 @ 24000 - Dolby Vision", true, true), before)
+			assert.same({ "specs" }, changes)
+			-- The link drops: the specs empty, the flags false, the output unplugged.
+			local raw = with_signal("", false, false)
+			raw.hdmi.output.status = "plugged"
+			_, changes = state.from_api(raw, before)
+			assert.same({ "output", "specs", "video_supported", "audio_supported" }, changes)
+			assert.same({ "inputs", "output", "specs", "video_supported", "audio_supported", "power" },
+				{ unpack(state.FIELDS, 10, 15) })
+			-- Only the output flaps.
+			raw = with_signal("3840 x 2160 @ 60000 - SDR", true, true)
+			raw.hdmi.output.status = "unplugged"
+			_, changes = state.from_api(raw, before)
+			assert.same({ "output" }, changes)
+			-- An older level's first read has none of them, so none is reported.
+			local first, firsts = state.from_api(hsb2(), nil)
+			assert.same({ status = "linked" }, first.output)
+			assert.is_true(contains(firsts, "output"))
+			assert.is_false(contains(firsts, "specs"))
+			assert.is_false(contains(firsts, "video_supported"))
+		end)
+
+		it("changes no row and no other field", function()
+			local with = state.from_api(with_signal("3840 x 2160 @ 60000 - SDR", true, true))
+			local without = state.from_api(hsb2())
+			assert.same(state.describe(without), state.describe(with))
+			for _, name in ipairs(state.FIELDS) do
+				if name ~= "specs" and name ~= "video_supported" and name ~= "audio_supported" then
+					assert.same(without[name], with[name], name)
+				end
+			end
+		end)
+
+		it("keeps every new field a documented one and copies nothing else of hdmi", function()
+			local raw = with_signal("3840 x 2160 @ 60000 - SDR", true, true)
+			raw.hdmi.secretThing = "must not appear"
+			raw.hdmi.output.key = "must not appear either"
+			local m = state.from_api(raw)
+			local known = {}
+			for _, name in ipairs(state.FIELDS) do known[name] = true end
+			for k in pairs(m) do
+				assert.is_true(known[k] == true, "unexpected model field " .. tostring(k))
+			end
+			assert.same({ "status" }, (function()
+				local keys = {}
+				for k in pairs(m.output) do keys[#keys + 1] = k end
+				return keys
+			end)())
 		end)
 	end)
 

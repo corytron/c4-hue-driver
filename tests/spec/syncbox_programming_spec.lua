@@ -23,7 +23,7 @@ describe("syncbox/programming.lua (#568)", function()
 	local programming, state, c4, p, sq, periods, actions, current, busy
 
 	local NAMES = { "SYNC_ACTIVE", "SYNC_MODE", "INTENSITY", "BRIGHTNESS", "HDMI_INPUT", "HDMI_INPUT_NAME",
-		"ENTERTAINMENT_AREA", "POWER", "ONLINE" }
+		"ENTERTAINMENT_AREA", "POWER", "ONLINE", "SYNC_INTERRUPTED" }
 
 	-- The recording queue: every set kept; target() merges the sets not yet
 	-- ended, as the real queue's; finish(i, ok, why, detail) ends set i.
@@ -149,7 +149,7 @@ describe("syncbox/programming.lua (#568)", function()
 	end)
 
 	describe("the variables (C1.9)", function()
-		it("adds the nine in C1.9's order, read-only and shown, by name from 1001", function()
+		it("adds the ten in C1.9's order, the volatile one last, read-only and shown, by name from 1001", function()
 			p:init()
 			assert.same(NAMES, c4.variable_names)
 			local types = {}
@@ -160,13 +160,16 @@ describe("syncbox/programming.lua (#568)", function()
 				assert.is_true(v.read_only)
 				assert.is_false(v.hidden)
 			end
-			assert.same({ "BOOL", "STRING", "STRING", "NUMBER", "INT", "STRING", "STRING", "STRING", "BOOL" }, types)
+			assert.same({ "BOOL", "STRING", "STRING", "NUMBER", "INT", "STRING", "STRING", "STRING", "BOOL", "BOOL" },
+				types)
+			assert.equal("0", c4.variables.SYNC_INTERRUPTED.value)
 			assert.same({}, c4.calls_to("SetVariable"), "nothing set in OnDriverInit")
 		end)
 
 		it("starts each at its persisted value; a stored value it cannot hold reads the default", function()
 			c4.persist[programming.PERSIST_KEY] = { v = { SYNC_ACTIVE = "1", SYNC_MODE = "game", INTENSITY = "loud",
-				BRIGHTNESS = "999", HDMI_INPUT = "2", HDMI_INPUT_NAME = "PlayStation", POWER = "on", ONLINE = "1" },
+				BRIGHTNESS = "999", HDMI_INPUT = "2", HDMI_INPUT_NAME = "PlayStation", POWER = "on", ONLINE = "1",
+				SYNC_INTERRUPTED = "1" },
 				area = F.AREA.tv }
 			p:init()
 			assert.equal("1", c4.variables.SYNC_ACTIVE.value)
@@ -177,6 +180,7 @@ describe("syncbox/programming.lua (#568)", function()
 			assert.equal("PlayStation", c4.variables.HDMI_INPUT_NAME.value)
 			assert.equal("on", c4.variables.POWER.value)
 			assert.equal("1", p:value("ONLINE"))
+			assert.equal("0", c4.variables.SYNC_INTERRUPTED.value, "the volatile one is never read back (#586)")
 		end)
 
 		it("goes on when the variables exist already (an update in place: AddVariable answers false)", function()
@@ -190,6 +194,213 @@ describe("syncbox/programming.lua (#568)", function()
 			c4.persist[programming.PERSIST_KEY] = "garbage"
 			assert.same(NAMES, p:init())
 			assert.equal("0", p:value("SYNC_ACTIVE"))
+		end)
+	end)
+
+	-- The Resume Guard's layer (#586, docs/syncbox-resync-design.md 6.2, 7.2, 7.6; K15, K16, K29).
+	describe("the Resume Guard's layer (#586)", function()
+		local function stopped(edit)
+			return model_of("HSB2", function(raw)
+				raw.execution.mode, raw.execution.syncActive = "passthrough", false
+				if edit then edit(raw) end
+			end)
+		end
+
+		it("appends events 13 to 15 and names them; no id changed", function()
+			local E = programming.EVENTS
+			assert.equal(13, E.SYNC_INTERRUPTED)
+			assert.equal(14, E.SYNC_RESUMED)
+			assert.equal(15, E.SYNC_RESUME_GIVEN_UP)
+			assert.equal(1, E.SYNC_STARTED)
+			assert.equal(12, E.OFFLINE)
+			assert.equal("Sync Interrupted", programming.EVENT_NAMES[13])
+			assert.equal("Sync Resumed", programming.EVENT_NAMES[14])
+			assert.equal("Sync Resume Given Up", programming.EVENT_NAMES[15])
+			assert.equal(15, #programming.EVENT_NAMES)
+			local last = programming.VARIABLES[#programming.VARIABLES]
+			assert.same({ name = "SYNC_INTERRUPTED", type = "BOOL", default = "0", volatile = true }, last)
+			assert.equal(10, #programming.VARIABLES)
+		end)
+
+		it("sets the variable before the event: interrupted, resumed, given up, released (K29)", function()
+			p = restarted(current)
+			local mark = #c4.calls
+			assert.is_true(p:interruption("interrupted"))
+			assert.same({ "SET SYNC_INTERRUPTED=1", "EVENT 13" }, trace(mark))
+			assert.equal("1", c4.variables.SYNC_INTERRUPTED.value)
+			mark = #c4.calls
+			assert.is_true(p:interruption("resumed"))
+			assert.same({ "SET SYNC_INTERRUPTED=0", "EVENT 14" }, trace(mark))
+			p:interruption("interrupted")
+			mark = #c4.calls
+			assert.is_true(p:interruption("given_up"))
+			assert.same({ "SET SYNC_INTERRUPTED=0", "EVENT 15" }, trace(mark))
+			p:interruption("interrupted")
+			mark = #c4.calls
+			assert.is_true(p:interruption("released"))
+			assert.same({ "SET SYNC_INTERRUPTED=0" }, trace(mark), "released fires no event")
+		end)
+
+		it("fires Sync Resume Given Up only while the variable was 1", function()
+			p = restarted(current)
+			local mark = #c4.calls
+			assert.is_true(p:interruption("given_up"))
+			assert.same({}, trace(mark), "no interruption, nothing to give up: no event, no write")
+			p:interruption("interrupted")
+			p:interruption("released")
+			mark = #c4.calls
+			p:interruption("given_up")
+			assert.same({}, trace(mark), "released already")
+		end)
+
+		it("rejects a kind that is not the guard's, and fires nothing", function()
+			p = restarted(current)
+			local mark = #c4.calls
+			local ok, why = p:interruption("stopped")
+			assert.is_false(ok)
+			assert.equal("unknown kind", why)
+			assert.is_false((p:interruption(nil)))
+			assert.same({}, trace(mark))
+		end)
+
+		it("sets a variable that did not change once only, and tells the change callback after the event", function()
+			local seen = {}
+			p = new_p({ changed = function(names) seen[#seen + 1] = { names = names, fired = #c4.events_fired } end })
+			p:init()
+			p:observe(current)
+			seen = {}
+			p:interruption("interrupted")
+			assert.same({ { names = { "SYNC_INTERRUPTED" }, fired = 1 } }, seen)
+			local mark = #c4.calls
+			p:interruption("interrupted")
+			assert.same({ "EVENT 13" }, trace(mark), "the guard decides how often it reports; the variable is not set twice")
+			assert.equal(1, #seen, "no change, no second callback")
+		end)
+
+		it("never persists the variable and nothing reads it back (it is volatile)", function()
+			p = restarted(current)
+			p:interruption("interrupted")
+			p:observe(stopped())
+			local stored = c4.persist[programming.PERSIST_KEY]
+			assert.is_table(stored)
+			assert.is_nil(stored.v.SYNC_INTERRUPTED)
+			local again
+			c4 = fake.install_c4()
+			c4.persist[programming.PERSIST_KEY] = stored
+			again = new_p()
+			again:init()
+			assert.equal("0", again:value("SYNC_INTERRUPTED"))
+			assert.equal("0", c4.variables.SYNC_INTERRUPTED.value)
+		end)
+
+		it("sets and fires nothing at start: init, then the baseline read (K29)", function()
+			p:init()
+			assert.same({}, trace())
+			p:observe(current)
+			assert.same({}, c4.events_fired)
+			assert.equal("0", c4.variables.SYNC_INTERRUPTED.value)
+			for _, args in ipairs(c4.calls_to("SetVariable")) do
+				assert.not_equal("SYNC_INTERRUPTED", args[1])
+			end
+		end)
+
+		it("keeps the hand-set holds through the honest stop of a hold that ran out (K15, design 7.6)", function()
+			p = restarted(current)
+			p:manual("intensity")
+			p:interruption("interrupted")
+			local mark = #c4.calls
+			p:observe(stopped(), nil, "guard")
+			assert.same({ "SET SYNC_ACTIVE=0", "SET SYNC_MODE=off", "EVENT 2", "EVENT 3" }, trace(mark),
+				"Sync Stopped still fires when the view goes honest")
+			assert.same({}, periods.releases, "SYNC_INTERRUPTED is 1: the hold stays")
+			assert.equal("0", c4.variables.SYNC_ACTIVE.value)
+			-- the guard resumes: the box syncs again, the confirm clears the variable
+			p:observe(current, nil, "read")
+			p:interruption("resumed")
+			assert.same({}, periods.releases, "the hold survived the whole resync")
+		end)
+
+		it("releases the holds when the variable is 0, as before (a stop is a stop)", function()
+			p = restarted(current)
+			p:manual("brightness")
+			p:observe(stopped(), nil, "read")
+			assert.same({ "stop" }, periods.releases)
+		end)
+
+		it("still releases the holds for a new source, even while interrupted", function()
+			p = restarted(current)
+			p:interruption("interrupted")
+			p:observe(stopped(function(raw) raw.execution.hdmiSource = "input2" end), nil, "read")
+			assert.same({ "source" }, periods.releases)
+		end)
+
+		it("releases the holds when the guard lets go with the view already honest (released, given up)", function()
+			p = restarted(current)
+			p:manual("intensity")
+			p:interruption("interrupted")
+			p:observe(stopped(), nil, "guard")
+			assert.same({}, periods.releases)
+			p:interruption("released")
+			assert.same({ "stop" }, periods.releases, "SYNC_ACTIVE reads 0: the stop is final")
+			p:observe(current, nil, "read")
+			p:interruption("interrupted")
+			p:observe(stopped(), nil, "guard")
+			p:interruption("given_up")
+			assert.same({ "stop", "stop" }, periods.releases, "a give-up ends the holds too")
+		end)
+
+		it("keeps the holds when the guard lets go while the view still says syncing", function()
+			p = restarted(current)
+			p:manual("intensity")
+			p:interruption("interrupted")
+			p:interruption("released")
+			assert.same({}, periods.releases, "SYNC_ACTIVE reads 1: the next read's stop releases them as usual")
+			p:observe(stopped(), nil, "read")
+			assert.same({ "stop" }, periods.releases)
+		end)
+
+		it("releases nothing for resumed and interrupted", function()
+			p = restarted(model_of("HSB1"))
+			p:interruption("interrupted")
+			p:interruption("resumed")
+			assert.same({}, periods.releases)
+		end)
+
+		describe("Toggle Sync reads the view (K16, design 7.1)", function()
+			local raw_model, view
+
+			before_each(function()
+				raw_model = stopped()
+				view = model_of("HSB2")
+				p = new_p({ model_now = function() return view end })
+				p:init()
+			end)
+
+			it("stops while the view says syncing and the box does not, and sends no start after", function()
+				p:command("Toggle Sync", {})
+				assert.same({ syncActive = false }, sq:last())
+				assert.equal(1, #sq.sets)
+				sq:finish(1, true)
+				p:button("Hue Sync")
+				assert.same({ syncActive = false }, sq:last(), "the press during the hold stops it too")
+				for _, e in ipairs(sq.sets) do
+					assert.not_equal(true, e.fields.syncActive, "no syncActive=true follows a stop")
+				end
+				assert.is_false(raw_model.syncing, "the box itself was not syncing")
+			end)
+
+			it("starts once the view is honest again (the guard is SUSPENDED: the raw model)", function()
+				view = raw_model
+				p:command("Toggle Sync", {})
+				assert.is_true(sq:last().syncActive)
+			end)
+
+			it("gives the Hue Sync icon the view's state", function()
+				p:observe(view, nil, "guard")
+				assert.equal("on", p:icon_state("Hue Sync"))
+				p:observe(raw_model, nil, "guard")
+				assert.equal("off", p:icon_state("Hue Sync"))
+			end)
 		end)
 	end)
 

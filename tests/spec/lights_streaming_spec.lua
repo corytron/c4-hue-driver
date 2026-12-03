@@ -9,6 +9,11 @@
 -- beside this change); the light items with `mode` are built from the
 -- fixture in this file (docs/entertainment-areas-research.md §4.1: `mode` is
 -- "streaming" or "normal").
+--
+-- 2.0 beta 5 (#586, docs/syncbox-resync-design.md §7.5): a lamp of an area that
+-- a sync box keeps through an HDMI resync keeps reading as streaming while Hue
+-- reports it "normal" (the stub's keeps_lamp says which), and release_stream
+-- hands it back at the end of the keep.
 
 local json = require("dkjson")
 local fake = require("helpers.fake_c4")
@@ -36,7 +41,7 @@ describe("bridge.lights while lamps stream (#514)", function()
 	-- The entertainment module's calls this module makes, recorded in the
 	-- timeline next to the messages to the devices.
 	local function stub_entertainment()
-		local e = { modes = {}, settles = 0, labels = 0 }
+		local e = { modes = {}, settles = 0, labels = 0, kept = {} }
 		function e:lamp_mode(rid, streaming, before)
 			self.modes[#self.modes + 1] = { rid = rid, streaming = streaming, before = before }
 			timeline[#timeline + 1] = "lamp_mode@" .. rid
@@ -48,6 +53,11 @@ describe("bridge.lights while lamps stream (#514)", function()
 		function e:stream_label()
 			self.labels = self.labels + 1
 			return "another app"
+		end
+		-- The lamps a kept area holds, by rid (#586).
+		function e:keeps_lamp(rid, leaving)
+			self.asked = { rid = rid, leaving = leaving }
+			return self.kept[rid] == true
 		end
 		return e
 	end
@@ -454,6 +464,212 @@ describe("bridge.lights while lamps stream (#514)", function()
 			assert.is_false(L:is_streaming(F.rids.kitchen))
 			light_event({ mode = "normal" })
 			assert.is_false(L:is_streaming(LIVING))
+		end)
+	end)
+
+	-- #586: the keep. The entertainment module says which lamps a kept area holds
+	-- (keeps_lamp), and hands the lamps back with release_stream at its end.
+	describe("a kept area's lamps (#586)", function()
+		-- The lamp streams for a sync, then its area is kept and Hue reports it normal.
+		local function streaming_lamp()
+			import_all()
+			light_event({ mode = "streaming" })
+			ent.kept[LIVING] = true
+			clear()
+		end
+
+		it("keeps a lamp that reads normal streaming: no change for its device, nothing for the module to hear", function()
+			streaming_lamp()
+			assert.equal(0, light_event({ mode = "normal" }), "nothing the device shows changed")
+			assert.is_true(L:is_streaming(LIVING))
+			assert.is_true(L.models[LIVING].streaming)
+			assert.same({}, c4.sent)
+			assert.same({}, ent.modes, "no lamp_mode: the lamp did not stop streaming")
+			assert.equal(1, ent.settles)
+			assert.is_true(L.held[LIVING])
+			assert.is_true(saw_log("reads normal while its area is kept"))
+		end)
+
+		it("asks keeps_lamp as a leaving lamp, so an area still reading active can hold it", function()
+			streaming_lamp()
+			light_event({ mode = "normal" })
+			assert.same({ rid = LIVING, leaving = true }, ent.asked)
+		end)
+
+		it("still tells the device what else the event carried, with no streaming field and no label", function()
+			streaming_lamp()
+			assert.equal(1, light_event({ mode = "normal", dimming = { brightness = 40 } }))
+			assert.same({ rid = LIVING, reason = "event", brightness = "40" }, c4.sent[1].params)
+			assert.equal(0, ent.labels)
+			assert.is_true(L:is_streaming(LIVING))
+		end)
+
+		it("keeps the lamp's offline report from its device, as during the stream", function()
+			streaming_lamp()
+			light_event({ mode = "normal" })
+			assert.equal(0, connectivity_event("living", "connectivity_issue"))
+			assert.same({}, c4.sent)
+			assert.is_nil(L.offline_since[LIVING])
+		end)
+
+		it("ends the hold at a report of streaming: the stream is back, nothing was flipped", function()
+			streaming_lamp()
+			light_event({ mode = "normal" })
+			clear()
+			assert.equal(1, light_event({ mode = "streaming" }), "the same state again, with its label")
+			assert.same({ rid = LIVING, reason = "event", streaming = "true", stream_label = "another app" },
+				c4.sent[1].params)
+			assert.same({}, ent.modes, "the lamp's streaming did not change")
+			assert.is_nil(L.held[LIVING])
+			ent.kept[LIVING] = false
+			assert.equal(0, L:release_stream({ LIVING }), "nothing is held to release")
+			assert.is_true(L:is_streaming(LIVING))
+		end)
+
+		it("flips the lamp as before once its area is no longer kept, and does not hold one that did not stream", function()
+			streaming_lamp()
+			ent.kept[LIVING] = false
+			assert.equal(1, light_event({ mode = "normal" }))
+			assert.is_false(L:is_streaming(LIVING))
+			assert.same({ rid = LIVING, reason = "event", streaming = "false", online = "true" }, c4.sent[1].params)
+			assert.equal(1, #ent.modes)
+			clear()
+			ent.kept[LIVING] = true
+			light_event({ mode = "normal" })
+			assert.is_false(L:is_streaming(LIVING), "it was not streaming: nothing to hold")
+			assert.is_nil(L.held[LIVING])
+			assert.same({}, ent.modes)
+		end)
+
+		it("hands the lamp back at release_stream: streaming false, lamp_mode, and its device told", function()
+			streaming_lamp()
+			light_event({ mode = "normal" })
+			ent.kept[LIVING] = false
+			clear()
+			assert.equal(1, L:release_stream({ LIVING }))
+			assert.is_false(L:is_streaming(LIVING))
+			assert.is_nil(L.held[LIVING])
+			assert.equal(1, #ent.modes)
+			assert.equal(LIVING, ent.modes[1].rid)
+			assert.is_false(ent.modes[1].streaming)
+			assert.is_true(ent.modes[1].before.streaming, "the module hears the state from before the change")
+			assert.is_true(index_of("lamp_mode@" .. LIVING) < index_of("HUE_STATE@" .. ID.living))
+			assert.equal(1, #c4.sent)
+			assert.same({ rid = LIVING, reason = "event", streaming = "false", online = "true" }, c4.sent[1].params)
+			assert.equal(0, ent.settles, "the caller settles")
+			assert.equal(0, L:release_stream({ LIVING }), "once")
+			assert.equal(1, #c4.sent)
+		end)
+
+		it("tells the device Hue's offline report at the end of the hold, and starts the offline clock", function()
+			streaming_lamp()
+			light_event({ mode = "normal" })
+			connectivity_event("living", "connectivity_issue")
+			ent.kept[LIVING] = false
+			clear()
+			L:release_stream({ LIVING })
+			assert.same({ rid = LIVING, reason = "event", streaming = "false", online = "false" }, c4.sent[1].params)
+			assert.equal(now, L.offline_since[LIVING])
+		end)
+
+		it("leaves a lamp another kept area still holds, and one that is not held, alone", function()
+			streaming_lamp()
+			light_event({ mode = "normal" })
+			clear()
+			assert.equal(0, L:release_stream({ LIVING }), "a kept area still holds it")
+			assert.is_true(L:is_streaming(LIVING))
+			assert.is_true(L.held[LIVING], "and it stays held")
+			ent.kept[LIVING] = false
+			assert.equal(0, L:release_stream({ F.rids.garage, "unknown", nil }), "lamps that are not held")
+			assert.equal(0, L:release_stream(nil))
+			assert.equal(1, L:release_stream({ LIVING, F.rids.garage }))
+		end)
+
+		it("holds a lamp across a fetch that finds it normal, and keeps its state and label in the full state", function()
+			import_all()
+			resync(light_body({ living = "streaming" }))
+			ent.kept[LIVING] = true
+			clear()
+			resync(light_body({ living = "normal" }))
+			assert.same({}, ent.modes, "no lamp stopped streaming")
+			assert.is_true(L:is_streaming(LIVING))
+			local state = sent_to(ID.living, "HUE_STATE")[1].params
+			assert.same({ "true", "another app" }, { state.streaming, state.stream_label })
+			assert.is_true(L.held[LIVING])
+			-- The keep over: the next fetch that finds it normal flips it.
+			ent.kept[LIVING] = false
+			clear()
+			resync(light_body({ living = "normal" }))
+			assert.equal(1, #ent.modes)
+			assert.is_false(ent.modes[1].streaming)
+			assert.is_false(L:is_streaming(LIVING))
+			assert.is_nil(L.held[LIVING])
+		end)
+
+		it("drops the hold of a lamp a fetch no longer lists, or one that reads streaming or nothing", function()
+			import_all()
+			resync(light_body({ living = "streaming", kitchen = "streaming" }))
+			ent.kept[LIVING], ent.kept[F.rids.kitchen] = true, true
+			resync(light_body({ living = "normal", kitchen = "normal" }))
+			assert.is_true(L.held[LIVING] and L.held[F.rids.kitchen])
+			clear()
+			resync(light_body({ living = "streaming" }, "kitchen"))
+			assert.is_nil(L.held[F.rids.kitchen], "gone from the bridge")
+			assert.is_nil(L.held[LIVING], "back to streaming")
+			assert.same({ F.rids.kitchen, false }, { ent.modes[1].rid, ent.modes[1].streaming })
+			assert.equal(1, #ent.modes, "the lamp that streamed all along changed nothing")
+			resync(light_body({ living = "normal" }))
+			resync(light_body({ living = false }))
+			assert.is_nil(L.held[LIVING], "a report with no mode holds nothing")
+		end)
+
+		it("holds a lamp re-added while its area is kept, and drops the hold of a deleted one", function()
+			streaming_lamp()
+			local item = json.decode(light_body({ living = "normal" })).data[1]
+			assert.equal(LIVING, item.id)
+			L:on_container({ type = "add", data = { item } })
+			assert.is_true(L:is_streaming(LIVING))
+			assert.same({}, ent.modes)
+			assert.equal("true", sent_to(ID.living, "HUE_STATE")[1].params.streaming)
+			assert.is_true(L.held[LIVING])
+			light_event({}, "delete")
+			assert.is_nil(L.held[LIVING])
+			assert.is_false(L:is_streaming(LIVING))
+			assert.equal(1, #ent.modes)
+		end)
+
+		it("holds the lamp of a device Control4 has none for, and hands it back, telling nobody", function()
+			resync(light_body({ hallway = "streaming" }))
+			ent.kept[F.rids.hallway] = true
+			resync(light_body({ hallway = "normal" }))
+			assert.is_true(L:is_streaming(F.rids.hallway))
+			ent.kept[F.rids.hallway] = false
+			clear()
+			assert.equal(1, L:release_stream({ F.rids.hallway }))
+			assert.is_false(L:is_streaming(F.rids.hallway))
+			assert.same({}, c4.sent)
+			assert.equal(F.rids.hallway, ent.modes[1].rid)
+		end)
+
+		it("reads keeps_lamp as false when it raises (one warning), and without the module or the call", function()
+			streaming_lamp()
+			ent.keeps_lamp = function() error("boom") end
+			assert.equal(1, light_event({ mode = "normal" }))
+			assert.is_false(L:is_streaming(LIVING), "flipped as before")
+			assert.is_true(saw_log("entertainment keeps_lamp failed"))
+			ent.keeps_lamp = nil
+			light_event({ mode = "streaming" })
+			assert.equal(1, light_event({ mode = "normal" }))
+			assert.is_false(L:is_streaming(LIVING), "a module without the call holds nothing")
+		end)
+
+		it("holds nothing without the entertainment module", function()
+			L = new_lights()
+			import_all()
+			light_event({ mode = "streaming" })
+			assert.equal(1, light_event({ mode = "normal" }))
+			assert.is_false(L:is_streaming(LIVING), "no entertainment module: nothing is held")
+			assert.equal(0, L:release_stream({ LIVING }))
 		end)
 	end)
 

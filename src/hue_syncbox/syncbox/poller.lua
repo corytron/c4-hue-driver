@@ -17,9 +17,26 @@
 --   p:soon(reason)  "command": a read 1 s from now (after a command's
 --                   answer, stage 3 on); any other reason (a bridge hint,
 --                   a click): a read at once, but at most one read start per
---                   2 s. A read in flight is never doubled: the asked read
---                   follows its answer.
---   p:is_running(), p:is_offline(), p:last_model()
+--                   2 s (1 s while hurried). A read in flight is never doubled:
+--                   the asked read follows its answer.
+--   p:hurry(ms, through_failures)   p:hurry(nil)
+--                   the regular cadence while a sync is kept or held (#586,
+--                   docs/syncbox-resync-design.md 3.3, 3.4, 6.1): `ms` instead
+--                   of 5 s, until p:hurry(nil). Never below HURRY_MIN_MS (1 s)
+--                   and never slower than the regular 5 s (it only speeds the
+--                   poller up); a value that is not a number clears it. Ignored
+--                   in power save (30 s as ever) and while failing (3 failed
+--                   reads in a row: 60 s as ever) unless `through_failures`:
+--                   `true`, or a number of milliseconds, keeps the hurried
+--                   cadence through failed reads for at most that long (HURRY_
+--                   THROUGH_MS, 30 s, when `true`, and never more than that),
+--                   counted from the first call that set it: a box that goes
+--                   silent through an HDMI renegotiation fails reads of 6 s
+--                   each, and three of them would drop the poller to 60 s in
+--                   the middle of a hold. The setting outlives p:stop() and
+--                   p:start(): it is the caller's. While hurried the gap
+--                   between the reads that p:soon asks for is 1 s, not 2 s.
+--   p:is_running(), p:is_offline(), p:last_model(), p:hurried()
 --
 -- Callbacks (each optional, each under pcall):
 --   on_state(model, changes)  after every good read: state.from_api's model
@@ -39,8 +56,8 @@
 --
 -- The cadence (contracts C2): 5 s while the box is on, 30 s in power save,
 -- 60 s after 3 failed reads in a row, each counted from the previous read's
--- answer. A failed read is any that brought no state: no answer, an error
--- status, or a body that is not the box's state.
+-- answer (p:hurry shortens the 5 s, above). A failed read is any that brought
+-- no state: no answer, an error status, or a body that is not the box's state.
 --
 -- What counts for the 5 minutes (#428 D2, the bridge's rule): a read with
 -- no HTTP status at all (timeout, refused, no route) starts the outage; a
@@ -63,6 +80,7 @@
 -- only (R5 §2.4).
 
 local state = require("syncbox.state")
+local num = require("common.num")
 
 local poller = {}
 
@@ -72,6 +90,8 @@ poller.FAILING_MS = 60000         -- after FAILURES_SLOW failed reads in a row
 poller.FAILURES_SLOW = 3
 poller.AFTER_COMMAND_MS = 1000    -- p:soon("command")
 poller.HINT_GAP_MS = 2000         -- p:soon(other): at most one read start per this
+poller.HURRY_MIN_MS = 1000        -- p:hurry never reads faster; also the hint gap while hurried (#586)
+poller.HURRY_THROUGH_MS = 30000   -- the most a hurry holds through failed reads (the longest HOLD_MS, 13.4)
 poller.OFFLINE_AFTER_MS = 300000  -- #428 D1
 poller.READ_GUARD_MS = 20000      -- a read's callback is given up after this
 -- Errors the client answers itself, without asking the box (syncbox/client.lua
@@ -121,6 +141,10 @@ function poller.new(deps)
 	p.offline = false     -- on_offline was called (or start said so) and no good read since
 	p.model = nil         -- the last good read's model
 	p.pending = {}        -- soon() reasons that came while a read was in flight
+	p.hurry_ms = nil      -- p:hurry's cadence, or nil (never reset by start and stop)
+	p.through_since = nil -- when hurry first asked to hold through failed reads, in ms
+	p.through_for = nil   -- for at most this many ms
+	p.answered_at = nil   -- when the last handled read ended, in ms
 	return p
 end
 
@@ -175,6 +199,7 @@ function P:start(opts)
 	self.failures = 0
 	self.since = nil
 	self.pending = {}
+	self.answered_at = nil
 	local since = type(opts) == "table" and tonumber(opts.offline_since) or nil
 	if since then
 		self.offline = true
@@ -207,16 +232,37 @@ function P:stop()
 	self.log.debug("poller: stopped")
 end
 
+local function in_power_save(m)
+	return m ~= nil and (m.power == "powersave" or m.mode == "powersave")
+end
+
+-- Whether hurry's hold through failed reads is still on.
+function P:_through()
+	return self.through_since ~= nil and self:_now() - self.through_since < (self.through_for or 0)
+end
+
+-- The cadence p:hurry asked for, or nil when it does not count now: none
+-- asked, the box in power save, or failing without the hold through failures.
+function P:hurried()
+	if not self.hurry_ms or in_power_save(self.model) then
+		return nil
+	end
+	if self.failures >= poller.FAILURES_SLOW and not self:_through() then
+		return nil
+	end
+	return self.hurry_ms
+end
+
 -- The delay of the next regular read.
 function P:_cadence()
+	local fast = self:hurried()
 	if self.failures >= poller.FAILURES_SLOW then
-		return poller.FAILING_MS
+		return fast or poller.FAILING_MS
 	end
-	local m = self.model
-	if m and (m.power == "powersave" or m.mode == "powersave") then
+	if in_power_save(self.model) then
 		return poller.POWERSAVE_MS
 	end
-	return poller.ON_MS
+	return fast or poller.ON_MS
 end
 
 -- How long a read asked for `reason` waits from now.
@@ -225,9 +271,51 @@ function P:_soon_delay(reason)
 		return poller.AFTER_COMMAND_MS
 	end
 	if self.last_start then
-		return math.max(0, self.last_start + poller.HINT_GAP_MS - self:_now())
+		local gap = self:hurried() and poller.HURRY_MIN_MS or poller.HINT_GAP_MS
+		return math.max(0, self.last_start + gap - self:_now())
 	end
 	return 0
+end
+
+-- p:hurry (see the header).
+function P:hurry(ms, through_failures)
+	local want = type(ms) == "number" and num.finite(ms) or nil
+	if want == nil then
+		if self.hurry_ms then
+			self.log.debug("poller: the regular cadence again")
+		end
+		self.hurry_ms, self.through_since, self.through_for = nil, nil, nil
+		return
+	end
+	want = math.min(poller.ON_MS, math.max(poller.HURRY_MIN_MS, math.floor(want)))
+	local bound
+	if type(through_failures) == "number" then
+		bound = num.within(through_failures, 1)
+		bound = bound and math.min(bound, poller.HURRY_THROUGH_MS)
+	elseif through_failures then
+		bound = poller.HURRY_THROUGH_MS
+	end
+	if bound then
+		-- The clock runs from the first call with it, so a caller that repeats
+		-- the call at every read cannot keep the hold going for ever.
+		self.through_since = self.through_since or self:_now()
+		self.through_for = bound
+	else
+		self.through_since, self.through_for = nil, nil
+	end
+	if self.hurry_ms ~= want then
+		self.log.debug("poller: hurried to %d ms%s", want, bound and " (through failures)" or "")
+	end
+	self.hurry_ms = want
+	-- A regular read already waits at the slower cadence: bring it forward,
+	-- counted from the last answer. A read in flight, or the answer being
+	-- handled (its schedule comes after the callback), picks the new cadence up.
+	if self.running and not self.reading and self.next_timer and self.next_due then
+		local due = (self.answered_at or self.last_start or self:_now()) + self:_cadence()
+		if due < self.next_due then
+			self:_arm(due - self:_now(), "cadence", true)
+		end
+	end
 end
 
 -- The next read in `ms`, unless one is already due sooner when `sooner`.
@@ -311,6 +399,7 @@ function P:_answered(read, ok, status, decoded, err, guard)
 		end
 		return
 	end
+	self.answered_at = self:_now()
 	local fine, why = pcall(self._handle, self, ok, status, decoded, err, ms)
 	if not fine then
 		self.log.warn("poller: a read's answer failed: %s", tostring(why))

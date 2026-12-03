@@ -61,7 +61,7 @@ WRONG_TOKEN = "WRONG-TOKEN-NOT-REAL"
 EVENTS = frozenset(
     {
         "button", "cec_active_source", "hotplug", "signal", "tv_standby", "usb_power_lost", "idle", "bridge",
-        "rename", "app_deletes", "firmware", "reboot", "advance", "address",
+        "rename", "app_deletes", "firmware", "reboot", "advance", "address", "resync", "app_stop", "option",
     }
 )  # fmt: skip
 EXPECT_KEYS = frozenset(
@@ -70,7 +70,7 @@ EXPECT_KEYS = frozenset(
 # The scenarios also run over HTTPS (server.BoxServer): one of each kind of request and event.
 HTTPS_SAMPLE = (
     "SC-REQ-1", "SC-REQ-2", "SC-REQ-4", "SC-REQ-8", "SC-STATE-6", "SC-ORDER-1", "SC-PAIR-1", "SC-PAIR-12",
-    "SC-BRIDGE-4", "SC-EVT-12", "SC-DEV-4", "SC-BEH-6",
+    "SC-BRIDGE-4", "SC-EVT-12", "SC-DEV-4", "SC-BEH-6", "SC-RESYNC-1", "SC-STALE-1", "SC-APPSTOP-2",
 )  # fmt: skip
 
 _MISSING = object()

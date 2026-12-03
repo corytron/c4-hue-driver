@@ -37,6 +37,15 @@
 -- code 16 has the Hue Bridge stop the area's stream (C5 STOP_AREA), unless
 -- another box of this project streams there (W10), then starts again.
 --
+-- 2.0 beta 5 (#586, docs/syncbox-resync-design.md, "R" below) adds the
+-- Resume Guard (syncbox/guard.lua): a sync Control4 started is kept through
+-- an HDMI resync and started again once the picture is stable, and a
+-- deliberate stop is never fought. The driver only wires it (R 6.1): every
+-- write passes tko.set (R 3.1), every good read reaches the guard right
+-- after av:confirm (R 6.2), programming and the icons read the guard's view
+-- (R 7.1), the bridge hears its keeping flag (R 7.5), and the rows, Status
+-- and Last Action say what it does (R 7.3, 7.4).
+--
 -- The box's token never leaves syncbox/store.lua and syncbox/client.lua: no
 -- log line, row, Last Action or message here carries it (S2 §3.1), and the
 -- raw state Diagnostics prints has every secret field redacted (R1 §2.9).
@@ -55,6 +64,8 @@
 -- luacheck: globals OnBindingChanged ReceivedFromProxy ReceivedFromNetwork OnConnectionStatusChanged SyncBoxList
 -- luacheck: globals OnWatchedVariableChanged OnSystemEvent SourceList
 -- luacheck: globals TestCondition GetCommandParamList SyncBoxSettingsList
+-- The driver's own variables as Director holds them [verified: API 36_variable/_3-DriverWorksVariablesTable.md].
+-- luacheck: read globals Variables
 
 local log = require("common.log")
 local dispatch = require("common.dispatch")
@@ -86,6 +97,8 @@ local mod = {
 	offers = require("syncbox.offers"),
 	areas = require("syncbox.areas"),
 	names = require("syncbox.names"),
+	-- 2.0 beta 5 (#586): the Resume Guard.
+	guard = require("syncbox.guard"),
 }
 
 -- Dev builds only (#547, docs/fakebox-design.md §7): syncbox/devhooks.lua
@@ -199,6 +212,22 @@ local K = {
 	ENTERTAINMENT_AREA = "Entertainment Area",
 	-- names.lua's check for a Composer rename whose event was missed.
 	NAMES_TICK_MS = 300000,
+	-- #586 (R 7.3, 8): the guard's property, its words for guard.lua's policy,
+	-- and its row. The first item is the default (the safe one).
+	POLICY = "When Sync Ends By Itself",
+	POLICY_ITEMS = { "Resume after an HDMI change only", "Resume unless someone stopped it", "Leave it" },
+	POLICY_OF = { ["Resume after an HDMI change only"] = "evidence",
+		["Resume unless someone stopped it"] = "unless_stopped", ["Leave it"] = "off" },
+	INTERRUPTIONS = "Sync Interruptions",
+	-- The coordinator's decision 1 (#586): behind a receiver with no room
+	-- followed, Control4's plan is its own last sync start, under this key.
+	OWN_START = "control4",
+	-- The Sync Interruptions row: how an episode ended, in words.
+	OUTCOME_WORDS = { resumed = "resumed", wait = "given up", budget = "given up", backoff = "given up",
+		stop = "stopped from Control4", route = "source changed", room_off = "room off", power = "power save",
+		input_changed = "input changed", bridge_lost = "Hue Bridge lost", person = "stopped", unexplained = "stopped",
+		probation = "stopped", other_app = "another app", offline = "box offline", unpaired = "unpaired",
+		refused = "key refused", wiring = "wiring changed", policy_off = "Leave it" },
 }
 
 -- "HDMI 1 Sync Mode" ... "HDMI 4 Sync Mode".
@@ -259,6 +288,11 @@ local st = {
 	routed = false,      -- Control4 routes through the box (not on a second output)
 	area_sent = nil,     -- Entertainment Area's list and value as last sent
 	bridge_areas = nil,  -- the bridge's CONFIGURE areas (their rooms, for the list's order)
+	-- 2.0 beta 5 (#586)
+	keeping = nil,       -- the guard's keeping flag as it last said it (nil: no guard)
+	own_start = nil,     -- a Control4 sync start stands (no Control4 stop since): decision 1
+	av_view = nil,       -- Control4's view when the AV command being handled came (per.av_settings)
+	view_due = false,    -- the guard asked for its view while that command was handled
 }
 
 -- The settings rows as Composer last set them (dispatch.properties below).
@@ -562,12 +596,14 @@ local function status_text()
 	if d.refusal then
 		return d.refusal
 	end
+	-- The Resume Guard's pause or wait (#586, R 7.3), after the raw state.
 	-- Behind a receiver and on a second output, the room it follows (W1,
 	-- W2, W4, W16); in line nothing more. Stage 4: an area gone in Hue,
 	-- invalid or not chosen (areas.lua, design 8), and what waits for a
 	-- person (ofr.attention_note).
 	local words = d.sync
-	for _, note in ipairs({ fr.note() or false, ofr.area_note() or false, ofr.attention_note() or false }) do
+	for _, note in ipairs({ route.guard_note() or false, fr.note() or false, ofr.area_note() or false,
+		ofr.attention_note() or false }) do
 		if note then
 			words = words .. "; " .. note
 		end
@@ -638,6 +674,7 @@ local function refresh_box_rows()
 			row(name, "")
 		end
 		row("Box Address", st.address)
+		row(K.INTERRUPTIONS, "")
 		return
 	end
 	local source = st.model or st.device or {}
@@ -668,9 +705,12 @@ local function refresh_box_rows()
 	end
 	texts["Box ID"] = st.box_id
 	for _, name in ipairs(K.BOX_ROWS) do
-		row(name, texts[name] or "")
+		-- The Sync row shows the raw state, and the guard's pause after it
+		-- (#586, R 7.3); the persisted rows keep the raw text.
+		row(name, name == "Sync" and st.model and route.sync_row(texts[name] or "") or texts[name] or "")
 	end
 	row("Box Address", st.address)
+	route.interruptions_row()
 	if st.model then
 		saved.rows = texts
 		saved.store(texts)
@@ -698,7 +738,7 @@ end
 -- or none yet). Composer calls OnPropertyChanged on a Set [verified: API
 -- 24_properties/_3-OnPropertyChanged.md]; late init replays every row.
 
-local LISTS = { [K.ROOM_OFF] = K.ROOM_OFF_ITEMS, [K.LEAVES] = K.LEAVES_ITEMS }
+local LISTS = { [K.ROOM_OFF] = K.ROOM_OFF_ITEMS, [K.LEAVES] = K.LEAVES_ITEMS, [K.POLICY] = K.POLICY_ITEMS }
 for n = 1, K.INPUTS do
 	LISTS[K.input_mode(n)] = K.SYNC_MODE_ITEMS
 end
@@ -722,6 +762,15 @@ for name in pairs(LISTS) do
 		cfg[name] = text(value)
 		if st.late and route.setting(name) ~= before then
 			log.info("%s: %s", name, route.setting(name))
+			-- #586 (R 8): the guard reads its policy at every read; "Leave it"
+			-- lets go at once (policy_off), and the rows say so.
+			if name == K.POLICY and m.guard then
+				local ok, err = pcall(m.guard.policy_changed, m.guard)
+				if not ok then
+					log.error("the Resume Guard: %s", tostring(err))
+				end
+				refresh_box_rows()
+			end
 		end
 	end
 end
@@ -996,6 +1045,10 @@ function route.on_read(model)
 		route.set_wiring(model.wiring)
 	end
 	call(m.av, "confirm", model)
+	-- #586 (R 6.2): the guard sees the read once av:confirm ended the
+	-- queue's writes (their landings armed it), before programming hears
+	-- its view (prg.on_read).
+	route.guard_call("observe", model)
 	fr.check()
 	call(m.follow, "wiring_changed", st.wiring)
 	vis.update()
@@ -1017,6 +1070,9 @@ function route.set_wiring(wiring)
 		tko.cancel(nil, "cancelled")
 		call(m.queue, "clear")
 		call(m.av, "reset")
+		-- #586 (R 3.7, S19): the new path starts clean.
+		st.own_start = nil
+		route.guard_call("reset", "wiring")
 		local words = { in_line = "Control4 routes through the box and each input sets its sync mode",
 			behind_receiver = "Control4 routes through the box and the followed room's source sets the sync mode",
 			second_output = "the followed room's power and source drive the box" }
@@ -1066,7 +1122,22 @@ function route.received(command, params)
 	if not m.av then
 		return
 	end
-	m.av:received(command, params or {})
+	-- #586 (R 7.6, K50): the period's settings of a start this command
+	-- queues are judged against Control4's view as it was when the command
+	-- came, so a same-input SET_INPUT during a hold keeps a hand-set hold;
+	-- the input write it queues first clears the guard's intent (R 3.1), and
+	-- the view that release makes is shown once the command has queued all
+	-- its writes (route.guard_notify).
+	st.av_view, st.view_due = route.view(), false
+	local ok, err = pcall(m.av.received, m.av, command, params or {})
+	st.av_view = nil
+	if st.view_due then
+		st.view_due = false
+		route.guard_notify("view")
+	end
+	if not ok then
+		error(err, 0)
+	end
 	if command == "BINDING_CHANGE_ACTION" then
 		call(m.follow, "refresh")
 		route.sources_row()
@@ -1114,6 +1185,8 @@ function route.forget()
 	tko.cancel(nil, "cancelled")
 	call(m.queue, "clear")
 	call(m.av, "reset")
+	st.own_start = nil
+	route.guard_call("reset", "unpaired")
 	st.wiring = nil
 	C4:PersistDeleteValue(K.WIRING_KEY)
 	fr.apply()
@@ -1184,7 +1257,9 @@ end
 local function link_ids()
 	local model = st.model or {}
 	local bridge_id = type(model.bridge) == "table" and model.bridge.id or nil
-	return st.box_id, bridge_id, model.area, model.syncing
+	-- #586 (R 7.5): `syncing` stays the raw state; the guard's keeping flag
+	-- rides beside it (nil, left out, while there is no guard).
+	return st.box_id, bridge_id, model.area, model.syncing, st.keeping
 end
 
 -- HELLO at late init, on binding and after pairing (C5); after a read, only
@@ -1352,14 +1427,16 @@ end
 -- syncbox/programming.lua owns the commands, the variables, their events
 -- and the conditionals; the driver hands it every read and every press.
 
--- Made in OnDriverInit, where its nine variables are added (C1.9); the parts
+-- Made in OnDriverInit, where its ten variables are added (C1.9); the parts
 -- late init builds (the take-over's view of the queue, the periods, the
 -- areas) are handed over as functions. PersistData without the encrypted
--- flag (#547).
+-- flag (#547). Programming reads Control4's view of the box: while the
+-- Resume Guard holds a resync it shows the sync going on (#586, R 7.1), so
+-- a Toggle Sync then stops.
 function prg.build()
 	m.programming = mod.programming.new({
 		queue = function() return m.tq end,
-		model_now = route.model,
+		model_now = function() return route.view() end,
 		periods = function() return m.periods end,
 		period = per.settings,
 		areas = ofr.programming_areas,
@@ -1423,12 +1500,15 @@ end
 -- Every good read (poll.on_state, after the routing): the variables, then
 -- their events (C1.9: set before the event); Sync Taken Over once the
 -- take-over's write landed; the icons, the offers, the area and the name.
+-- Programming hears Control4's view (#586, R 7.1: the guard's, which holds
+-- "syncing" through a resync); the rest the raw read.
 function prg.on_read(model, before)
-	call(m.programming, "observe", model, before, "read")
+	local view = route.view(model)
+	call(m.programming, "observe", view, before, "read")
 	local taken = st.taken_over
 	st.taken_over = nil
 	if taken then
-		call(m.programming, "observe", model, nil, "takeover")
+		call(m.programming, "observe", view, nil, "takeover")
 	end
 	prg.icons()
 	tko.on_read(model)
@@ -1516,6 +1596,21 @@ function tko.wrap(q)
 	})
 end
 
+-- The writes queue.lua's `opposes` sets against a start (#586, R 3.1).
+local function stops_sync(fields)
+	return fields.syncActive == false or fields.mode == "passthrough" or fields.mode == "powersave"
+		or fields.hdmiActive == false
+end
+
+-- #586, R 3.1: the one choke point of every write is also the Resume
+-- Guard's. At enqueue g:written clears the intent with every write that
+-- opposes a start or names an input, or records a start (st.own_start
+-- follows the same rule: decision 1, route.wanted). The landing hook wraps
+-- the writer's callback before `original` is captured, so tko.busy and
+-- tko.retry carry it and a start that lands through a take-over arms the
+-- guard too (K31). A write q:set refuses is g:refused. The guard's own
+-- resume (tag kind "guard", R 3.6) passes none of these hooks, and a code
+-- 16 on it is never taken over: the guard hears it (section 10).
 function tko.set(q, fields, tag, cb)
 	if st.take and st.take.phase ~= "retrying" then
 		tko.cancel(st.take, "superseded")
@@ -1523,15 +1618,35 @@ function tko.set(q, fields, tag, cb)
 	if type(fields) == "table" then
 		fields = per.fill(fields, tag)
 	end
+	local guarded = type(fields) == "table" and not (type(tag) == "table" and tag.kind == "guard")
 	local original = cb or q.on_done
-	return q:set(fields, tag, function(t, ok, model, why, detail)
-		if ok ~= true and why == "busy" and type(fields) == "table" and starts_sync(fields) then
+	if guarded then
+		if starts_sync(fields) and not stops_sync(fields) then
+			st.own_start = true
+		elseif stops_sync(fields) or fields.hdmiSource ~= nil then
+			st.own_start = nil
+		end
+		route.guard_call("written", fields, tag)
+		local writer = original
+		original = function(t, ok, model, why, detail)
+			route.guard_call("landed", fields, tag, ok, why)
+			if type(writer) == "function" then
+				return writer(t, ok, model, why, detail)
+			end
+		end
+	end
+	local queued, why = q:set(fields, tag, function(t, ok, model, reason, detail)
+		if ok ~= true and reason == "busy" and guarded and starts_sync(fields) then
 			return tko.busy(fields, t, original, model, detail)
 		end
 		if type(original) == "function" then
-			return original(t, ok, model, why, detail)
+			return original(t, ok, model, reason, detail)
 		end
 	end)
+	if queued == false and guarded then
+		route.guard_call("refused", fields, tag)
+	end
+	return queued, why
 end
 
 -- A writer's callback, once (a retry that lands after the take-over was
@@ -1735,9 +1850,11 @@ end
 
 -- av.lua's `period(n, mode)`: a route that syncs HDMI n. Another input, or
 -- a box that does not sync, is a new source: a manual hold ends first
--- (design 5.3).
+-- (design 5.3). Judged on Control4's view (#586, R 7.6): a box the Resume
+-- Guard holds through a resync still syncs that source, so a same-input
+-- SET_INPUT keeps a hand-set hold (K50).
 function per.av_settings(n, mode)
-	local model = st.model
+	local model = st.av_view or route.view()
 	if not (model and model.syncing and model.input == n) then
 		per.release("source")
 	end
@@ -1866,6 +1983,9 @@ function ofr.build(timer)
 	m.offers = mod.offers.new({ client = m.client, poller = m.poller, now = now_ms, log = log,
 		persist_get = persist_get, persist_set = persist_set,
 		persist_delete = function(name) return C4:PersistDeleteValue(name) end,
+		-- #586 (R 7.4, 8): Resume Sync Now while the guard offers it.
+		resume_offer = function() return st.paired and route.guard_status().offer or nil end,
+		resume = route.resume_click,
 	})
 	m.areas = mod.areas.new({ queue = m.tq, log = log, persist_get = persist_get, persist_set = persist_set })
 	-- The device's Composer name is the AV switch proxy's: Composer renames
@@ -1934,7 +2054,7 @@ end
 function ofr.attention_text()
 	local texts = {}
 	for _, t in ipairs({ m.offers and call(m.offers, "attention", st.routed) or false,
-		m.names and call(m.names, "attention") or false }) do
+		m.names and call(m.names, "attention") or false, route.guard_status().attention or false }) do
 		if t then
 			texts[#texts + 1] = t
 		end
@@ -1950,6 +2070,12 @@ function ofr.attention_note()
 	local names = m.names and call(m.names, "attention") or nil
 	if names then
 		parts[#parts + 1] = names
+	end
+	-- #586 (R 7.4): the Resume Guard gave up on a sync that keeps dropping,
+	-- or the box refused its start, until the offer ends.
+	local guard = route.guard_status().attention
+	if guard then
+		parts[#parts + 1] = guard
 	end
 	return #parts > 0 and ("Attention: " .. table.concat(parts, "; ")) or nil
 end
@@ -2154,6 +2280,17 @@ function prg.start()
 		end
 	end
 	st.area_sent, st.routed = nil, false
+	-- The coordinator's decision 4 (#586): SYNC_INTERRUPTED is never
+	-- persisted, but Director keeps a variable's value across an Update
+	-- Driver in place, and AddVariable leaves an existing one as it was. A
+	-- "1" from before is stale (no hold survives a restart): set to "0" here,
+	-- with no event, since SetVariable is not for OnDriverInit [verified: API
+	-- 36_variable/_7-SetVariable.md; read through the Variables table, API
+	-- 36_variable/_3-DriverWorksVariablesTable.md].
+	if type(Variables) == "table" and tostring(Variables.SYNC_INTERRUPTED) == "1" then
+		local ok, err = pcall(C4.SetVariable, C4, "SYNC_INTERRUPTED", "0")
+		log.info("SYNC_INTERRUPTED from before the restart reset to 0%s", ok and "" or (": " .. tostring(err)))
+	end
 	per.row()
 	if st.paired then
 		prg.icons(true) -- a box never paired has no state to show yet
@@ -2169,6 +2306,208 @@ function prg.stop()
 	for _, module in ipairs({ m.periods, m.offers, m.names }) do
 		pcall(call, module, "stop")
 	end
+end
+
+-- The Resume Guard (#586; docs/syncbox-resync-design.md, "R") ----------------------------------
+-- syncbox/guard.lua keeps one intent in memory, "Control4 wants sync on this
+-- source", holds it quietly through an HDMI resync, starts sync again once
+-- the signal is stable, and never fights a deliberate stop (R 3). It is
+-- built in route.build. Every call reaches it under pcall: an error is
+-- logged and the raw state stands (R 6.2). Its notifications (R 6.2) are
+-- route.guard_notify's.
+
+-- One guard entry point under pcall: its results, or nil (no guard, or it
+-- raised).
+function route.guard_call(method, ...)
+	local g = m.guard
+	if not (g and type(g[method]) == "function") then
+		return nil
+	end
+	local ok, a, b = pcall(g[method], g, ...)
+	if not ok then
+		log.error("the Resume Guard's %s failed: %s", method, tostring(a))
+		return nil
+	end
+	return a, b
+end
+
+-- Control4's view of `model` (the last read by default): while the guard
+-- holds a resync, a copy that still syncs in the intent's mode; else the
+-- model itself (R 7.1). Programming, the icons and per.av_settings read it.
+function route.view(model)
+	model = model or st.model
+	if type(model) ~= "table" then
+		return model
+	end
+	local v = route.guard_call("view", model)
+	return type(v) == "table" and v or model
+end
+
+-- g:status(), or an empty table.
+function route.guard_status()
+	local s = route.guard_call("status")
+	return type(s) == "table" and s or {}
+end
+
+-- When Sync Ends By Itself in guard.lua's words (R 8).
+function route.policy()
+	return K.POLICY_OF[route.setting(K.POLICY)] or "evidence"
+end
+
+-- What Control4 plans for the box (R 3.5), asked at every read: the
+-- wiring's own module says. Behind a receiver with no room followed at
+-- all, av.lua cannot say (no room state, ever), so the plan is Control4's
+-- own last sync start: "sync" while it stands, until a Control4 stop
+-- (st.own_start, kept in tko.set; the coordinator's decision 1).
+function route.wanted()
+	local wiring = route.wiring()
+	if wiring == "second_output" then
+		return call(m.follow, "wanted")
+	end
+	if wiring == "behind_receiver" and not st.followed then
+		if st.own_start then
+			return "sync", K.OWN_START
+		end
+		return "none"
+	end
+	return call(m.av, "wanted")
+end
+
+-- What the guard tells the driver (R 6.2). Late callbacks of a destroyed
+-- driver change nothing.
+function route.guard_notify(what, a, b)
+	if st.destroyed or not st.late then
+		return
+	end
+	if what == "keeping" then
+		-- To the bridge at once (R 7.5): at arming, and at a release at
+		-- enqueue, before the box stops.
+		st.keeping = a == true
+		hello(false)
+	elseif what == "view" then
+		-- A timer of the guard's (HOLD_MS and the others fire with no read,
+		-- R 3.3), or a write: what a read would do. Not in the middle of an
+		-- AV command (route.received shows it after), and not while a start
+		-- that replaced the intent is on its way: the next read shows the box
+		-- as that start leaves it, so a new start during a hold (a SET_INPUT,
+		-- Set Sync Mode) is no Sync Stopped and Started in between.
+		if st.av_view then
+			st.view_due = true
+			return
+		elseif route.guard_status().pending then
+			return
+		end
+		if st.model then
+			local ok, err = pcall(call, m.programming, "observe", route.view(), nil, "guard")
+			if not ok then
+				log.error("programming after the Resume Guard failed: %s", tostring(err))
+			end
+		end
+		prg.icons()
+		refresh()
+	elseif what == "interruption" then
+		local ok, err = pcall(call, m.programming, "interruption", a)
+		if not ok then
+			log.error("programming: the interruption %s failed: %s", tostring(a), tostring(err))
+		end
+	elseif what == "rearmed" then
+		-- R 7.6: a boundary passed during the pause is applied now, unless held.
+		local ok, period = pcall(call, m.periods, "current")
+		if ok and period then
+			per.boundary(period, nil, "resume")
+		end
+	elseif what == "say" then
+		last_action(a)
+		if b then
+			ofr.attention() -- the log's one warning; Status ends with it (V11)
+		end
+		refresh_status()
+	end
+end
+
+-- The Sync row while the guard holds a classified resync: the raw state,
+-- then its words (R 7.3: "Off (passthrough); paused: HDMI changed on HDMI 1,
+-- resuming").
+function route.sync_row(raw)
+	local words = route.guard_status().sync_text
+	if type(words) ~= "string" then
+		return raw
+	end
+	return https.peer_text(raw .. "; " .. (words:gsub("^%u", string.lower)), https.TEXT_ROW)
+end
+
+-- What Status adds while the guard holds or waits (R 3.5, 7.3): "sync
+-- paused by an HDMI change; resuming", the pause and the words of the gate
+-- a resume waits for ("sync paused by an HDMI change; waiting for the
+-- signal on HDMI 1"), and those words alone once the hold ran out.
+function route.guard_note()
+	local s = route.guard_status()
+	if type(s.status_text) ~= "string" then
+		return nil
+	end
+	local words = s.status_text:gsub("^%u", string.lower)
+	if s.state == mod.guard.HOLDING and s.blocking ~= nil and s.blocking == s.status_text then
+		return (s.cause == "unexplained" and "sync paused" or "sync paused by an HDMI change") .. "; " .. words
+	end
+	return words
+end
+
+-- Sync Interruptions (R 7.3): the episodes of the last 24 hours (in memory:
+-- a restart starts the count again), "Not kept" while the box syncs with no
+-- intent of Control4's, "Off" under Leave it.
+function route.interruptions_row()
+	if not m.guard then
+		return
+	end
+	if not st.paired then
+		return row(K.INTERRUPTIONS, "")
+	end
+	local words
+	if route.policy() == "off" then
+		words = "Off (" .. K.POLICY .. ": Leave it)"
+	else
+		local s = route.guard_status()
+		local n = num.int(s.interruptions_24h, 0) or 0
+		words = "none"
+		if n > 0 then
+			words = string.format("%d in the last 24 h", n)
+			local last = type(s.last) == "table" and s.last or nil
+			if last then
+				words = words .. string.format("; last %s, %d s, %s", clock(last.at), num.int(last.secs, 0) or 0,
+					K.OUTCOME_WORDS[last.outcome] or (tostring(last.outcome):gsub("_", " ")))
+			end
+		end
+		if st.model and st.model.syncing == true and not s.kept then
+			words = "Not kept: Control4 has not started this sync" .. (n > 0 and ("; " .. words) or "")
+		end
+	end
+	row(K.INTERRUPTIONS, https.peer_text(words, https.TEXT_ROW))
+end
+
+-- Resume Sync Now (R 3.6, 7.4, 8; offers.lua's resume): the guard checks a
+-- plan exists, then the wiring's own start goes, an ordinary start (the
+-- take-over may serve it) that arms the guard when it lands. -> ok, the
+-- text for Last Action.
+function route.resume_click()
+	local ok, why = route.guard_call("click")
+	if not ok then
+		return false, "Resume Sync Now: not started (" .. tostring(why or "the Resume Guard is not running") .. ")"
+	end
+	local wiring = route.wiring()
+	local fine, err
+	if wiring == "second_output" then
+		fine, err = call(m.follow, "resume_now")
+	elseif wiring == "behind_receiver" and not st.followed then
+		-- Decision 1: the plan is Control4's own last start; it goes again as
+		-- Start Sync sends it.
+		fine, err = call(m.programming, "command", "Start Sync", {})
+	else
+		fine, err = call(m.av, "resume_now")
+	end
+	if not fine then
+		return false, "Resume Sync Now: not started (" .. tostring(err or "nothing was queued") .. ")"
+	end
+	return true, "Resume Sync Now: starting sync again"
 end
 
 -- The poller's callbacks (S2 §3.6) -------------------------------------------------------
@@ -2216,6 +2555,8 @@ function poll.on_offline(since_ms)
 	if st.destroyed then
 		return
 	end
+	-- #586 (R 3.7, 10, S15): the intent does not outlive the five-minute rule.
+	route.guard_call("reset", "offline")
 	set_offline(num.finite(since_ms) or now_ms())
 	refresh()
 	search("the box does not answer")
@@ -2272,6 +2613,8 @@ function poll.on_refused(status)
 		return
 	end
 	m.poller:stop()
+	-- #586 (R 3.7, S16): no resume with a refused token; the reads stopped.
+	route.guard_call("reset", "refused")
 	if not (st.paired and st.address) then
 		return
 	end
@@ -2569,6 +2912,12 @@ diagnose["Show the box's raw state in the Lua output"] = function()
 		for i = 1, #json, K.RAW_LINE do
 			log.always("%s", json:sub(i, i + K.RAW_LINE - 1))
 		end
+		-- #586 (R 8, 13.4): the Resume Guard's state, its counts per rung and
+		-- its last transitions.
+		local lines = route.guard_call("describe")
+		for _, line in ipairs(type(lines) == "table" and lines or {}) do
+			log.always("%s", https.peer_text(line, K.RAW_LINE))
+		end
 		last_action(string.format("Show the box's raw state: %d bytes in the Lua output, secret fields redacted",
 			#json))
 	end)
@@ -2836,7 +3185,7 @@ end
 -- refuses a dev loop left behind by an earlier dev build (common/device.lua).
 function OnDriverInit()
 	dev.init()
-	-- C1.9: the nine variables, in their order, in OnDriverInit.
+	-- C1.9: the ten variables, in their order, in OnDriverInit (the tenth, SYNC_INTERRUPTED, #586).
 	prg.build()
 end
 
@@ -2958,7 +3307,36 @@ function route.build(timer)
 			end
 			last_action(words)
 		end,
+		-- #586 (R 3.8, S17): a start plan the box already shows is kept.
+		adopt = function(origin)
+			return route.guard_call("adopt", origin or "follow", st.model)
+		end,
 	})
+	-- The Resume Guard (#586, R 6.2): its writes go through tko.set like
+	-- every other (m.tq), its timers are the driver's (none after
+	-- OnDriverDestroyed), and nothing is sent at start (R 3.1; EC C14).
+	m.guard = mod.guard.new({
+		now = now_ms, log = log,
+		after = function(ms, fn)
+			return timer(ms, function()
+				if not st.destroyed then
+					fn()
+				end
+			end)
+		end,
+		policy = route.policy, wiring = route.wiring, wanted = route.wanted,
+		send = function(fields, tag, cb) return m.tq:set(fields, tag, cb) end,
+		cancel = function() return m.tq:cancel_kind("guard") end,
+		target = function() return m.tq:target() end,
+		takeover = function() return st.take ~= nil end,
+		hurry = function(ms, through)
+			if m.poller then
+				m.poller:hurry(ms, through)
+			end
+		end,
+		notify = route.guard_notify,
+	})
+	st.keeping, st.own_start, st.av_view = false, nil, nil
 end
 
 -- Late init, once the pairing is known: the wiring the last read showed,
@@ -3110,10 +3488,12 @@ function OnDriverDestroyed()
 		m.discovery:stop()
 	end
 	-- Stage 3: no write waits, no room is listened to; stage 4: no period
-	-- timer, no take-over, no offer's PUT heard.
+	-- timer, no take-over, no offer's PUT heard; #586: the Resume Guard lets
+	-- go and leaves no timer (its notifications reach nothing any more).
 	for _, module in ipairs({ m.queue, m.av, m.follow, m.room }) do
 		pcall(call, module, "stop")
 	end
+	route.guard_call("reset", "unpaired")
 	prg.stop()
 	if m.client then
 		m.client:cancel_all()

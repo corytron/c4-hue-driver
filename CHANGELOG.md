@@ -132,6 +132,23 @@ follows it.
   whose lamps sync, for example `Syncing with the TV (Living Room sync
   box)`. The connection is optional, and no key passes between the two
   drivers (#534, #514).
+- The Hue Sync Box keeps sync going through an HDMI resync, the blackout
+  when a source changes between SDR, HDR and Dolby Vision, changes its
+  frame rate or starts its screensaver, or the AV receiver changes input,
+  whenever the box's own readings show the change. When Control4 started a
+  sync and the box drops out of it with a sign of an HDMI change, the
+  driver holds the sync quietly for up to its hold time (20 seconds as
+  shipped) and starts it again once the picture is stable. A stop with no
+  such sign is taken as a person's (the box's button, the Hue Sync app, a
+  voice command) and is not resumed: Last Action says so, and Resume Sync
+  Now in Sync Box Settings starts it again. The driver never restarts a
+  sync that Control4 stopped, never takes a stream from another app and
+  never wakes the box on its own reads. Status, Last Action and a new Sync
+  Interruptions row say what happened. New: a Sync Interrupted variable,
+  events (Sync Interrupted, Sync Resumed, Sync Resume Given Up), a
+  property When Sync Ends By Itself, and Resume Sync Now in Sync Box
+  Settings. The Hue Bridge no longer puts the lamps back, or flips their
+  "Syncing with the TV" state, for the few seconds of a resync (#586).
 
 ### Changed
 - Hue Lights, zone lights and Hue Scenes say when their lamps sync with a

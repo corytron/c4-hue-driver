@@ -37,7 +37,12 @@
 --                              once with the lamps lamp_mode named since the last settle.
 --   e:is_streaming(rid), e:stream_label(rid), e:area_label(area), e:areas(), e:row(),
 --   e:pre_sync(rid)
---   e:stop()                   every restore timer cancelled (OnDriverDestroyed)
+--   e:kept(area_id)            the keep window (#586, below): true while the area is inactive,
+--                              stopped less than KEEP_CAP_S ago, and ctx.keeping(area_id)
+--   e:keeps_lamp(rid)          true while a kept area holds the lamp
+--   e:keeping_changed()        a box's keeping flag changed (ctx.keeping's answer for some
+--                              area): releases the keeps that ended, re-runs check_restores
+--   e:stop()                   every restore and keep timer cancelled (OnDriverDestroyed)
 --   entertainment.started_text(area), stopped_text(area), restored_text(area, count)
 --                              the bridge's Last Action texts (contract §4.4)
 --
@@ -60,6 +65,9 @@
 --                              name of the one sync box bound to the bridge whose area it is
 --                              (bridge/syncboxes.lua label_for), else nil; stream_label and
 --                              the row say "another app" when it gives no name
+--   keeping(area_id)           the keep window (2.0 beta 5, #586): true while a bound sync box
+--                              that names the area says keeping true (bridge/syncboxes.lua
+--                              keeping); optional, false without it
 -- An area handed to on_stream, on_restored and returned by areas() is a copy:
 -- { id, id_v1, name, kind, status, streamer, lamps = { rid... }, streaming }.
 --
@@ -82,6 +90,27 @@
 -- off; the restore is a Control4 change that Hue reports back as any other, so
 -- the devices' events and programming see it (L6, L68). While a stream runs
 -- Hue reports no state for a streamed lamp: departure D21.
+--
+-- The keep window (#586; docs/syncbox-resync-design.md §7.5): a sync box
+-- that keeps Control4's intent that it syncs (the Resume Guard) rides out an
+-- HDMI resync, which stops the stream for a few seconds and starts it again.
+-- While a bound box says keeping true for an area that has stopped, the area
+-- is "kept" for at most KEEP_CAP_S from its stop, and three things hold:
+--   - no put-back: check_restores arms no restore timer for a kept area (it
+--     arms it when the box says false, or at the cap, whichever is first; a
+--     stream that starts again cancels the restore as always);
+--   - the stream label holds: stream_label counts a kept area as holding its
+--     lamps, so the lamps' devices keep reading the box's own name;
+--   - the lamps keep reading as streaming: while a kept area holds a lamp,
+--     keeps_lamp(rid) is true and bridge/lights.lua keeps the lamp model's
+--     `streaming` true although Hue reports the lamp "normal" (zone lights,
+--     scenes and the command guard read that flag). When the keep ends,
+--     keeping_changed hands the lamps back with lights:release_stream and then
+--     the put-back is armed as usual (RESTORE_AFTER_S later).
+-- An area is kept only after a stop this module saw (a stream that stopped
+-- before this driver loaded is not), and only while it is on the bridge's
+-- list; an area deleted in Hue is not kept. The cap rechecks by a timer, so
+-- that a box that never says false still ends the keep.
 --
 -- Callback rules as in bridge/lights.lua: the GETs run serially, chained from
 -- the http callbacks (OnDone callbacks); on_container runs inside OnBodyChunk
@@ -113,6 +142,11 @@ entertainment.RESTORE_AFTER_S = 3
 entertainment.PUT_BACK = "Put the lights back"
 entertainment.AS_HUE = "As Hue decides"
 entertainment.AFTER_SYNC = { entertainment.PUT_BACK, entertainment.AS_HUE }
+
+-- The keep window's cap, in seconds from the area's stop: the Resume Guard's
+-- hold (HOLD_MS, 20 s as shipped) plus 5 s, so the cap outlasts the box's hold
+-- by a read or two (docs/syncbox-resync-design.md §7.5).
+entertainment.KEEP_CAP_S = 25
 
 -- Who streams, as the devices and the row say it when no bound sync box
 -- names itself for the area (ctx.label_for; docs/hdmi-sync-stage2-design.md
@@ -196,6 +230,7 @@ function entertainment.new(ctx)
 	ctx.on_stream = ctx.on_stream or function() end
 	ctx.on_lamps_changed = ctx.on_lamps_changed or function() end
 	ctx.on_restored = ctx.on_restored or function() end
+	ctx.keeping = ctx.keeping or function() return false end
 	ctx.after_sync = ctx.after_sync or function()
 		return entertainment.PUT_BACK
 	end
@@ -210,6 +245,11 @@ function entertainment.new(ctx)
 		pre = {},         -- light rid -> its pre-sync state (PRE_FIELDS), until the restore
 		changed = {},     -- light rid -> true: lamp_mode named it since the last settle()
 		restores = {},    -- area id -> { area (a view), lamps, timer } waiting to go out
+		stopped = {},     -- area id -> ctx.now() at the stop this module saw, until the stream returns (#586)
+		capped = {},      -- area id -> true once the keep's cap timer fired (#586)
+		pending = {},     -- area id -> ctx.now() of the first leaving lamp report while the area read active and kept (#586)
+		keeps = {},       -- area id -> true while this module holds the lamps of a kept area (#586)
+		keep_timers = {}, -- area id -> the cap's timer (#586)
 		fetched = false,  -- a fetch_all has succeeded since load
 	}, entertainment)
 end
@@ -267,15 +307,15 @@ function entertainment:label_of(area_id)
 end
 
 -- Who a streaming lamp follows (contracts C7): the label of the first active
--- area holding it (by id) that has one, else "another app"; nil while it
--- does not stream.
+-- (or kept, #586) area holding it (by id) that has one, else "another app";
+-- nil while it does not stream.
 function entertainment:stream_label(rid)
 	if not self:is_streaming(rid) then
 		return nil
 	end
 	for _, id in ipairs(sorted_keys(self.by_id)) do
 		local area = self.by_id[id]
-		if area.status == "active" and contains(area.lamps, rid) then
+		if contains(area.lamps, rid) and (area.status == "active" or self:kept(id)) then
 			local label = self:label_of(id)
 			if label then
 				return label
@@ -298,6 +338,171 @@ function entertainment:after_sync()
 		return entertainment.AS_HUE
 	end
 	return entertainment.PUT_BACK
+end
+
+-- The keep window (#586) ------------------------------------------------------------
+
+-- ctx.keeping(area_id) as a boolean: true only for true; a raise is logged
+-- and reads false.
+function entertainment:keeping(area_id)
+	local ok, value = pcall(self.ctx.keeping, area_id)
+	if not ok then
+		self.ctx.log.warn("entertainment: keeping failed: %s", util.echo(value, util.LOG_MAX))
+		return false
+	end
+	return value == true
+end
+
+-- True while the area is on the list and inactive, its stop was seen less
+-- than KEEP_CAP_S ago (and its cap timer has not fired), and a bound box says
+-- it keeps the area.
+function entertainment:kept(area_id)
+	local area = area_id ~= nil and self.by_id[area_id] or nil
+	if not area or self.capped[area_id] then
+		return false
+	end
+	-- An area that still reads active is kept only from a lamp's leaving report
+	-- that came before the area's own stop (keeps_lamp's `leaving`, #586).
+	local at = area.status == "active" and self:pending_since(area_id) or self.stopped[area_id]
+	if at == nil or (area.status == "active" and self.pending[area_id] == nil) then
+		return false
+	end
+	if self.ctx.now() - at >= entertainment.KEEP_CAP_S then
+		return false
+	end
+	return self:keeping(area_id)
+end
+
+-- The cap's timer of a keep, armed once for the rest of the window.
+function entertainment:arm_cap(id)
+	if self.keep_timers[id] then
+		return
+	end
+	local left = entertainment.KEEP_CAP_S - (self.ctx.now() - (self.stopped[id] or self.ctx.now()))
+	local mine
+	local ok, timer = pcall(self.ctx.set_timer, math.max(left, 0) * 1000, function()
+		if self.keep_timers[id] ~= mine then
+			return  -- cancelled, or replaced by a later keep's
+		end
+		self.keep_timers[id] = nil
+		self.capped[id] = true
+		self:protect("keep cap", self.keeping_changed, self)
+	end)
+	if ok and timer ~= nil then
+		mine = timer
+		self.keep_timers[id] = timer
+	else
+		self.ctx.log.warn("entertainment: no timer for the keep of an area: %s; it is released at the next check",
+			util.echo(ok and "none" or timer, util.LOG_MAX))
+	end
+end
+
+-- A kept area is held: its keep is remembered (so that its end releases the
+-- lamps) and its cap timer armed.
+function entertainment:track_keep(id)
+	if not self.keeps[id] then
+		self.keeps[id] = true
+		self.ctx.log.debug("entertainment: %s is kept: a sync box keeps its sync through a pause",
+			self.by_id[id] and self.by_id[id].name or id)
+	end
+	self:arm_cap(id)
+end
+
+-- The end of an area's keep window: its timer cancelled, the flags cleared.
+-- `forget` also clears the stop (the stream is back, or the area is gone).
+function entertainment:end_keep(id, forget)
+	local timer = self.keep_timers[id]
+	if timer then
+		self.keep_timers[id] = nil
+		pcall(timer.Cancel, timer)
+	end
+	self.keeps[id] = nil
+	self.pending[id] = nil  -- a leaving report counts for this keep only, never a later stop's
+	local area = self.by_id[id]
+	if forget or (area and area.status == "active") then
+		self.stopped[id], self.capped[id] = nil, nil
+	end
+end
+
+-- The time of an area's pending keep, or nil. A pending older than the cap
+-- is stale (the lamps streamed again, or the box stopped keeping, and the
+-- area never stopped): it is dropped, so a later real stop starts its own.
+function entertainment:pending_since(id)
+	local at = self.pending[id]
+	if at ~= nil and self.ctx.now() - at >= entertainment.KEEP_CAP_S then
+		self.pending[id] = nil
+		return nil
+	end
+	return at
+end
+
+-- True while a kept area holds the lamp: lights.lua keeps such a lamp's model
+-- streaming (and remembers the area's keep here).
+-- `leaving` (lights.lua's hold_stream, a "normal" report of a lamp that
+-- streamed) also counts an area that still reads active while its box says
+-- keeping: that report may come before, or in the container of, the area's
+-- inactive status. The area is then pending from now, and its cap runs from here.
+function entertainment:keeps_lamp(rid, leaving)
+	for _, id in ipairs(sorted_keys(self.by_id)) do
+		local area = self.by_id[id]
+		if contains(area.lamps, rid) then
+			if leaving and area.status == "active" and self:pending_since(id) == nil
+				and not self.capped[id] and self:keeping(id) then
+				self.pending[id] = self.ctx.now()
+			end
+			if self:kept(id) then
+				self:track_keep(id)
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Every area whose keep has ended since it was tracked: the lamps no kept
+-- area holds any more go back to lights.lua (release_stream), which sets their
+-- `streaming` false, tells their devices and zone lights, and has lamp_mode
+-- called. Returns the number of lamps handed back.
+function entertainment:release_ended()
+	local rids, seen = {}, {}
+	for _, id in ipairs(sorted_keys(self.keeps)) do
+		if not self:kept(id) then
+			local area = self.by_id[id]
+			local restore = self.restores[id]
+			local lamps = area and area.lamps or (restore and restore.lamps) or {}
+			self:end_keep(id)
+			self.ctx.log.debug("entertainment: the keep of %s is over", area and area.name or id)
+			for _, rid in ipairs(lamps) do
+				if not seen[rid] and not self:keeps_lamp(rid) then
+					seen[rid] = true
+					rids[#rids + 1] = rid
+				end
+			end
+		end
+	end
+	local lights = #rids > 0 and self:lights_module() or nil
+	if lights and type(lights.release_stream) == "function" then
+		table.sort(rids)
+		self:protect("release_stream", lights.release_stream, lights, rids)
+	end
+	return #rids
+end
+
+-- A box's keeping flag (or its area) changed: the keeps that ended release
+-- their lamps, the areas that are kept now are tracked, and the waiting
+-- restores are checked (a restore the keep held back arms its timer).
+function entertainment:keeping_changed()
+	local released = self:release_ended()
+	for _, id in ipairs(sorted_keys(self.by_id)) do
+		if not self.keeps[id] and self:kept(id) then
+			self:track_keep(id)
+		end
+	end
+	if released > 0 then
+		self:settle()
+	else
+		self:check_restores()
+	end
 end
 
 -- Coverage ------------------------------------------------------------------------
@@ -405,9 +610,18 @@ function entertainment:transition(area, started)
 	if started then
 		self.ctx.log.info("entertainment: %s started syncing (%s)", area.name, self:area_label(area))
 		self:cancel_restore(area.id)  -- it streams again: its lamps keep their states
+		self:end_keep(area.id, true)  -- and a keep is over: the stream is back (#586)
 		self:keep_lamps(area)
 	else
 		self.ctx.log.info("entertainment: %s stopped syncing", area.name)
+		local held, since = self.keeps[area.id], self:pending_since(area.id)
+		self:end_keep(area.id, true)
+		self.stopped[area.id] = since or self.ctx.now()  -- a pending keep's cap runs from its first report
+		if self:kept(area.id) then
+			self:track_keep(area.id)
+		elseif held then
+			self.keeps[area.id] = true  -- the next check releases the lamps it held
+		end
 	end
 	self:protect("on_stream", self.ctx.on_stream, view(area), started)
 	if not started then
@@ -440,14 +654,25 @@ end
 
 -- Arm the timer of every waiting restore none of whose lamps streams (a
 -- lamp streaming in another active area aside); disarm it while one does.
+-- A kept area's restore waits whatever its lamps read (#586: a sync box
+-- keeps its sync through the pause); its keep ends by the box's word, by the
+-- cap's timer or by the stream's return, each of which checks again.
 function entertainment:check_restores()
+	if self:release_ended() > 0 then
+		self:settle()  -- settle checks again
+		return
+	end
 	for _, id in ipairs(sorted_keys(self.restores)) do
 		local restore = self.restores[id]
-		local waiting = false
-		for _, rid in ipairs(restore.lamps) do
-			if self:is_streaming(rid) and not self:held_active(rid, id) then
-				waiting = true
-				break
+		local waiting = self:kept(id)
+		if waiting then
+			self:track_keep(id)
+		else
+			for _, rid in ipairs(restore.lamps) do
+				if self:is_streaming(rid) and not self:held_active(rid, id) then
+					waiting = true
+					break
+				end
 			end
 		end
 		if waiting and restore.timer then
@@ -590,6 +815,9 @@ end
 function entertainment:stop()
 	for _, id in ipairs(sorted_keys(self.restores)) do
 		self:cancel_restore(id)
+	end
+	for _, id in ipairs(sorted_keys(self.keep_timers)) do
+		self:end_keep(id)
 	end
 end
 

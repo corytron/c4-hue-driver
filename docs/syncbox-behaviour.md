@@ -2,7 +2,8 @@
 
 The normative behaviour of the two fake sync boxes of issue #547 (part of
 #514): `fake.syncbox` in the Lua fake runtime and the Python model under
-`tools/fakebox/`. The contract is [`fakebox-design.md`](fakebox-design.md)
+`tools/fakebox/`. SB123 to SB129 (§11A) were added for the Resume Guard
+(#586, [`syncbox-resync-design.md`](syncbox-resync-design.md) §11). The contract is [`fakebox-design.md`](fakebox-design.md)
 §3; the field names and the facts behind them are those of the research
 note [`syncbox-api-research.md`](syncbox-api-research.md) (R1 below), the
 lifecycle cases those of [`edge-cases-syncbox.md`](edge-cases-syncbox.md).
@@ -325,8 +326,10 @@ and nothing else.
   `audioSyncSupported` describe the selected input's signal: while it does
   not read `linked` they are `""`, false and false; while it does, the
   fixture's values, or `1920 x 1080 @ 60000 - SDR`, true and true when the
-  fixture had none. [verified: S1 `models/hdmi.py:44-49` (what they mean);
-  the values assumed]
+  fixture had none. The option `no_signal` set to `zeros` makes the text
+  read `0 x 0 @ 0 - SDR` instead of `""` while there is no link (Q7: the
+  value of a mock server's fixture of unknown provenance; SB123).
+  [verified: S1 `models/hdmi.py:44-49` (what they mean); the values assumed]
 
 ## 7. Registrations
 
@@ -468,14 +471,100 @@ and nothing else.
   `models/device.py:79-84`, `models/registrations.py:24-25` (which level
   adds what); the values assumed]
 
+## 11A. HDMI resyncs (#586)
+
+What the Resume Guard needs from a box: a renegotiation of the HDMI link that
+ends a sync and comes back, a stop that a different app made, and the
+answers the probe of `syncbox-resync-design.md` §13 will give to its open
+questions (Q1 to Q13). No public source shows any of it, so every rule below
+is [assumed]; the options name the answers that are still open, so each
+world is tested. The options are set at the start (`options` in Python,
+`opts.options` in Lua), through `box.options` / `h.options`, or by the
+`option` event (`{"event": "option", "name": "hold_ms", "value": 5000}`).
+
+- **SB123** A `resync` event renegotiates the HDMI link in two steps on the
+  box's clock. At the event the dropped ports read `plugged`: the named
+  `input` (the selected one when none is named), the `output`, or `both`
+  (`ports`, `input` by default); a sync ends by SB74 for the selected input
+  and by SB124 for the output, in `passthrough` with `hdmiActive` true and
+  `lastSyncMode` kept, or in `powersave` when `mode` is `powersave` (Q13);
+  the stream stops (SB6); `contentSpecs` and the two support flags read as
+  SB78 says for a selected input with no link (the text empty, or
+  `0 x 0 @ 0 - SDR` under the option `no_signal`, Q7), so an output-only
+  resync leaves them as they were. `down_ms` later (3000 when not given, `down_s` in
+  seconds too; 0 is at once, a flap between two reads) the ports that are
+  still dropped read `linked` again, with the new `specs` (also
+  `content_specs`), `video_supported` and `audio_supported` when given and
+  what the input showed before otherwise, and nothing else changed.
+  `heals` says whether the box starts again by itself when the link is
+  back: `none` (the default: no, whatever `linkAutoSync` says), `box` (yes,
+  in the mode that ended, as SB73's auto-sync does, when the resync ended a
+  sync, the box is in `passthrough` and the link takes a stream) or `flag`
+  (as SB73 and SB127 say: when the input's `linkAutoSync` is 1 and the
+  option is `fires`). A `signal` event on a dropped port, or a later resync
+  of it, takes that port over: the earlier return no longer applies to it.
+  A resync of an input the box lacks does nothing. [assumed: that a resync
+  ends a sync, the mode it leaves, how long it lasts and what the ports and
+  the specs read meanwhile (R3, Q1, Q7, Q13); public reports only say that
+  sync ends (R1)]
+- **SB124** The output port leaving `linked` (a `signal` event, or a resync
+  of the output) ends a sync as SB74 does for the selected input, unless the
+  option `output_loss_ends_sync` is false (true by default) or the box is
+  wired on a second output (SB129). [assumed: Q8]
+- **SB125** A start asked for by a request (a PUT whose result is a sync
+  mode) while the selected input has no link follows the option
+  `start_without_link`: `ignored` (the default: the box wakes from
+  `powersave`, SB31, and nothing syncs, so `syncActive` stays false, I16),
+  `reverts` (the box reads syncing and returns to `passthrough` 2 seconds
+  later, if the link is still not back) or `refused16` (the whole PUT is
+  refused with 16, judged on its result, SB56). "No link" here is an input
+  whose link was lost, by a `signal` event or a resync, and is not back. An
+  input that a fixture lists as plugged or unplugged from the start never had
+  a link, and a start on it syncs as it always did in the fakes (the drivers'
+  specs rely on it) while the option `never_linked_syncs` is true, its
+  default; with false such an input counts as no link too. Auto-sync (SB73)
+  and a sync already running are not touched. [assumed: Q4; a real box may
+  treat an input that never linked like a lost one]
+- **SB126** An `app_stop` event is another registration's PUT ending a sync:
+  a box that syncs goes to `passthrough` as SB33 says, with the link and the
+  specs steady, and that registration's `lastUsed` is set from the box's
+  clock (SB88), also when nothing syncs. The registration is `registration`
+  (an id) or, when none is named, the lowest-numbered one whose `appName` is
+  not `c4-hue` (the Hue Sync app's `1` in the fixtures). Python raises for a
+  registration the box lacks, Lua returns false; a box that restarts ignores
+  it. [assumed: that the Hue Sync app's stop is local and moves its
+  `lastUsed`, and how finely (Q6, Q11)]
+- **SB127** Auto-sync after a re-link of the selected input (the end of a
+  resync, or a `signal` event that makes it and the output read linked
+  again) follows the option `relink_auto_sync`: `fires` (the default: SB73
+  as it stands) or `silent` (a re-link never starts a sync, `linkAutoSync` or
+  not; a CEC or hot-plug switch to a linked input still auto-syncs as SB73
+  says), so both answers to Q2 are tested. [assumed: Q2]
+- **SB128** The options `hold_ms` (0 by default) and `hold_state` (`busy`, or
+  `connected`): after the box's own stop (any end of a sync that was
+  streaming to the bridge) the box's area stays `active`, with no owner, for
+  `hold_ms` of the box's clock, `hue.connectionState` reads `hold_state`
+  meanwhile instead of `connected`, and a start inside the window is refused
+  with 16 (as SB91 refuses one, and auto-sync does not start either). A
+  `bridge` event, or PUT `/hue/groups/<id>` `{"active": false}` on the held
+  area, ends it at once; when it ends the area reads inactive and the state
+  `connected` again. [assumed: Q5, the stale stream slot of a stopped box]
+- **SB129** With `behavior.soloMode` 1 (the box wired on a receiver's second
+  output) the output port reads `unplugged`, whatever it was set to, and a
+  sync needs the selected input only: SB73's auto-sync, SB77's idle look and
+  SB124 leave the output out. The `HSB2_second_output` fixture holds the
+  output `unplugged`. [assumed: design 5.8, Q9]
+
 ## 12. How the fakes run the rules
 
 - **Clock.** Each fake has its own clock in milliseconds: the Lua fake the
   fake runtime's (`c4.now_ms`, moved by `c4.advance`), the Python model the
   clock it is given (wall time scaled by `--time-scale` in the server). The
   `advance` event moves it by `ms`. Only the pairing window (SB82), the
-  restart (SB120, SB121) and the times written by SB49 and SB88 read it.
-  [fake]
+  restart (SB120, SB121), a resync's return and a start with no link ending
+  (SB123, SB125), the area held after a stop (SB128) and the times written by
+  SB49 and SB88 read it; what falls due is worked out lazily, at every
+  request, event and view, oldest first. [fake]
 - **Idle time** passes only through the `idle` event (SB77): the fakes keep
   no idle timer. [fake]
 - **The view.** Each fake gives the whole state as GET `/api/v1` would
@@ -486,7 +575,10 @@ and nothing else.
 - **Events** take their arguments by name: `h:event(name, {input = …})` in
   Lua, `box.event(name, input=…)` in Python, with the names of contract §4
   (`input`, `status`, `minutes`, `state`, `name`, `registration`,
-  `version`, `api_level`, `ms`, and `address` for SB114). [fake]
+  `version`, `api_level`, `ms`, and `address` for SB114) and those of §11A
+  (`ports`, `down_ms`, `down_s`, `specs`, `content_specs`, `heals`, `mode`,
+  `video_supported`, `audio_supported`, and `name` and `value` of the
+  `option` event). [fake]
 
 ## 13. Transport (outside the scenarios)
 
@@ -527,6 +619,10 @@ the two runners:
 A request step without `expect` prepares the next ones and must answer 200;
 an event step without `expect` checks nothing.
 
+The events a scenario may use are those of contract §4 plus `resync`,
+`app_stop` and `option` (§11A); a runner that does not know one fails the
+file's own check.
+
 `token` is a saved name, `"wrong"` (sends `Bearer WRONG-TOKEN-NOT-REAL`) or
 `"none"` (no `Authorization` header); left out, it is `t` in a `paired`
 scenario and none otherwise. Event arguments are the step's other keys
@@ -545,7 +641,7 @@ None of these is written by the drivers.
 ## 16. The [assumed] rules and the check that settles each
 
 The owner has a real box (a Play HDMI Sync Box 8K, HSB2) for a few minutes
-only, and does at most a handful of things with his hands. So the 57
+only, and does at most a handful of things with his hands. So the 65
 [assumed] rules are settled by the conformance probe,
 `tools/fakebox/conformance.py`, run from the VM against the box, in this
 order:
@@ -560,7 +656,11 @@ order:
    again to prove it.
 3. **Hands-on steps 2 to 5** (`hands --step N`): the probe sets the box up,
    prints the one thing to do, reads the box meanwhile and restores it.
-4. **`forget`**: the probe deletes its own registration.
+4. **Hands-on step 6** (`hands --step 6`, #586;
+   [`syncbox-resync-design.md`](syncbox-resync-design.md) §13): the resync
+   probe, in three phases (no hands; the owner's visit 1; his visit 2), with a
+   pending-restore file so that a killed run still puts the box back.
+5. **`forget`**: the probe deletes its own registration.
 
 The commands take `--address` (the box's address, never written to the
 repository). Each verdict is confirmed, contradicted (with the box's real
@@ -581,10 +681,10 @@ those before the network. One request at a time, at least 250 ms apart,
 503 and a transient 16 retried after 1, 2 and 4 s.
 
 Counts: table A, 45 rows (42 rules whole, SB63, SB73 and SB78 in part);
-table B, five steps settling 12 rules (SB56, SB63, SB73, SB78 and SB86 for
-the part table A leaves); table C, 5 rules. On the way `run` also checks
-these shown rules: SB1, SB3, SB4, SB10, SB14, SB16, SB17, SB30 to SB32,
-SB34, SB35, SB64, SB72, SB90, SB111 and SB113.
+table B, six steps settling 18 rules (SB56, SB63, SB73, SB78 and SB86 for
+the part table A leaves, and SB123 to SB128); table C, 7 rules. On the way
+`run` also checks these shown rules: SB1, SB3, SB4, SB10, SB14, SB16, SB17,
+SB30 to SB32, SB34, SB35, SB64, SB72, SB90, SB111 and SB113.
 
 ### A. Checked by the VM probe (no hands)
 
@@ -636,12 +736,15 @@ SB34, SB35, SB64, SB72, SB90, SB111 and SB113.
 | SB100 | The path and the refusals | PUT `/hdmi/<last input>` renames it (put back); `status`, `lastSyncMode` → 13; a bad `type`, an empty `name` → 15; an input the model lacks and PUT `/hdmi` → 10 |
 | SB110 | 15 for an empty name | `{"name": ""}` and `{"ledMode": 3}` → 15; the current name and LED mode taken |
 
-### B. Hands-on, five steps
+### B. Hands-on, six steps
 
-Each step is one physical action (steps 1 to 4 do it and undo it); the
-probe prints what to do and when, and reads the box once or twice a second
-meanwhile. Steps 2 and 3 need a source on an input of the box whose picture
-reaches the TV, with HDMI-CEC on (most streamers and consoles).
+Each step but the last is one physical action (steps 1 to 4 do it and undo
+it); the probe prints what to do and when, and reads the box once or twice a
+second meanwhile. Steps 2 and 3 need a source on an input of the box whose
+picture reaches the TV, with HDMI-CEC on (most streamers and consoles). Step 6
+is the resync probe: six triggers on the source side in two visits, one press
+of the box's button only when no registration is stored, and a record of the
+box every half second.
 
 | Step | Physical action | Settles | What the owner does | What the VM reads meanwhile |
 | --- | --- | --- | --- | --- |
@@ -650,6 +753,7 @@ reaches the TV, with HDMI-CEC on (most streamers and consoles).
 | 3 | Pull a source's HDMI cable out of the box, then push it back | SB71 (also SB72) | When asked, the cable of input K out; when asked again, back in | Sets K's `cecInputSwitch` and `linkAutoSync` to 0 and `hpdInputPortSwitch` to 1, powersave on another input; reads K unplugged, then at least plugged, then K selected and the box awake |
 | 4 | Pull the Hue Bridge's network cable (power stays on), then plug it back | SB56, SB91, SB93 | When asked, the bridge's network cable out for about a minute; when asked, back in | Syncs; reads until the link leaves streaming (sync ended, areas inactive); `{"syncActive": true}` → 16; `{"brightness", "syncActive": true}` → 16 and brightness kept; `{"mode": "video", "syncActive": false}` → 200; once connected again: passthrough, no area active, and a sync starts |
 | 5 | Restart the box from the Hue Sync app | SB120 | The app's restart for this box, when asked | Unkeyed GET `/device` every second: how long nothing answers; then GET `/api/v1` with the probe's token: the state, registrations and token as before |
+| 6 | Six triggers on the source side, 60 s apart (the Apple TV's screensaver, a format change, a frame-rate change, the receiver's input, the Apple TV asleep, the Hue Sync app's stop), then the screensaver and the format change again with `linkAutoSync` 1 | SB123 to SB128 (also SB78, SB88) | With sync running in Video on the Apple TV's input and a film playing, each trigger as the probe asks and marks it (visit 1); the same two with `linkAutoSync` 1 (visit 2); the one button press only if `probe.json` holds no registration | One read every 500 ms (1 s when an answer takes over 400 ms): mode, `syncActive`, `hdmiActive`, `lastSyncMode`, every port's status, `contentSpecs`, the support flags, `hue.connectionState`, the area's `active` and `owner`, each registration's `lastUsed`; after each natural flap a PUT `{"syncActive": true}` at a rotating delay (visit 1 only); the box's settings are put back from the pending-restore file |
 
 The rules each step settles:
 
@@ -667,6 +771,12 @@ The rules each step settles:
 | SB91 | 4 | 16 in every link state but connected and streaming |
 | SB93 | 4 | What a link change does to a sync |
 | SB120 | 5 | 30 seconds of silence; the state kept |
+| SB123 | 6 | A resync ends sync, and what the ports, `contentSpecs`, the support flags and the mode read during it and for how long (Q1, Q7, Q13) |
+| SB124 | 6 | An output-port loss ends sync (Q8): when a trigger makes the output flap at all |
+| SB125 | 6 | A start with no link is ignored, accepted and then off, or refused 16 (Q4) |
+| SB126 | 6 | The Hue Sync app's stop ends sync with the link steady and moves its `lastUsed` (Q6, Q11) |
+| SB127 | 6 | A re-link fires `linkAutoSync` (Q2): visit 2 |
+| SB128 | 6 | After the box's own stop the area stays active or the link reads busy, and for how long (Q5) |
 
 ### C. Accepted without a house check
 
@@ -678,6 +788,7 @@ The rules each step settles:
 | SB114 | Only `ipAddress` changes with the address | Needs the router to move the box. The driver finds the box again by its id, not its address (`tests/spec/syncbox_driver_spec.lua`, "follows the box to a new address the search finds, after the identity proved it (EC B11)"), and reads the whole state at every poll, so anything else a move changed shows at the next one |
 | SB121 | Everything else kept across a firmware update | Needs an update from Signify, which takes many minutes. The driver keeps nothing of the box's but its id, address and token, and reads the firmware and level at every poll (`tests/spec/syncbox_state_spec.lua`, "writes the firmware with whatever is known"); the restart itself is SB120, step 5 |
 | SB122 | The values a new level adds | Needs an update that raises `apiLevel`. The driver reads every field a level adds as optional (`tests/spec/syncbox_state_spec.lua`, "leaves out what an older box lacks (HSB1 at API level 7)"), so their first values change nothing it does |
+| SB129 | With `soloMode` 1 the output reads `unplugged` and a sync needs the input only | Only a box wired on a receiver's second output shows it (the house box is in line, so step 6 cannot; Q9). The guard judges that wiring by the selected input alone whatever the output reads (`syncbox-resync-design.md` 3.5), so a box whose output does read linked changes nothing it does; the visit-1 triggers run once more there if the owner moves the box, else a dealer's report settles it |
 
 Rules in none of the tables are shown by their sources or are conventions
 of the fakes; SB83, SB92's owner text, SB96, SB111's refusals, SB121's build

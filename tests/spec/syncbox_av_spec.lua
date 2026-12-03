@@ -574,6 +574,332 @@ describe("syncbox/av.lua (#557)", function()
 		end)
 	end)
 
+	-- The Resume Guard's two questions to the wiring (#586, docs/syncbox-resync-design.md 3.5, 3.6; K49).
+	describe("wanted() and resume_now() (#586)", function()
+		local function box_on(input, mode)
+			return model_of("HSB2", function(raw)
+				raw.execution.hdmiSource = "input" .. input
+				if mode then raw.execution.mode = mode end
+			end)
+		end
+
+		describe("in line", function()
+			it("says none with no route, sync with the route's input as the key, and writes nothing", function()
+				assert.same({ "none" }, { a:wanted() })
+				a:received("SET_INPUT", set_input(1001, true, false))
+				sq.sets = {}
+				local kind, key = a:wanted()
+				assert.equal("sync", kind)
+				assert.equal("input2", key)
+				assert.equal(0, #sq.sets, "a question, never a write")
+				assert.same({}, notified)
+				assert.same({}, actions)
+			end)
+
+			it("names the video route's input before the audio route's, and an audio-only route's alone", function()
+				a:received("SET_INPUT", set_input(3002, false, true))
+				assert.same({ "sync", "input3" }, { a:wanted() })
+				a:received("SET_INPUT", set_input(1000, true, false))
+				assert.same({ "sync", "input1" }, { a:wanted() }, "the video route's input")
+			end)
+
+			it("says none for an input set to Do not sync, as the route's own start is a stop", function()
+				props["HDMI 3 Sync Mode"] = "Do not sync"
+				a:received("SET_INPUT", set_input(1002, true, false))
+				assert.same({ "none" }, { a:wanted() })
+				props["HDMI 3 Sync Mode"] = "Video"
+				assert.same({ "sync", "input3" }, { a:wanted() }, "read at every call: the property can change")
+			end)
+
+			it("says none once OFF, a DISCONNECT_OUTPUT of the last route or a reset leaves no route", function()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				a:received("OFF", {})
+				assert.same({ "none" }, { a:wanted() })
+				a:received("SET_INPUT", set_input(1000, true, false))
+				a:received("DISCONNECT_OUTPUT", { OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+				assert.same({ "none" }, { a:wanted() })
+				a:received("SET_INPUT", set_input(1000, true, false))
+				a:reset()
+				assert.same({ "none" }, { a:wanted() })
+			end)
+
+			it("a Director restart leaves no route: none until the next command (3.8)", function()
+				a = new_av()
+				current = box_on(1)
+				assert.same({ "none" }, { a:wanted() })
+			end)
+		end)
+
+		describe("behind a receiver", function()
+			before_each(function()
+				current = model_of("HSB2_behind_receiver")
+			end)
+
+			it("says unknown with no room state, or a room of a kind it does not know", function()
+				a = new_av({ room = function() return nil end })
+				assert.same({ "unknown" }, { a:wanted() })
+				a = new_av({ room = false })
+				assert.same({ "unknown" }, { a:wanted() })
+				room = { power = "on", selected = 101, kind = "unknown" }
+				a = new_av()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				assert.same({ "unknown" }, { a:wanted() })
+			end)
+
+			it("after a Director restart there is no route: a Watch is none until Director's next command, a Listen sync (K14)",
+				function()
+					a = new_av()
+					assert.same({ "none" }, { a:wanted() }, "the box may not be on the path")
+					room = { power = "on", selected = 201, kind = "listen" }
+					assert.same({ "sync", "room:201:listen" }, { a:wanted() })
+				end)
+
+			it("says off for Room Off, whatever the route", function()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				room = { power = "off", selected = 0, kind = "off" }
+				assert.same({ "off" }, { a:wanted() })
+			end)
+
+			it("says sync with room:<source>:watch for a Watch with the box on the path, none without a route", function()
+				assert.same({ "none" }, { a:wanted() }, "no route: the box is not on the path")
+				a:received("SET_INPUT", set_input(1000, true, false))
+				assert.same({ "sync", "room:101:watch" }, { a:wanted() })
+				room = { power = "on", selected = 102, kind = "watch" }
+				assert.same({ "sync", "room:102:watch" }, { a:wanted() }, "another source is another key")
+			end)
+
+			it("says none for a Watch whose source is set to Do not sync", function()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				sources.modes[101] = "Do not sync"
+				assert.same({ "none" }, { a:wanted() })
+			end)
+
+			it("says sync with room:<source>:listen for Listen, route or not, when Listen syncs (#536)", function()
+				room = { power = "on", selected = 201, kind = "listen" }
+				assert.same({ "sync", "room:201:listen" }, { a:wanted() })
+				a:received("SET_INPUT", set_input(3000, false, true))
+				assert.same({ "sync", "room:201:listen" }, { a:wanted() })
+			end)
+
+			it("says none for Listen when the owner's answer is 'leave', or its mode is Do not sync", function()
+				room = { power = "on", selected = 201, kind = "listen" }
+				local saved = av.LISTEN_BEHIND_RECEIVER
+				av.LISTEN_BEHIND_RECEIVER = "leave"
+				local kind = a:wanted()
+				av.LISTEN_BEHIND_RECEIVER = saved
+				assert.equal("none", kind)
+				sources.modes[201] = "Do not sync"
+				assert.same({ "none" }, { a:wanted() })
+			end)
+
+			it("takes the room's state through the module the driver passes, as the commands do", function()
+				local state_of = { power = "on", selected = 301, kind = "watch" }
+				a = new_av({ room = { state = function() return state_of end } })
+				a:received("SET_INPUT", set_input(1000, true, false))
+				assert.same({ "sync", "room:301:watch" }, { a:wanted() })
+			end)
+		end)
+
+		it("says none on a receiver's second output: Follow Room's plan is follow.lua's", function()
+			current = model_of("HSB2_second_output")
+			assert.same({ "none" }, { a:wanted() })
+			a = new_av({ wiring_now = function() return "second_output" end })
+			assert.same({ "none" }, { a:wanted() })
+		end)
+
+		describe("remembering a source's mode (a C4:GetDevices call at every read otherwise)", function()
+			local asked
+
+			before_each(function()
+				current = model_of("HSB2_behind_receiver")
+				asked = 0
+				sources.set = {}
+				function sources:setting(id) return self.set[id] end
+				local mode_for = sources.mode_for
+				function sources:mode_for(...)
+					asked = asked + 1
+					return mode_for(self, ...)
+				end
+				a:received("SET_INPUT", set_input(1000, true, false))
+				asked = 0
+			end)
+
+			it("asks the sources once while the selection, the setting and the route stay the same", function()
+				for _ = 1, 5 do
+					assert.same({ "sync", "room:101:watch" }, { a:wanted() })
+				end
+				assert.equal(1, asked)
+			end)
+
+			it("asks again when the room's selection, its kind or the source's own setting changes", function()
+				a:wanted()
+				room = { power = "on", selected = 102, kind = "watch" }
+				a:wanted()
+				room = { power = "on", selected = 102, kind = "listen" }
+				a:wanted()
+				assert.equal(3, asked)
+				room = { power = "on", selected = 101, kind = "watch" }
+				a:wanted()
+				asked = 0
+				sources.set[101] = "none"
+				sources.modes[101] = "Do not sync"
+				assert.same({ "none" }, { a:wanted() }, "a setting changed: not the remembered answer")
+				assert.equal(1, asked)
+			end)
+
+			it("asks again after av.MEMO_MS, after a binding change and after a reset", function()
+				a:wanted()
+				c4.advance(av.MEMO_MS - 1)
+				a:wanted()
+				assert.equal(1, asked)
+				c4.advance(1)
+				a:wanted()
+				assert.equal(2, asked)
+				a:received("BINDING_CHANGE_ACTION", { BINDING_ID = "1000", IS_BOUND = "True" })
+				a:wanted()
+				assert.equal(3, asked)
+				a:received("SET_INPUT", set_input(1000, true, false))
+				asked = 0
+				a:wanted()
+				a:reset()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				asked = 0
+				a:wanted()
+				assert.equal(1, asked)
+			end)
+
+			it("asks every time when the sources cannot tell a source's setting", function()
+				sources.setting = nil
+				for _ = 1, 3 do a:wanted() end
+				assert.equal(3, asked)
+			end)
+		end)
+
+		describe("resume_now()", function()
+			it("starts the route's mode again with the period's settings, and no input write when the box is on it",
+				function()
+					a = new_av({ period = function() return { intensity = "subtle", brightness = 80 } end })
+					a:received("SET_INPUT", set_input(1000, true, false))
+					sq.sets = {}
+					assert.same({ true }, { a:resume_now() })
+					assert.same({ "sync" }, sq:kinds())
+					assert.same({ mode = "video", syncActive = true, intensity = "subtle", brightness = 80 }, sq.sets[1].fields)
+					assert.same({ kind = "sync", input = 1, mode = "video" }, sq.sets[1].tag, "an ordinary start")
+				end)
+
+			it("keeps Director's route: no proxy notification when it lands, and the route is as it was", function()
+				a:received("SET_INPUT", set_input(1001, true, false))
+				sq:finish(1, true)
+				sq:finish(2, true)
+				notified, sq.sets = {}, {}
+				current = box_on(2)
+				assert.is_true(a:resume_now())
+				sq:finish(1, true)
+				assert.same({}, notified)
+				assert.same({ video = 2 }, a:routes())
+			end)
+
+			it("selects the route's input first, silently, when the box shows another", function()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				sq.sets, notified = {}, {}
+				current = box_on(3, "passthrough")
+				assert.is_true(a:resume_now())
+				assert.same({ "input", "sync" }, sq:kinds())
+				assert.same({ hdmiActive = true, hdmiSource = "input1" }, sq.sets[1].fields)
+				assert.same({ mode = "video", syncActive = true }, sq.sets[2].fields)
+				sq:finish(1, true)
+				sq:finish(2, true)
+				assert.same({}, notified, "no INPUT_OUTPUT_CHANGED: the route did not change")
+				assert.same({}, actions)
+			end)
+
+			it("uses the input's own mode: HDMI n Sync Mode, then its type", function()
+				props["HDMI 2 Sync Mode"] = "Automatic"
+				a:received("SET_INPUT", set_input(1001, true, false))
+				sq.sets = {}
+				current = box_on(2)
+				a:resume_now()
+				assert.equal("game", sq.sets[1].fields.mode, "HDMI 2 is a PlayStation")
+			end)
+
+			it("answers false with a text for a route with nothing to start, and writes nothing", function()
+				sq.sets = {}
+				assert.same({ false, "Control4 has no sync planned for this source" }, { a:resume_now() })
+				props["HDMI 1 Sync Mode"] = "Do not sync"
+				a:received("SET_INPUT", set_input(1000, true, false))
+				sq.sets = {}
+				assert.same({ false, "Control4 has no sync planned for this source" }, { a:resume_now() })
+				assert.equal(0, #sq.sets)
+			end)
+
+			it("answers false when the queue refuses the start", function()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				current = box_on(1)
+				function sq:set() return false, "queue full" end
+				assert.same({ false, "the box's queue did not take the start" }, { a:resume_now() })
+			end)
+
+			it("says why through Last Action when the start does not land, as the route's own start does", function()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				sq.sets = {}
+				current = box_on(1)
+				a:resume_now()
+				sq:finish(1, false, queue.NOT_LANDED)
+				assert.same({ "Not syncing: the box did not start syncing" }, actions)
+			end)
+
+			it("lets a take-over serve the start: the busy answer reaches the same callback", function()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				sq.sets = {}
+				current = box_on(1)
+				a:resume_now()
+				sq:finish(1, false, queue.BUSY, "HTTP 400, box error 16")
+				assert.same({ "Not syncing: " .. av.TEXT.BUSY }, actions)
+			end)
+
+			it("on a receiver's second output is Follow Room's: false, and nothing sent", function()
+				current = model_of("HSB2_second_output")
+				assert.same({ false, "Follow Room starts the box on a receiver's second output" }, { a:resume_now() })
+				assert.equal(0, #sq.sets)
+			end)
+
+			describe("behind a receiver", function()
+				before_each(function()
+					current = model_of("HSB2_behind_receiver")
+				end)
+
+				it("starts the room's source's mode for a Watch with the box on the path, and no input write", function()
+					sources.modes[101] = "Game"
+					a:received("SET_INPUT", set_input(1000, true, false))
+					sq.sets = {}
+					assert.is_true(a:resume_now())
+					assert.same({ "sync" }, sq:kinds())
+					assert.same({ mode = "game", syncActive = true }, sq.sets[1].fields)
+				end)
+
+				it("starts music on HDMI 1 for a Listen room, as its own start does", function()
+					room = { power = "on", selected = 201, kind = "listen" }
+					assert.is_true(a:resume_now())
+					assert.same({ "listen_input", "sync" }, sq:kinds())
+					assert.same({ hdmiActive = true, hdmiSource = "input1" }, sq.sets[1].fields)
+					assert.same({ mode = "music", syncActive = true }, sq.sets[2].fields)
+					assert.same({}, notified)
+				end)
+
+				it("says why when there is no plan: room off, no state, a Watch with no route", function()
+					room = { power = "off", selected = 0, kind = "off" }
+					assert.same({ false, "the room is off" }, { a:resume_now() })
+					a = new_av({ room = function() return nil end })
+					assert.same({ false, "the room's source is not known yet" }, { a:resume_now() })
+					room = { power = "on", selected = 101, kind = "watch" }
+					a = new_av()
+					assert.same({ false, "Control4 has no sync planned for this source" }, { a:resume_now() })
+					assert.equal(0, #sq.sets)
+				end)
+			end)
+		end)
+	end)
+
 	describe("end to end against the Lua fake box (queue, client and poller)", function()
 		local clientmod, pollermod, h, c, p, q
 
@@ -718,6 +1044,27 @@ describe("syncbox/av.lua (#557)", function()
 			assert.equal("game", h:value("execution.mode"))
 			assert.same({ "ON", "INPUT_OUTPUT_CHANGED" }, commands())
 		end)
+
+		it("Resume Sync Now sends the route's start once after the box left sync; the proxy hears nothing (#586)",
+			function()
+				rig()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				c4.advance(queue.COALESCE_MS + 1000)
+				notified = {}
+				box_put({ syncActive = false })
+				c4.advance(5000)
+				assert.is_false(p:last_model().syncing)
+				assert.same({ "sync", "input1" }, { a:wanted() })
+				local before = #puts()
+				assert.is_true(a:resume_now())
+				c4.advance(queue.COALESCE_MS)
+				assert.equal(before + 1, #puts())
+				assert.same({ mode = "video", syncActive = true }, puts()[#puts()].json)
+				c4.advance(1000)
+				assert.is_true(p:last_model().syncing)
+				assert.same({}, notified)
+				assert.same({}, actions)
+			end)
 
 		it("sends nothing to the box on a receiver's second output", function()
 			rig("HSB2_second_output")

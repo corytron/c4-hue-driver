@@ -170,7 +170,11 @@ Control4 owns routing. The driver carries it out and never steers it.
   hot-plug switching) are reported in the box's properties, variables and
   events. They never move a Control4 room, and the driver never switches
   back. Control4's Watch screen can then be out of step: that is why
-  handing inputs to Control4 is offered (5.4).
+  handing inputs to Control4 is offered (5.4). One exception (#586,
+  [`syncbox-resync-design.md`](syncbox-resync-design.md) rule 2): the
+  Resume Guard restores Control4's own intent, never an outside choice. It
+  only resumes a sync Control4 started, after evidence of an HDMI change,
+  under a plan that still says sync.
 
 ### 5.3 What routing does to sync (O5, O6)
 
