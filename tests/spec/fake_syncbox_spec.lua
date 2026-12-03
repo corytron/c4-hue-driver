@@ -4,7 +4,9 @@
 -- than one <proxy>; and since #547 (docs/fakebox-design.md §2, §4, §8) the box
 -- as a state machine (tests/helpers/fake_syncbox.lua): its writes, events,
 -- time, transport faults and pure handle, fake.set_url_transport, and the
--- fake's Persist calls refusing a non-boolean encrypted flag. Each rule of
+-- fake's Persist calls refusing a non-boolean encrypted flag; and since #586
+-- (the Resume Guard) the resync and app_stop events and the box's options
+-- (SB123 to SB129). Each rule of
 -- docs/syncbox-behaviour.md is checked on its own by the scenarios
 -- (tests/spec/syncbox_scenarios_spec.lua); here the box is driven through
 -- common/https.lua configured as the box's client configures it (contract
@@ -759,6 +761,184 @@ describe("fake sync box (#534)", function()
 		end)
 	end)
 
+	describe("resyncs, an app's stop and the options (#586)", function()
+		local NEW = "3840 x 2160 @ 24000 - Dolby Vision"
+
+		it("resync: the ports drop and the sync ends at once, the link and the specs return down_ms later (SB123)",
+			function()
+				local h = paired()
+				assert.is_true(h:event("resync", { input = "input1", down_ms = 3000, specs = NEW }))
+				assert.equal("passthrough", h.state.execution.mode)
+				assert.is_true(h.state.execution.hdmiActive)
+				assert.equal("video", h.state.execution.lastSyncMode, "kept")
+				assert.equal("plugged", h.state.hdmi.input1.status)
+				assert.equal("linked", h.state.hdmi.output.status)
+				assert.equal("", h.state.hdmi.contentSpecs)
+				assert.equal("connected", h.state.hue.connectionState)
+				c4.advance(2999)
+				assert.equal("plugged", h:value("hdmi.input1.status"))
+				assert.equal(200, (h:request("GET", "", KEYED)), "the box answers during a resync")
+				c4.advance(1)
+				assert.equal("linked", h:value("hdmi.input1.status"))
+				assert.equal(NEW, h:value("hdmi.contentSpecs"))
+				assert.is_true(h:value("hdmi.videoSyncSupported"))
+				assert.equal("passthrough", h:value("execution.mode"), "heals none: the box does not start again")
+				assert.equal(0, #h.timed)
+			end)
+
+		it("resync: down_s takes seconds, a long one outlasts a reboot, and the arguments are checked first", function()
+			local h = paired()
+			assert.is_true(h:event("resync", { down_s = 4, ports = "both" }))
+			assert.equal("plugged", h.state.hdmi.output.status)
+			h:event("reboot")
+			c4.advance(3999)
+			assert.equal("plugged", h:value("hdmi.input1.status"))
+			c4.advance(1)
+			assert.equal("linked", h:value("hdmi.input1.status"))
+			assert.equal("linked", h:value("hdmi.output.status"))
+			local h2 = paired({ address = "10.0.2.151" })
+			for _, bad in ipairs({ { ports = "sideways" }, { heals = "maybe" }, { mode = "video" }, { down_ms = -1 },
+				{ specs = "" }, { down_ms = "soon" } }) do
+				assert.has_error(function() h2:event("resync", bad) end)
+			end
+			assert.equal("video", h2.state.execution.mode, "a refused event changes nothing")
+			assert.equal("linked", h2.state.hdmi.input1.status)
+			assert.is_false(h2:event("resync", { input = "input9" }), "an input the box lacks")
+			assert.is_false(h2:event("resync", { input = "input9", ports = "both" }))
+			assert.equal("video", h2.state.execution.mode)
+			assert.equal(0, #h2.timed)
+		end)
+
+		it("a start into the blackout is ignored, one after it syncs (SB125)", function()
+			local h = paired()
+			h:event("resync", { down_ms = 3000 })
+			local status = h:request("PUT", "/execution", KEYED, { syncActive = true })
+			assert.equal(200, status)
+			assert.equal("passthrough", h.state.execution.mode)
+			assert.is_false(h.state.execution.syncActive)
+			c4.advance(3000)
+			assert.equal(200, (h:request("PUT", "/execution", KEYED, { syncActive = true })))
+			assert.equal("video", h.state.execution.mode)
+		end)
+
+		it("start_without_link takes back what a refused PUT armed, and refuses with 16 (SB20, SB125)", function()
+			local h = paired()
+			h:event("option", { name = "start_without_link", value = "reverts" })
+			h:event("signal", { input = "input1", status = "plugged" })
+			h:event("bridge", { state = "disconnected" })
+			local status, body = h:request("PUT", "/execution", KEYED, { syncActive = true, brightness = 150 })
+			assert.equal(400, status)
+			assert.equal(16, body.code)
+			assert.equal(0, #h.timed, "the revert it armed is taken back")
+			assert.equal(100, h.state.execution.brightness)
+			h:event("bridge", { state = "connected" })
+			h:event("option", { name = "start_without_link", value = "refused16" })
+			local _, refused = h:request("PUT", "/execution", KEYED, { syncActive = true, brightness = 150 })
+			assert.equal(16, refused.code)
+			assert.equal("passthrough", h.state.execution.mode)
+			assert.equal(100, h.state.execution.brightness)
+			h:event("signal", { input = "input1", status = "linked" })
+			assert.equal(200, (h:request("PUT", "/execution", KEYED, { syncActive = true })))
+		end)
+
+		it("app_stop moves the Hue Sync app's lastUsed, not the drivers', and ends the sync steady (SB126, SB88)",
+			function()
+				local h = paired()
+				c4.advance(5000)
+				local before = h:view().registrations["7"].lastUsed
+				assert.is_true(h:event("app_stop"))
+				assert.equal("passthrough", h.state.execution.mode)
+				assert.equal("linked", h.state.hdmi.input1.status)
+				assert.equal("linked", h.state.hdmi.output.status)
+				assert.equal("3840 x 2160 @ 60000 - HDR10", h.state.hdmi.contentSpecs)
+				local first = h:view().registrations["1"].lastUsed
+				assert.is_number(first)
+				assert.equal(before, h:view().registrations["7"].lastUsed, "the drivers' own is not it")
+				c4.advance(1000)
+				h:event("app_stop")
+				assert.equal(first + 1000, h:view().registrations["1"].lastUsed)
+				local http = client()
+				assert.equal(200, call(http, "GET", "", F.TOKEN).code)
+				h:event("button")
+				local made = call(http, "POST", "/registrations", nil, { appName = "huesync", instanceName = "Tablet" })
+				assert.is_true(made.ok)
+				c4.advance(2000)
+				assert.is_true(h:event("app_stop", { registration = made.json.registrationId }))
+				assert.equal(h:view().registrations[made.json.registrationId].lastUsed, h:now())
+				assert.is_false(h:event("app_stop", { registration = "42" }))
+				h:event("app_deletes", { registration = "1" })
+				assert.is_true(h:event("app_stop", { registration = "7" }), "any registration by name")
+				h:event("reboot")
+				assert.is_false(h:event("app_stop"), "ignored while the box restarts")
+			end)
+
+		it("app_stop finds nothing when only the drivers' registrations are left (SB126)", function()
+			local h = paired()
+			h:event("app_deletes", { registration = "1" })
+			assert.is_false(h:event("app_stop"))
+			assert.equal("video", h.state.execution.mode)
+		end)
+
+		it("options are set at the start, through h.options and the option event, and checked (SB123 to SB128)",
+			function()
+				local h = fake.syncbox({ options = { hold_ms = 1500, relink_auto_sync = "silent" } })
+				assert.equal(1500, h.options.hold_ms)
+				assert.equal("silent", h.options.relink_auto_sync)
+				assert.equal("ignored", h.options.start_without_link, "the default")
+				assert.is_true(h.options.output_loss_ends_sync)
+				assert.is_true(h.options.never_linked_syncs)
+				assert.equal("busy", h.options.hold_state)
+				assert.equal("empty", h.options.no_signal)
+				assert.has_error(function() fake.syncbox({ options = { bogus = 1 }, address = "10.0.2.152" }) end)
+				assert.is_true(h:event("option", { name = "hold_state", value = "connected" }))
+				assert.equal("connected", h.options.hold_state)
+				for _, bad in ipairs({ { name = "hold_state", value = "maybe" }, { name = "hold_ms", value = -1 },
+					{ name = "output_loss_ends_sync", value = "yes" }, { name = "never_linked_syncs", value = 1 },
+					{ name = "bogus", value = 1 } }) do
+					assert.has_error(function() h:event("option", bad) end)
+				end
+				h.options.hold_ms = 0
+				assert.equal(0, h.options.hold_ms)
+			end)
+
+		it("a held area ends on the clock, seen by a view as well as a request (SB128)", function()
+			local h = paired()
+			h:event("option", { name = "hold_ms", value = 2000 })
+			assert.equal(200, (h:request("PUT", "/execution", KEYED, { syncActive = false })))
+			assert.equal("busy", h.state.hue.connectionState)
+			assert.is_true(h.state.hue.groups[F.AREA.tv].active)
+			assert.is_nil(h.state.hue.groups[F.AREA.tv].owner)
+			c4.advance(2000)
+			assert.equal("connected", h:value("hue.connectionState"))
+			assert.is_false(h:value("hue.groups." .. F.AREA.tv .. ".active"))
+		end)
+
+		it("a solo box's output reads unplugged in every answer, as stored (SB129)", function()
+			local h = paired()
+			h.state.behavior.soloMode = 1
+			assert.equal("linked", h.state.hdmi.output.status, "stored as it was")
+			assert.equal("unplugged", h:value("hdmi.output.status"))
+			assert.equal("unplugged", call(client(), "GET", "/hdmi/output", F.TOKEN).json.status)
+			assert.equal("linked", h:value("hdmi.input1.status"))
+			h.state.behavior.soloMode = 0
+			assert.equal("linked", h:value("hdmi.output.status"))
+			local solo = paired({ state = F.state.HSB2_second_output, address = "10.0.2.152" })
+			assert.equal("unplugged", solo.state.hdmi.output.status)
+			assert.same(F.state.HSB2_second_output.hdmi.output, solo:view().hdmi.output)
+		end)
+
+		it("no_signal zeros reads 0 x 0 @ 0 - SDR for the missing link, at once (SB78, Q7)", function()
+			local h = paired()
+			h:event("signal", { input = "input1", status = "plugged" })
+			assert.equal("", h.state.hdmi.contentSpecs)
+			h:event("option", { name = "no_signal", value = "zeros" })
+			assert.equal("0 x 0 @ 0 - SDR", h.state.hdmi.contentSpecs)
+			assert.is_false(h.state.hdmi.videoSyncSupported)
+			h:event("signal", { input = "input1", status = "linked" })
+			assert.equal("3840 x 2160 @ 60000 - HDR10", h.state.hdmi.contentSpecs)
+		end)
+	end)
+
 	describe("faults (#547)", function()
 		it("refuse, wrong_cert and drop end the transfer at once; count limits a fault", function()
 			local h = paired()
@@ -1014,15 +1194,20 @@ describe("sync box fixtures (#534)", function()
 		assert.equal("standalone", F.state.HSB3_standalone.hue.operatingMode)
 	end)
 
-	it("makes each wiring variant differ from HSB2 in its one flag only", function()
+	it("makes each wiring variant differ from HSB2 in its one flag only (and the solo box's output, SB129)", function()
 		for name, flag in pairs({ HSB2_behind_receiver = "arcBypassMode", HSB2_second_output = "soloMode" }) do
 			local variant = F.copy(F.state[name])
 			assert.equal(1, variant.behavior[flag], name)
 			variant.behavior[flag] = 0
+			if name == "HSB2_second_output" then
+				assert.equal("unplugged", variant.hdmi.output.status, "the output has nothing on it")
+				variant.hdmi.output.status = F.state.HSB2.hdmi.output.status
+			end
 			assert.same(F.state.HSB2, variant, name)
 		end
 		assert.equal(0, F.state.HSB2.behavior.arcBypassMode)
 		assert.equal(0, F.state.HSB2.behavior.soloMode)
+		assert.equal("linked", F.state.HSB2.hdmi.output.status)
 	end)
 
 	it("has the unkeyed /device body for every state, and the camera's", function()

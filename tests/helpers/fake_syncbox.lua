@@ -3,7 +3,7 @@
 -- fake.syncbox(opts) as the way in; M.new(opts) makes a box without a
 -- runtime (on its own clock), for a runner that needs no C4:url.
 --
--- What the box does is docs/syncbox-behaviour.md: rules SB1 to SB122, cited
+-- What the box does is docs/syncbox-behaviour.md: rules SB1 to SB129, cited
 -- below by number, each with its public source or marked [assumed] there.
 -- The Python model (tools/fakebox/model.py) keeps the same rules, and both
 -- fakes pass every scenario of tests/fixtures/syncbox_scenarios.json. The
@@ -85,7 +85,49 @@
 --   operating_mode {mode}      bridge, standalone or uninitialized, on a box
 --                              with hue.operatingMode; a sync stops [assumed;
 --                              not in the scenarios]
+--   resync {[input][, ports][, down_ms][, specs][, heals][, mode]
+--           [, video_supported][, audio_supported]}   SB123 (docs/syncbox-resync-design.md
+--                              §11): an HDMI renegotiation. input: the input that
+--                              blanks (the selected one by default); ports: "input"
+--                              (default), "output" or "both" drop that port or those
+--                              (they read plugged); a sync ends as SB74 and SB124 say,
+--                              in passthrough (mode "powersave": in powersave, Q13); the
+--                              link returns down_ms later (3000 by default; down_s
+--                              too; 0: at once, a flap between two reads) with the new
+--                              specs (contentSpecs: specs, also content_specs; the
+--                              support flags: video_supported, audio_supported) and the
+--                              rest unchanged; heals: "none" (default: the box does not
+--                              start again), "box" (the sync the resync ended starts
+--                              again when the link returns, as SB73's auto-sync does) or
+--                              "flag" (SB73 and SB127: only when linkAutoSync is 1 and
+--                              the option is "fires"). A signal event on a dropped port,
+--                              or a later resync of it, ends this one for that port.
+--   app_stop {[registration]}  SB126: another registration's PUT ends a sync with the
+--                              link steady and moves that registration's lastUsed (SB88);
+--                              by default the lowest-numbered registration whose appName
+--                              is not the drivers' (the Hue Sync app's "1" in the
+--                              fixtures); false when there is none, or while the box
+--                              restarts
+--   option {name, value}       sets a quirk of the world the rules leave open (below)
 -- Time arguments also take seconds (as the Python model's), for ms.
+--
+-- Options (h.options, opts.options, the option event): the answers the probe of
+-- docs/syncbox-resync-design.md §13 will give, so that each world is testable:
+--   output_loss_ends_sync  true: the output port leaving linked ends a sync (SB124)
+--   start_without_link     "ignored" (SB125: a start with no link on the selected input
+--                          leaves syncActive false), "reverts" (it reads true and goes
+--                          back to false M.REVERT_MS later) or "refused16"
+--   never_linked_syncs     true: a start on an input that never had a link (a fixture's
+--                          plugged or unplugged one) syncs, as the drivers' specs rely
+--                          on; false: it counts as no link, like a lost one (SB125)
+--   relink_auto_sync       "fires" (SB127: SB73 as it stands) or "silent" (a re-link of
+--                          the selected input, a signal event or the end of a resync,
+--                          never auto-syncs)
+--   hold_ms, hold_state    SB128: after a stop the area stays active for hold_ms (0)
+--                          with the link reading hold_state ("busy" or "connected"),
+--                          and a start inside it is refused (16)
+--   no_signal              SB78: contentSpecs reads "" ("empty") or "0 x 0 @ 0 - SDR"
+--                          ("zeros", Q7) while the selected input has no link
 --
 -- Faults of the transport (outside the scenarios, ST4), through
 -- h:fault(name, args): args a table (or true) sets one, false clears it,
@@ -131,13 +173,16 @@
 --
 -- Time: the box runs on the clock of the runtime current at fake.syncbox
 -- (c4.now_ms), or its own (M.new without one, from 0). The end of a restart
--- and of the button window are worked out lazily, at every request, event
--- and h:view(). Nothing of the box sits in c4.timers but the transport's own
--- timers of silence, latency and restarts (syncbox = true, no SetTimer call
--- recorded).
+-- and of the button window, a resync's return, a start with no link ending
+-- and the end of a held area (SB123, SB125, SB128) are worked out lazily, at
+-- every request, event and h:view() (h.state shows them once one of those has
+-- run, or h:tick()). Nothing of the box sits in c4.timers but the transport's
+-- own timers of silence, latency and restarts (syncbox = true, no SetTimer
+-- call recorded).
 --
 -- The handle:
 --   h.state, h.device, h.registrations, h.button_held   as above
+--   h.options   the quirks above, by name (opts.options sets them at the start)
 --   h.requests  every request to the box, in order: { method, url, path (the
 --               URL's path, "/api/v1/device"), resource (after /api/v1:
 --               "/device", "" for /api/v1, nil off the API), headers (a copy,
@@ -188,6 +233,10 @@ local M = {}
 M.PAIRING_WINDOW_MS = 5000     -- SB82
 M.REBOOT_MS = 30000            -- SB120
 M.DEFAULT_SPECS = "1920 x 1080 @ 60000 - SDR"   -- SB78
+M.NO_SIGNAL_ZEROS = "0 x 0 @ 0 - SDR"          -- SB78, Q7: the other reading of no signal
+M.RESYNC_MS = 3000             -- SB123: the link's default time down
+M.REVERT_MS = 2000             -- SB125: how long a start with no link reads true
+M.APP_NAME = "c4-hue"          -- the drivers' registrations (app_stop never picks them)
 M.OTHER_APP = "other-app"      -- SB92's owner of another app's stream
 M.OTHER_ID = "0A1B2C3D4E60"    -- other_id's box (a placeholder, CLAUDE.md)
 M.OVERSIZED_BYTES = 300000     -- over the box client's 256 KB (max_body)
@@ -352,6 +401,17 @@ local V = {
 }
 V.INTENSITY_SET = U.set(V.INTENSITIES)
 
+-- The quirks of the world (header, "Options"): default and the values taken.
+V.OPTIONS = {
+	output_loss_ends_sync = { default = true, take = U.set({ true, false }) },
+	start_without_link = { default = "ignored", take = U.set({ "ignored", "reverts", "refused16" }) },
+	never_linked_syncs = { default = true, take = U.set({ true, false }) },
+	relink_auto_sync = { default = "fires", take = U.set({ "fires", "silent" }) },
+	hold_ms = { default = 0, number = true },
+	hold_state = { default = "busy", take = U.set({ "busy", "connected" }) },
+	no_signal = { default = "empty", take = U.set({ "empty", "zeros" }) },
+}
+
 -- The box's rules ----------------------------------------------------------------
 
 local R = {}
@@ -408,21 +468,63 @@ function R.standalone(box)
 	return type(hue) == "table" and hue.operatingMode == "standalone"
 end
 
--- The status a port reads: a linked port reads plugged in powersave (SB72).
+-- A box wired on a receiver's second output (soloMode 1, SB129): its own
+-- output has nothing on it.
+function R.solo(box)
+	local b = box.state.behavior
+	return type(b) == "table" and b.soloMode == 1
+end
+
+-- Whether the output leaving linked ends a sync (SB124); never on a solo box
+-- (SB129).
+function R.output_loss_ends(box)
+	return box.options.output_loss_ends_sync ~= false and not R.solo(box)
+end
+
+-- The status a port reads: a linked port reads plugged in powersave (SB72);
+-- the output of a solo box reads unplugged (SB129).
 function R.reads(box, name)
 	local port = R.port(box, name)
 	if not port then return nil end
+	if name == "output" and R.solo(box) then return "unplugged" end
 	if port.status == "linked" and R.exec(box).mode == "powersave" then return "plugged" end
 	return port.status
 end
 
--- The selected input when it and the output both read linked (SB73), else nil.
+-- The selected input when it and the output both read linked (SB73), else nil;
+-- a solo box needs the input only (SB129).
 function R.linked_pair(box)
 	local input = R.input(box, R.exec(box).hdmiSource)
-	if input and R.reads(box, input) == "linked" and (not R.port(box, "output") or R.reads(box, "output") == "linked") then
+	if input and R.reads(box, input) == "linked"
+		and (R.solo(box) or not R.port(box, "output") or R.reads(box, "output") == "linked") then
 		return input
 	end
 	return nil
+end
+
+-- Whether a start has a link to start on (SB125): the selected input reads
+-- linked as it is stored, whatever the box's power (a start wakes it, SB31),
+-- or never was (a fixture's plugged input: starts on it sync, as they did
+-- before SB125 and as the drivers' specs rely on, unless the option
+-- never_linked_syncs is false); false once its link was lost (box.lost: a
+-- signal event or a resync took it, and it is not back).
+function R.input_linked(box)
+	local name = R.exec(box).hdmiSource
+	local port = R.port(box, name)
+	return port == nil or port.status == "linked"
+		or (not box.lost[name] and box.options.never_linked_syncs ~= false)
+end
+
+-- Keeps box.lost: a port that leaves linked is lost, one that reads linked is
+-- not.
+function R.set_status(box, name, status)
+	local port = R.port(box, name)
+	if status == "linked" then
+		box.lost[name] = nil
+	elseif port.status == "linked" then
+		box.lost[name] = true
+	end
+	port.status = status
 end
 
 -- The mode syncActive true starts: the selected input's lastSyncMode (SB32),
@@ -450,6 +552,9 @@ function R.link_ok(box)
 	if type(hue) ~= "table" or R.standalone(box) then
 		return true
 	end
+	if box.stale then
+		return false   -- SB128: the area is still held
+	end
 	return hue.connectionState == "connected" or hue.connectionState == "streaming"
 end
 
@@ -458,6 +563,8 @@ end
 -- (SB6); the other app's area active with its owner (SB92); every other area
 -- inactive (SB93). A standalone box stays out of hue (SB97). Put off while a
 -- PUT applies (box.batch), so the whole PUT is judged on the link as it was.
+-- With hold_ms above 0 a stop leaves the box's area active, and the link
+-- reading hold_state, until hold_ms has passed (SB128; box.stale).
 function R.stream(box)
 	local hue = box.state.hue
 	if box.batch or type(hue) ~= "table" or R.standalone(box) then
@@ -466,17 +573,46 @@ function R.stream(box)
 	local e = R.exec(box)
 	local syncing = V.SYNC[e.mode] ~= nil
 	local mine = syncing and R.area_key(box, e.hueTarget) or nil
+	if syncing then
+		box.stale = nil
+	elseif hue.connectionState == "streaming" and (tonumber(box.options.hold_ms) or 0) > 0 and not box.stale then
+		local was = R.area_key(box, e.hueTarget)
+		for id, group in pairs(R.groups(box)) do
+			if type(group) == "table" and group.active and group.owner == nil then was = id end
+		end
+		box.stale = was and { area = was, due = T.now(box) + box.options.hold_ms, state = box.options.hold_state }
+	end
+	local stale = box.stale
 	for id, group in pairs(R.groups(box)) do
 		if type(group) == "table" then
 			local other = box.foreign ~= nil and id == box.foreign
-			group.active = id == mine or other
+			group.active = id == mine or other or (stale ~= nil and id == stale.area)
 			group.owner = other and M.OTHER_APP or nil
 		end
 	end
 	if syncing then
 		hue.connectionState = "streaming"
 	elseif hue.connectionState == "streaming" then
-		hue.connectionState = box.foreign and "busy" or "connected"
+		hue.connectionState = box.foreign and "busy" or (stale and stale.state) or "connected"
+	end
+end
+
+-- The held area is let go (SB128): inactive, and the link connected again if
+-- the hold made it busy.
+function R.end_stale(box)
+	local stale = box.stale
+	box.stale = nil
+	local hue = box.state.hue
+	if not stale or type(hue) ~= "table" then
+		return
+	end
+	local group = R.groups(box)[stale.area]
+	if type(group) == "table" and group.owner == nil and not (R.syncing(box)
+		and R.area_key(box, R.exec(box).hueTarget) == stale.area) then
+		group.active = false
+	end
+	if stale.state == "busy" and hue.connectionState == "busy" and not box.foreign then
+		hue.connectionState = "connected"
 	end
 end
 
@@ -488,7 +624,8 @@ function R.refresh_signal(box)
 	if type(hdmi) ~= "table" then return end
 	local linked = R.reads(box, R.exec(box).hdmiSource) == "linked"
 	local signal = box.signal
-	if hdmi.contentSpecs ~= nil then hdmi.contentSpecs = linked and signal.specs or "" end
+	local none = box.options.no_signal == "zeros" and M.NO_SIGNAL_ZEROS or ""   -- SB78, Q7
+	if hdmi.contentSpecs ~= nil then hdmi.contentSpecs = linked and signal.specs or none end
 	if hdmi.videoSyncSupported ~= nil then hdmi.videoSyncSupported = linked and signal.video end
 	if hdmi.audioSyncSupported ~= nil then hdmi.audioSyncSupported = linked and signal.audio end
 end
@@ -550,11 +687,14 @@ end
 -- the output read linked after it and did not for that input before, a box
 -- in passthrough whose input has linkAutoSync 1 syncs in the input's
 -- lastSyncMode, when the link takes a stream [assumed: silently not else].
-function R.with_autosync(box, change)
+-- `relink` marks the events that are a re-link of the selected input (a
+-- signal event): with relink_auto_sync "silent" none of them fires (SB127).
+function R.with_autosync(box, change, relink)
 	local before = R.linked_pair(box)
 	local acted = change()
 	local after = R.linked_pair(box)
-	if after and after ~= before and R.exec(box).mode == "passthrough" then
+	if after and after ~= before and R.exec(box).mode == "passthrough"
+		and not (relink and box.options.relink_auto_sync == "silent") then
 		local b = box.state.behavior
 		local flags = type(b) == "table" and type(b[after]) == "table" and b[after] or {}
 		if flags.linkAutoSync == 1 and R.link_ok(box) then
@@ -563,6 +703,70 @@ function R.with_autosync(box, change)
 		end
 	end
 	return acted
+end
+
+-- A start asked for by a request (SB125): with no link on the selected input
+-- the box ignores it (the box wakes, SB31, and nothing syncs), takes it for
+-- start_without_link's M.REVERT_MS and then ends it, or (refused16) syncs
+-- here and has the whole PUT refused at its end (W.execution).
+function R.request_sync(box, mode)
+	local how = box.options.start_without_link
+	if R.syncing(box) or R.input_linked(box) or how == "refused16" then
+		return R.set_mode(box, mode)
+	end
+	if how == "reverts" then
+		R.set_mode(box, mode)
+		box.timed[#box.timed + 1] = { kind = "revert", due = T.now(box) + M.REVERT_MS, mode = mode }
+	else
+		R.power_on(box)
+	end
+end
+
+-- Ends the pending return of these ports of a resync (a signal event, or a
+-- later resync, owns them now).
+function R.cancel_relink(box, names)
+	for _, item in ipairs(box.timed) do
+		if item.kind == "relink" then
+			for _, name in ipairs(names) do item.pending[name] = nil end
+		end
+	end
+end
+
+-- The end of a resync (SB123): the ports that are still pending read linked
+-- again, the new signal shows (SB78), and the box heals as the event said.
+function R.relink(box, item)
+	local before = R.linked_pair(box)
+	local any = false
+	for _, name in ipairs(item.ports) do
+		if item.pending[name] and R.port(box, name) then
+			R.set_status(box, name, "linked")
+			any = true
+		end
+	end
+	if not any then return end
+	if item.specs ~= nil then box.signal.specs = item.specs end
+	if item.video ~= nil then box.signal.video = item.video end
+	if item.audio ~= nil then box.signal.audio = item.audio end
+	R.refresh_signal(box)
+	local after = R.linked_pair(box)
+	if not after or after == before or R.exec(box).mode ~= "passthrough" or not R.link_ok(box) then return end
+	local heal = item.heals == "box" and item.ended
+	if item.heals == "flag" then
+		local b = box.state.behavior
+		local flags = type(b) == "table" and type(b[after]) == "table" and b[after] or {}
+		heal = flags.linkAutoSync == 1 and box.options.relink_auto_sync ~= "silent"
+	end
+	if heal then R.set_mode(box, R.resume_mode(box)) end
+end
+
+-- What falls due on the box's clock: a resync's return, a start with no link
+-- ending (SB125).
+function R.run_timed(box, item)
+	if item.kind == "relink" then
+		R.relink(box, item)
+	elseif item.kind == "revert" then
+		if R.exec(box).mode == item.mode and not R.input_linked(box) then R.stop_sync(box) end
+	end
 end
 
 -- Checks of request bodies (SB21: keys, then values) ------------------------------
@@ -677,11 +881,16 @@ function W.execution(box, body)
 	if R.standalone(box) and body.hueTarget ~= nil then
 		refuse("invalid_state")   -- SB97
 	end
+	local was_syncing = R.syncing(box)
 	box.batch = true
 	W.apply_execution(box, body)
 	box.batch = nil
 	if R.syncing(box) and not R.link_ok(box) then
 		refuse("invalid_state")
+	end
+	if not was_syncing and R.syncing(box) and box.options.start_without_link == "refused16"
+		and not R.input_linked(box) then
+		refuse("invalid_state")   -- SB125
 	end
 	R.stream(box)
 	if preset then preset.lastUsed = T.now(box) end
@@ -712,19 +921,19 @@ function W.apply_execution(box, body)
 	elseif body.mode == "passthrough" then
 		if e.mode == "powersave" then R.power_on(box) else R.stop_sync(box) end
 	elseif body.mode ~= nil then
-		R.set_mode(box, body.mode)
+		R.request_sync(box, body.mode)
 	end
 	if body.toggleSyncMode ~= nil then
-		if e.mode == body.toggleSyncMode then R.stop_sync(box) else R.set_mode(box, body.toggleSyncMode) end
+		if e.mode == body.toggleSyncMode then R.stop_sync(box) else R.request_sync(box, body.toggleSyncMode) end
 	end
 	if body.cycleSyncMode ~= nil then
-		R.set_mode(box, U.cycle(V.SYNC_ORDER, R.settings_mode(box), body.cycleSyncMode))
+		R.request_sync(box, U.cycle(V.SYNC_ORDER, R.settings_mode(box), body.cycleSyncMode))
 	end
 	-- 6. syncActive, toggleSyncActive (SB32, SB33, SB36)
 	local sync = body.syncActive
 	if body.toggleSyncActive == true then sync = not R.syncing(box) end
 	if sync == true and not R.syncing(box) then
-		R.set_mode(box, R.resume_mode(box))
+		R.request_sync(box, R.resume_mode(box))
 	elseif sync == false then
 		R.stop_sync(box)
 	end
@@ -849,6 +1058,9 @@ function W.hue_group(box, body, id)
 	elseif box.foreign == id then
 		box.foreign = nil
 		box.state.hue.connectionState = "connected"
+		R.stream(box)
+	elseif box.stale and box.stale.area == id then
+		R.end_stale(box)   -- SB128: the held area is let go
 		R.stream(box)
 	end
 end
@@ -990,7 +1202,8 @@ function T.now(box)
 end
 
 -- The end of a restart and of the button window, when the clock has passed
--- them.
+-- them; then what else fell due, oldest first (R.run_timed: a resync's
+-- return, a start with no link ending) and the end of a held area (SB128).
 function T.tick(box)
 	local now = T.now(box)
 	if box.down_until and now >= box.down_until then
@@ -998,6 +1211,18 @@ function T.tick(box)
 	end
 	if box.button_until and now >= box.button_until then
 		box.button_held, box.button_until = false, nil
+	end
+	while true do
+		local first, at
+		for i, item in ipairs(box.timed) do
+			if item.due <= now and (not first or item.due < first.due) then first, at = item, i end
+		end
+		if not first then break end
+		table.remove(box.timed, at)
+		R.run_timed(box, first)
+	end
+	if box.stale and now >= box.stale.due then
+		R.end_stale(box)
 	end
 end
 
@@ -1040,13 +1265,15 @@ function A.view(box)
 	end
 	view.registrations = REG.public(box)
 	local hdmi = box.state.hdmi
-	if type(hdmi) == "table" and R.exec(box).mode == "powersave" then
+	local asleep, solo = R.exec(box).mode == "powersave", R.solo(box)
+	if type(hdmi) == "table" and (asleep or solo) then
 		view.hdmi = {}
 		for name, port in pairs(hdmi) do
-			if type(port) == "table" and port.status == "linked" then
+			local reads = type(port) == "table" and port.status ~= nil and R.reads(box, name) or nil
+			if reads ~= nil and reads ~= port.status then
 				local masked = {}
 				for k, v in pairs(port) do masked[k] = v end
-				masked.status = "plugged"
+				masked.status = reads
 				view.hdmi[name] = masked
 			else
 				view.hdmi[name] = port
@@ -1072,18 +1299,21 @@ end
 
 -- A write, whole or not at all: the state and the box's own fields come back
 -- as they were when it is refused (SB20).
-local WRITE_FIELDS = { "foreign", "batch", "down_until", "down_refuses", "button_held", "button_until" }
+local WRITE_FIELDS = { "foreign", "batch", "down_until", "down_refuses", "button_held", "button_until", "stale" }
 
 function A.write(box, rec, handler, arg)
 	local body = REG.json_body(rec)
 	local saved, saved_box = U.copy(box.state), {}
-	for _, k in ipairs(WRITE_FIELDS) do saved_box[k] = box[k] end
+	for _, k in ipairs(WRITE_FIELDS) do saved_box[k] = U.copy(box[k]) end
+	local saved_timed = {}
+	for i, item in ipairs(box.timed) do saved_timed[i] = item end
 	local ok, result = pcall(handler, box, body, arg)
 	if ok then
 		return 200, U.object()
 	end
 	U.restore(box.state, saved)
 	for _, k in ipairs(WRITE_FIELDS) do box[k] = saved_box[k] end
+	box.timed = saved_timed
 	error(result, 0)
 end
 
@@ -1218,13 +1448,18 @@ function E.signal(box, args)
 		return false
 	end
 	return R.with_autosync(box, function()
-		R.port(box, name).status = args.status
+		R.cancel_relink(box, { name })
+		R.set_status(box, name, args.status)
 		R.refresh_signal(box)
-		if name == R.exec(box).hdmiSource and args.status ~= "linked" then
-			R.stop_sync(box)   -- SB74
+		if args.status ~= "linked" then
+			if name == R.exec(box).hdmiSource then
+				R.stop_sync(box)   -- SB74
+			elseif name == "output" and R.output_loss_ends(box) then
+				R.stop_sync(box)   -- SB124
+			end
 		end
 		return true
-	end)
+	end, true)
 end
 
 local function powersave_if(box, flag)
@@ -1256,7 +1491,7 @@ function E.idle(box, args)
 	for _, input in ipairs(R.inputs(box)) do
 		if R.reads(box, input) == "linked" then any_linked = true end
 	end
-	local output_linked = not R.port(box, "output") or R.reads(box, "output") == "linked"
+	local output_linked = R.solo(box) or not R.port(box, "output") or R.reads(box, "output") == "linked"
 	if any_linked and output_linked then
 		return false
 	end
@@ -1274,6 +1509,7 @@ function E.bridge(box, args)
 	if state ~= "connected" and not standalone then
 		R.stop_sync(box)
 	end
+	box.stale = nil   -- SB128: a link event lets the held area go (SB93)
 	box.foreign = state == "busy" and (R.area_key(box, args.group) or R.area_key(box, R.exec(box).hueTarget)) or nil
 	R.stream(box)
 	hue.connectionState = (state == "connected" and R.syncing(box) and not standalone) and "streaming" or state
@@ -1383,6 +1619,110 @@ function E.operating_mode(box, args)
 	assert(type(hue) == "table" and hue.operatingMode ~= nil, "h:event operating_mode: the box has none")
 	R.stop_sync(box)
 	hue.operatingMode = args.mode
+	return true
+end
+
+-- SB123: an HDMI renegotiation, in two steps on the box's clock: the ports
+-- drop now, the link returns down_ms later.
+function E.resync(box, args)
+	local selected = R.exec(box).hdmiSource
+	local input
+	if args.input ~= nil then input = port_of(box, args.input) else input = R.input(box, selected) end
+	local ports = args.ports or "input"
+	assert(ports == "input" or ports == "output" or ports == "both", "h:event resync: ports is input, output or both")
+	local heals = args.heals or "none"
+	assert(heals == "none" or heals == "box" or heals == "flag", "h:event resync: heals is none, box or flag")
+	local mode = args.mode or "passthrough"
+	assert(mode == "passthrough" or mode == "powersave", "h:event resync: mode is passthrough or powersave")
+	local down = M.RESYNC_MS
+	if args.down_ms ~= nil then
+		down = args.down_ms
+	elseif args.down_s ~= nil then
+		down = type(args.down_s) == "number" and args.down_s * 1000 or nil
+	end
+	assert(type(down) == "number" and down >= 0, "h:event resync: down_ms is a time of 0 or more")
+	local specs = args.specs
+	if specs == nil then specs = args.content_specs end
+	assert(specs == nil or U.text(specs), "h:event resync: specs is the text of a contentSpecs")
+	local names = {}
+	if ports ~= "output" then
+		if not input then return false end
+		names[#names + 1] = input
+	end
+	if ports ~= "input" and R.port(box, "output") then names[#names + 1] = "output" end
+	if #names == 0 then return false end
+	R.cancel_relink(box, names)
+	local pending = {}
+	for _, name in ipairs(names) do
+		R.set_status(box, name, "plugged")
+		pending[name] = true
+	end
+	R.refresh_signal(box)
+	local ended = false
+	if R.syncing(box) then
+		for _, name in ipairs(names) do
+			if name == selected or (name == "output" and R.output_loss_ends(box)) then ended = true end
+		end
+		if ended then
+			if mode == "powersave" then R.powersave(box) else R.stop_sync(box) end   -- SB74, SB124, Q13
+		end
+	end
+	box.timed[#box.timed + 1] = { kind = "relink", due = T.now(box) + down, ports = names, pending = pending,
+		specs = specs, video = args.video_supported, audio = args.audio_supported, heals = heals, ended = ended }
+	return true
+end
+
+-- The registration an app_stop names, or the lowest-numbered one that is not
+-- the drivers' (the Hue Sync app's "1" in the fixtures); nil when there is none.
+local function app_registration(box, wanted)
+	local named = {}
+	for id, r in pairs(type(box.state.registrations) == "table" and box.state.registrations or {}) do
+		named[tostring(id)] = r
+	end
+	for id, r in pairs(box.registrations) do named[tostring(id)] = r end
+	if wanted ~= nil then
+		wanted = tostring(wanted)
+		return named[wanted] ~= nil and wanted or nil
+	end
+	local best
+	for id, r in pairs(named) do
+		if r.appName ~= M.APP_NAME and tonumber(id) and (not best or tonumber(id) < tonumber(best)) then best = id end
+	end
+	return best
+end
+
+-- SB126: another registration's PUT ends a sync, the link steady, and moves
+-- that registration's lastUsed (SB88).
+function E.app_stop(box, args)
+	if box.down_until then
+		return false
+	end
+	local id = app_registration(box, args.registration)
+	if not id then
+		return false
+	end
+	local listed = type(box.state.registrations) == "table" and box.state.registrations[id]
+	if box.reg_times[id] then
+		box.reg_times[id].lastUsed = T.now(box)
+	elseif type(listed) == "table" then
+		listed.lastUsed = T.now(box)
+	end
+	R.stop_sync(box)
+	return true
+end
+
+-- A quirk of the world (header, "Options"): name and value.
+function E.option(box, args)
+	local rule = V.OPTIONS[args.name]
+	assert(rule, "h:event option: unknown option " .. tostring(args.name))
+	local value = args.value
+	if rule.number then
+		assert(type(value) == "number" and value >= 0, "h:event option: " .. args.name .. " is a number of 0 or more")
+	else
+		assert(rule.take[value], "h:event option: " .. args.name .. " does not take " .. tostring(value))
+	end
+	box.options[args.name] = value
+	if args.name == "no_signal" then R.refresh_signal(box) end
 	return true
 end
 
@@ -1777,9 +2117,17 @@ function M.new(opts, c4, hidden)
 		silent = false,
 		deferred = false,
 		faults = {},
+		timed = {},
+		lost = {},
+		options = {},
 		c4 = c4,
 		own_ms = 0,
 	}, Box)
+	for name, rule in pairs(V.OPTIONS) do box.options[name] = rule.default end
+	for name, value in pairs(opts.options or {}) do
+		assert(V.OPTIONS[name], "fake.syncbox: unknown option " .. tostring(name))
+		box.options[name] = value
+	end
 	assert(type(box.address) == "string" and box.address ~= "", "fake.syncbox: opts.address should be text")
 	for key, value in pairs(opts.registrations or {}) do
 		add_registration(box, key, value)

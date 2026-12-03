@@ -60,7 +60,11 @@ It covers:
   bridge going busy (another app streams), coming back, losing the link;
   the box renamed in the Hue Sync app; a registration deleted in the app; a
   firmware update (version and API level change, a restart); a reboot
-  (nothing answers for a while, then the same state); an address change.
+  (nothing answers for a while, then the same state); an address change;
+  an HDMI resync (the link drops for a while and returns, possibly with new
+  specs, and the sync ends: `docs/syncbox-resync-design.md` §11); another
+  app stopping sync; and the options that name the answers still open about
+  those (SB123 to SB129 of `docs/syncbox-behaviour.md`).
 - **Faults:** silence (no answer), latency (ms), a 5xx, a dropped
   connection, a body cut short, an oversized body, a redirect, a wrong
   certificate (another CA), another box id behind the same address.
@@ -106,7 +110,22 @@ of rules marked [assumed], each with the house check that settles it.
   `signal` (`input`, `status`), `tv_standby`, `usb_power_lost`, `idle`
   (`minutes`), `bridge` (`state`), `rename` (`name`), `app_deletes`
   (`registration`), `firmware` (`version`, `api_level`), `reboot`,
-  `advance` (`ms`).
+  `advance` (`ms`), `address` (`address`), and, since #586 (the Resume Guard,
+  `docs/syncbox-resync-design.md` §11, rules SB123 to SB129):
+  - `resync` (`input`, `ports`, `down_ms`, `specs`, `heals`, `mode`,
+    `video_supported`, `audio_supported`): the HDMI link of the input, the
+    output or both drops (they read `plugged`, a sync ends) and returns
+    `down_ms` later (3000; 0 is at once) with the new specs; `heals` says
+    whether the box starts again by itself (`none`, `box`, `flag`); `mode`
+    `powersave` is the other answer to Q13;
+  - `app_stop` (`registration`): another registration's PUT ends the sync, the
+    link steady, and moves that registration's `lastUsed`;
+  - `option` (`name`, `value`): one of the box's options, the answers the
+    resync probe will give (`output_loss_ends_sync`, `start_without_link`,
+    `never_linked_syncs`, `relink_auto_sync`, `hold_ms`, `hold_state`,
+    `no_signal`), so each world is
+    tested. The Python control API takes all three through its generic event
+    call (`POST /event`, `tools/fakebox.py event resync input=1 down_ms=3000`).
 - `expect`: `status`, `code` (the box's error code), `has` (keys present),
   `state` (dotted paths into the whole state read after the step, exact
   values), `absent` (paths that must not exist).

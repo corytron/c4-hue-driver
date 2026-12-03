@@ -888,6 +888,498 @@ describe("bridge.entertainment", function()
 		end)
 	end)
 
+	-- 2.0 beta 5 (#586, docs/syncbox-resync-design.md §7.5): a sync box that keeps
+	-- Control4's intent rides out an HDMI resync, so the stopped area is "kept"
+	-- for at most KEEP_CAP_S: no put-back, the label holds, and the lamps keep
+	-- reading as streaming (bridge/lights.lua's part, stood in for below).
+	describe("the keep window (#586)", function()
+		local keeps, clock, handed, held, label_asks
+
+		-- The tv area's keep as the bound box says it (ctx.keeping), by area id.
+		local function keep(area_key, on)
+			keeps[E.area_rids[area_key]] = on
+		end
+
+		-- bridge/lights.lua's part (hold_stream, release_stream): a lamp that
+		-- streamed and now reads normal while e:keeps_lamp holds it keeps
+		-- `streaming` true; a report of streaming ends the hold.
+		local function lights_take_held(container)
+			for _, item in ipairs(container.data) do
+				local model = item.type == "light" and lights.models[item.id] or nil
+				if model then
+					local before = copy(model)
+					hue_model.update(model, item)
+					if model.streaming == false and before.streaming == true and e:keeps_lamp(item.id) then
+						model.streaming = true
+						held[item.id] = true
+					elseif item.mode == "streaming" then
+						held[item.id] = nil
+					end
+					if model.streaming ~= before.streaming then
+						e:lamp_mode(item.id, model.streaming, before)
+					end
+				end
+			end
+			e:settle()
+		end
+
+		local function kevent(text)
+			for _, container in ipairs(decode(text)) do
+				lights_take_held(container)
+				e:on_container(container)
+			end
+		end
+
+		local function kstart()
+			kevent(E.events.area_status("tv", "active"))
+			kevent(E.events.lamp_mode(E.tv_lamps, "streaming"))
+		end
+
+		local function kstop()
+			kevent(E.events.area_status("tv", "inactive"))
+			kevent(E.events.lamp_mode(E.tv_lamps, "normal"))
+		end
+
+		-- The timer armed for `ms`, fired by itself (fire() would fire every one).
+		local function fire_ms(ms)
+			for _, t in ipairs(timers) do
+				if t.active and t.ms == ms then
+					t.active = false
+					t.fn()
+					return true
+				end
+			end
+			return false
+		end
+
+		local function sorted(keys)
+			local out = rids_of(keys)
+			table.sort(out)
+			return out
+		end
+
+		before_each(function()
+			keeps, clock, handed, held, label_asks = {}, 1000, {}, {}, 0
+			lights.release_stream = function(_, rids)
+				handed[#handed + 1] = rids
+				for _, rid in ipairs(rids) do
+					local model = lights.models[rid]
+					if held[rid] and model and model.streaming == true and not e:keeps_lamp(rid) then
+						held[rid] = nil
+						local before = copy(model)
+						model.streaming = false
+						e:lamp_mode(rid, false, before)
+					end
+				end
+			end
+			e = new_e({
+				keeping = function(id) return keeps[id] == true end,
+				now = function() return clock end,
+				label_for = function(id)
+					label_asks = label_asks + 1
+					return keeps[id] and "Living Room Sync Box" or nil
+				end,
+			})
+			fetch()
+		end)
+
+		it("has the cap the contract names: the guard's hold plus 5 seconds", function()
+			assert.equal(25, entertainment.KEEP_CAP_S)
+		end)
+
+		it("holds the put-back, the lamps and the label while a box keeps the area that stopped", function()
+			kstart()
+			keep("tv", true)
+			kevent(E.events.area_status("tv", "inactive"))
+			assert.is_true(e:kept(E.area_rids.tv))
+			assert.same({ 25000 }, armed(), "the cap's timer, no restore")
+			kevent(E.events.lamp_mode(E.tv_lamps, "normal"))
+			assert.same({ 25000 }, armed(), "the lamps read normal: still no restore")
+			for _, key in ipairs(E.tv_lamps) do
+				assert.is_true(e:is_streaming(E.rids[key]), "held: " .. key)
+				assert.is_true(e:keeps_lamp(E.rids[key]), key)
+				assert.equal("Living Room Sync Box", e:stream_label(E.rids[key]), "the box's name, not another app: " .. key)
+			end
+			assert.is_false(e:keeps_lamp(E.rids.desk), "a lamp of the Office area only")
+			assert.same({}, puts)
+			assert.same({}, handed)
+			fire_ms(3000)
+			assert.same({}, puts, "nothing was armed at 3 s")
+			assert.is_true(saw("Living Room TV is kept"))
+		end)
+
+		it("is kept only after a stop it saw, while the area is on the list and inactive", function()
+			keep("tv", true)
+			assert.is_false(e:kept(E.area_rids.tv), "inactive since load: no stop seen")
+			assert.is_false(e:keeps_lamp(E.rids.tv_left))
+			kstart()
+			assert.is_false(e:kept(E.area_rids.tv), "an active area is streaming, not kept")
+			kstop()
+			assert.is_true(e:kept(E.area_rids.tv))
+			assert.is_false(e:kept(E.area_rids.office), "another area")
+			assert.is_false(e:kept(nil))
+			assert.is_false(e:kept("unknown-area"))
+			-- Not kept for a box that does not say so, and not once the box stops saying it.
+			keep("tv", false)
+			assert.is_false(e:kept(E.area_rids.tv))
+		end)
+
+		it("is not kept for a stop a Control4 stop caused: the box said false before the area stopped", function()
+			kstart()
+			keep("tv", false)
+			kstop()
+			assert.is_false(e:kept(E.area_rids.tv))
+			assert.same({ 3000 }, armed(), "the put-back as today, and no cap")
+			for _, key in ipairs(E.tv_lamps) do
+				assert.is_false(e:is_streaming(E.rids[key]), key)
+			end
+			assert.is_nil(e:stream_label(E.rids.tv_left), "the lamp no longer streams")
+			kevent(E.events.lamp_state({ tv_left = { brightness = "100" } }))
+			fire()
+			assert.equal(1, #puts)
+			assert.same({ brightness = 60 }, put_for("tv_left").body.dimming)
+		end)
+
+		it("releases the lamps, tells on_lamps_changed and arms the put-back when the box ends keeping", function()
+			kstart()
+			keep("tv", true)
+			kstop()
+			changes = {}
+			keep("tv", false)
+			e:keeping_changed()
+			assert.same({ sorted(E.tv_lamps) }, handed)
+			for _, key in ipairs(E.tv_lamps) do
+				assert.is_false(e:is_streaming(E.rids[key]), key)
+				assert.is_false(e:keeps_lamp(E.rids[key]), key)
+			end
+			assert.same({ sorted(E.tv_lamps) }, changes, "the lamps whose streaming changed, once")
+			assert.same({ 3000 }, armed(), "the cap's timer cancelled, the put-back armed RESTORE_AFTER_S later")
+			kevent(E.events.lamp_state({ tv_left = { brightness = "100" }, floor = { mirek = 303 } }))
+			fire()
+			assert.equal(2, #puts)
+			assert.same({ { name = "Living Room TV", count = 2 } }, restored)
+		end)
+
+		it("ends at the cap whatever the box says: its timer, then the put-back", function()
+			kstart()
+			keep("tv", true)
+			kstop()
+			clock = 1000 + 24
+			assert.is_true(e:kept(E.area_rids.tv), "24 seconds after the stop")
+			assert.is_true(fire_ms(25000))
+			assert.is_false(e:kept(E.area_rids.tv), "the timer ended it, whatever the clock reads")
+			assert.same({ sorted(E.tv_lamps) }, handed)
+			assert.same({ 3000 }, armed())
+			fire()
+			assert.truthy(saw("the keep of Living Room TV is over"))
+		end)
+
+		it("reads the clock too: 25 seconds after the stop it is not kept, even before the timer fires", function()
+			kstart()
+			keep("tv", true)
+			kstop()
+			clock = 1000 + 25
+			assert.is_false(e:kept(E.area_rids.tv))
+			assert.is_false(e:keeps_lamp(E.rids.tv_left))
+			assert.equal("another app", e:stream_label(E.rids.tv_left), "a held lamp past the cap: not the box's")
+			e:keeping_changed()
+			assert.same({ sorted(E.tv_lamps) }, handed)
+			assert.same({ 3000 }, armed())
+		end)
+
+		it("does not put the lamps back for a flap, and not flip them: the stream returns within the keep", function()
+			kstart()
+			keep("tv", true)
+			kstop()
+			changes = {}
+			local sent_before = #streams
+			kevent(E.events.area_status("tv", "active"))
+			assert.same({}, armed(), "no cap and no restore: the keep is over, the stream is back")
+			assert.is_false(e:kept(E.area_rids.tv))
+			kevent(E.events.lamp_mode(E.tv_lamps, "streaming"))
+			assert.same({}, changes, "no lamp changed its streaming across the whole flap")
+			assert.same({}, handed)
+			assert.same({}, puts)
+			for _, key in ipairs(E.tv_lamps) do
+				assert.is_true(e:is_streaming(E.rids[key]), key)
+				assert.is_nil(held[E.rids[key]], "a report of streaming ends the hold: " .. key)
+			end
+			assert.equal(sent_before + 1, #streams, "the bridge's own stop and start still fire")
+			assert.same({ "Living Room TV", true, "Living Room TV", false, "Living Room TV", true },
+				{ streams[1].name, streams[1].started, streams[2].name, streams[2].started, streams[3].name,
+					streams[3].started })
+			fire()
+			assert.same({}, puts, "nothing to put back")
+		end)
+
+		it("keeps again, for a second flap, with a fresh cap", function()
+			kstart()
+			keep("tv", true)
+			kstop()
+			clock = clock + 10
+			kstart()
+			clock = clock + 10
+			kstop()
+			assert.is_true(e:kept(E.area_rids.tv))
+			assert.same({ 25000 }, armed(), "the cap runs from this stop, not the first")
+			clock = clock + 24
+			assert.is_true(e:kept(E.area_rids.tv))
+			clock = clock + 1
+			assert.is_false(e:kept(E.area_rids.tv))
+		end)
+
+		it("holds back a put-back that was already armed when the box's keeping arrives late", function()
+			kstart()
+			kstop()
+			assert.same({ 3000 }, armed(), "no keeping at the stop")
+			keep("tv", true)
+			e:keeping_changed()
+			assert.same({ 25000 }, armed(), "the restore disarmed, the cap armed")
+			keep("tv", false)
+			e:keeping_changed()
+			assert.same({ 3000 }, armed())
+		end)
+
+		it("is not kept for an area deleted in Hue, which is put back as before", function()
+			event(E.events.area_status("office", "active"))
+			event(E.events.lamp_mode(E.office_lamps, "streaming"))
+			keep("office", true)
+			kevent(E.events.office_delete)
+			assert.is_false(e:kept(E.area_rids.office))
+			assert.is_false(e:keeps_lamp(E.rids.desk))
+		end)
+
+		it("keeps a lamp two areas share until both keeps are over", function()
+			kstart()
+			kevent(E.events.area_status("office", "active"))
+			kevent(E.events.lamp_mode({ "desk", "shelf" }, "streaming"))
+			keep("tv", true)
+			keep("office", true)
+			kevent(E.events.area_status("tv", "inactive"))
+			kevent(E.events.area_status("office", "inactive"))
+			kevent(E.events.lamp_mode({ "tv_strip", "tv_left", "tv_right", "tv_bar", "floor", "desk", "shelf" }, "normal"))
+			assert.same({ 25000, 25000 }, armed(), "one cap each")
+			keep("tv", false)
+			e:keeping_changed()
+			assert.same({ sorted({ "tv_strip", "tv_left", "tv_right", "tv_bar" }) }, handed,
+				"the floor lamp stays: the Office keeps it")
+			assert.is_true(e:is_streaming(E.rids.floor))
+			assert.is_false(e:is_streaming(E.rids.tv_left))
+			assert.same({ 25000 }, armed(), "the Office's cap; the TV's put-back waits for the floor lamp the Office holds")
+			keep("office", false)
+			e:keeping_changed()
+			assert.is_false(e:is_streaming(E.rids.floor))
+			assert.is_false(e:is_streaming(E.rids.desk))
+			assert.same({ 3000, 3000 }, armed(), "both put-backs, the cap cancelled")
+		end)
+
+		it("holds the label and the lamps with After A Sync Ends As Hue decides, and ends them as well", function()
+			after = "As Hue decides"
+			kstart()
+			keep("tv", true)
+			kstop()
+			assert.is_true(e:is_streaming(E.rids.tv_left))
+			assert.equal("Living Room Sync Box", e:stream_label(E.rids.tv_left))
+			assert.same({ 25000 }, armed())
+			assert.is_true(fire_ms(25000))
+			assert.same({ sorted(E.tv_lamps) }, handed)
+			assert.is_false(e:is_streaming(E.rids.tv_left))
+			assert.same({}, puts)
+		end)
+
+		it("arms one cap for the keep, whatever asks: the stop, a check, a lamp's question", function()
+			kstart()
+			keep("tv", true)
+			kstop()
+			e:keeping_changed()
+			e:keeps_lamp(E.rids.tv_left)
+			e:check_restores()
+			assert.same({ 25000 }, armed())
+			e:stop()
+			assert.same({}, armed(), "stop() cancels the cap, as the restores")
+		end)
+
+		it("does not fire a cap that was cancelled or replaced", function()
+			kstart()
+			keep("tv", true)
+			kstop()
+			local stale = timers[#timers]
+			assert.equal(25000, stale.ms)
+			kevent(E.events.area_status("tv", "active"))
+			assert.is_false(stale.active, "cancelled at the stream's return")
+			stale.fn()  -- a timer that fired anyway
+			assert.is_false(e:kept(E.area_rids.tv))
+			kstop()
+			assert.is_true(e:kept(E.area_rids.tv))
+			stale.fn()
+			assert.is_true(e:kept(E.area_rids.tv), "a stale timer does not end the new keep")
+		end)
+
+		it("reads false, with one warning, when keeping raises, and without ctx.keeping at all", function()
+			e = new_e({ keeping = function() error("no sync boxes") end })
+			fetch()
+			event(E.events.area_status("tv", "active"))
+			event(E.events.area_status("tv", "inactive"))
+			assert.is_false(e:kept(E.area_rids.tv))
+			assert.is_true(saw("keeping failed"))
+			assert.same({ 3000 }, armed(), "the put-back as today")
+			e = new_e()
+			fetch()
+			event(E.events.area_status("tv", "active"))
+			event(E.events.area_status("tv", "inactive"))
+			assert.is_false(e:kept(E.area_rids.tv))
+		end)
+
+		it("survives a lights module without release_stream, or one that raises", function()
+			kstart()
+			keep("tv", true)
+			kstop()
+			keep("tv", false)
+			lights.release_stream = nil
+			e:keeping_changed()
+			assert.same({}, handed)
+			assert.is_true(e:is_streaming(E.rids.tv_left), "the lamps stay as lights.lua left them")
+			lights.release_stream = function() error("boom") end
+			kstart()
+			keep("tv", true)
+			kstop()
+			keep("tv", false)
+			e:keeping_changed()
+			assert.is_true(saw("release_stream failed"))
+		end)
+	end)
+
+	-- The three modules together as the bridge driver wires them (#586): the real
+	-- lights module holds the lamps, the real sync boxes module says who keeps an
+	-- area, and this module ties the two (ctx.keeping, on_keeping, release_stream).
+	describe("with the real lights and sync boxes modules (#586)", function()
+		local L, sb, clock, BRIDGE, BOX, DEVICE
+
+		local function lights_event(text)
+			for _, container in ipairs(decode(text)) do
+				L:on_container(container)
+				e:on_container(container)
+			end
+		end
+
+		-- The box's word to the bridge: sync state and keeping flag, as link.lua sends it.
+		local function box_says(syncing, keeping)
+			assert.is_true(sb:state({ device_id = tostring(DEVICE), box_id = BOX, bridge_id = BRIDGE,
+				area_id = E.area_rids.tv, syncing = syncing, keeping = keeping }))
+		end
+
+		before_each(function()
+			BRIDGE, BOX, DEVICE, clock = "001788fffe123abc", "0A1B2C3D4E5F", 2001, 1000
+			local fake = require("helpers.fake_c4")
+			fake.install_c4()
+			for _, m in ipairs({ "bridge.http", "bridge.registry", "bridge.groups", "bridge.lights", "bridge.syncboxes" }) do
+				package.loaded[m] = nil
+			end
+			L = require("bridge.lights").new({ http = http, log = log, entertainment = function() return e end })
+			L:absorb({ light = items(E.light), device = items(E.device) })
+			lights = L
+			sb = require("bridge.syncboxes").new({
+				send = function() end,
+				bridge_id = function() return BRIDGE end,
+				areas = function() return e:areas() end,
+				display_name = function() return "Living Room Sync Box" end,
+				bound = function() return { [DEVICE] = "Hue Sync Box" } end,
+				on_keeping = function() e:keeping_changed() end,
+				log = log,
+			})
+			e = new_e({
+				lights = function() return L end,
+				now = function() return clock end,
+				keeping = function(id) return sb:keeping(id) end,
+				label_for = function(id) return sb:label_for(id) end,
+			})
+			fetch()
+			sb:binding_changed(2, "HUE_SYNCBOX", true, DEVICE)
+			assert.is_true(sb:hello({ device_id = tostring(DEVICE), box_id = BOX, bridge_id = BRIDGE,
+				area_id = E.area_rids.tv, syncing = "false", keeping = "false" }))
+		end)
+
+		it("rides out a resync: no flip, no put-back, the box's name on the lamps; the stream returns", function()
+			box_says("true", "true")
+			lights_event(E.events.area_status("tv", "active"))
+			lights_event(E.events.lamp_mode(E.tv_lamps, "streaming"))
+			changes, puts = {}, {}
+			lights_event(E.events.area_status("tv", "inactive"))
+			lights_event(E.events.lamp_mode(E.tv_lamps, "normal"))
+			assert.is_true(e:kept(E.area_rids.tv))
+			for _, key in ipairs(E.tv_lamps) do
+				assert.is_true(L:is_streaming(E.rids[key]), key)
+				assert.equal("Living Room Sync Box", L:stream_label(E.rids[key]), key)
+			end
+			assert.same({}, changes, "no lamp's streaming changed")
+			assert.same({ 25000 }, armed())
+			box_says("false", "true")  -- the raw sync state drops; the guard still keeps
+			assert.is_true(e:kept(E.area_rids.tv))
+			lights_event(E.events.area_status("tv", "active"))
+			lights_event(E.events.lamp_mode(E.tv_lamps, "streaming"))
+			box_says("true", "true")
+			assert.same({}, changes)
+			assert.same({}, armed(), "the keep is over because the stream is back")
+			fire()
+			assert.same({}, puts)
+		end)
+
+		it("ends a keep the box ends: the lamps flip, the zone lights hear it, the put-back follows", function()
+			box_says("true", "true")
+			lights_event(E.events.area_status("tv", "active"))
+			lights_event(E.events.lamp_mode(E.tv_lamps, "streaming"))
+			lights_event(E.events.area_status("tv", "inactive"))
+			lights_event(E.events.lamp_mode(E.tv_lamps, "normal"))
+			changes = {}
+			box_says("false", "false")  -- the box gives the intent up (a person stopped it)
+			for _, key in ipairs(E.tv_lamps) do
+				assert.is_false(L:is_streaming(E.rids[key]), key)
+			end
+			local told = {}
+			for _, rids in ipairs(changes) do
+				for _, rid in ipairs(rids) do told[#told + 1] = rid end
+			end
+			table.sort(told)
+			local want = rids_of(E.tv_lamps)
+			table.sort(want)
+			assert.same(want, told, "on_lamps_changed named each lamp once")
+			assert.same({ 3000 }, armed())
+			lights_event(E.events.lamp_state({ tv_left = { brightness = "100" } }))
+			fire()
+			assert.equal(1, #puts)
+			assert.same({ brightness = 60 }, put_for("tv_left").body.dimming)
+		end)
+
+		it("ends at the cap when the box never says false", function()
+			box_says("true", "true")
+			lights_event(E.events.area_status("tv", "active"))
+			lights_event(E.events.lamp_mode(E.tv_lamps, "streaming"))
+			lights_event(E.events.area_status("tv", "inactive"))
+			lights_event(E.events.lamp_mode(E.tv_lamps, "normal"))
+			clock = clock + 25
+			for _, t in ipairs(timers) do
+				if t.active and t.ms == 25000 then
+					t.active = false
+					t.fn()
+				end
+			end
+			assert.is_false(L:is_streaming(E.rids.tv_left))
+			assert.same({ 3000 }, armed())
+		end)
+
+		it("keeps nothing for a deliberate stop: the box said false before the area stopped", function()
+			box_says("true", "true")
+			lights_event(E.events.area_status("tv", "active"))
+			lights_event(E.events.lamp_mode(E.tv_lamps, "streaming"))
+			box_says("true", "false")  -- Control4's stop: the guard clears at enqueue, the box stops after
+			lights_event(E.events.area_status("tv", "inactive"))
+			lights_event(E.events.lamp_mode(E.tv_lamps, "normal"))
+			assert.is_false(e:kept(E.area_rids.tv))
+			assert.is_false(L:is_streaming(E.rids.tv_left))
+			assert.same({ 3000 }, armed())
+		end)
+	end)
+
 	describe("Last Action texts", function()
 		it("are the contract's", function()
 			local area = { name = "Living Room TV" }

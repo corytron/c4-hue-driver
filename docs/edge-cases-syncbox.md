@@ -77,6 +77,10 @@ the motion note hold. For the sync box they read:
    "corrected" by itself: Director ignores unsolicited notifications and runs
    no pathing in reverse [verified: PP
    `116_proxy_and_protocol_best_practices/_1-AVPATHINGUNSOLICITEDNOTIFICATIONSANDCONTROL4UI.md`].
+   One exception (#586, [`syncbox-resync-design.md`](syncbox-resync-design.md)
+   rule 2): the Resume Guard restores Control4's own intent, never an
+   outside choice. It only resumes a sync Control4 started, after evidence
+   of an HDMI change, under a plan that still says sync.
 5. **The box's own automations are Hue-side automations.** CEC input switch,
    hot-plug input switch, auto-sync on link and the power-save triggers act
    on their own, like the Hue automations of #280. They are read and shown,

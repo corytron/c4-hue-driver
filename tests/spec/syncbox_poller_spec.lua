@@ -3,8 +3,10 @@
 -- the box is on, 30 s in power save, 60 s after 3 failures in a row; a read
 -- 1 s after a command and at once on a hint (at most one per 2 s); offline
 -- after 5 minutes without an answer (#428), online at the next good read;
--- polling stops on a 401 or 403. The client is a stand-in that records each
--- GET and answers when the spec says; timers run on the fake clock
+-- polling stops on a 401 or 403; p:hurry (#586, docs/syncbox-resync-design.md
+-- 3.4, 6.1; cases K26 and K42) speeds the 5 s up while a sync is kept or held.
+-- The client is a stand-in that records each GET and answers when the spec
+-- says; timers run on the fake clock
 -- (tests/helpers/fake_c4.lua, c4.advance). States are written by hand from
 -- docs/syncbox-api-research.md §2's field names. Placeholders only: box
 -- 0A1B2C3D4E5F.
@@ -504,6 +506,463 @@ describe("syncbox/poller.lua (#534)", function()
 
 		it("needs a client", function()
 			assert.has_error(function() poller.new({}) end)
+		end)
+	end)
+
+	-- p:hurry (#586, docs/syncbox-resync-design.md 3.3, 3.4, 6.1; K26, K42): the
+	-- regular cadence of a kept or held sync, 2 s while armed and 1 s holding.
+	describe("hurry (#586)", function()
+		local function silent() return { false, nil, nil, "transfer failed (28): timeout" } end
+
+		-- Answers every read silently as it starts, one 100 ms step at a time, for
+		-- `ms`; the gap between the starts shows the cadence.
+		local function fail_for(ms)
+			respond(ms, silent)
+		end
+
+		it("sets the regular cadence after each answer, until hurry(nil) (K26)", function()
+			p:hurry(2000)
+			p:start()
+			client:good()
+			c4.advance(1999)
+			assert.equal(1, #client.calls)
+			c4.advance(1)
+			assert.equal(2, #client.calls)
+			client:good()
+			p:hurry(1000) -- brings the waiting read forward, counted from the last answer
+			c4.advance(999)
+			assert.equal(2, #client.calls)
+			c4.advance(1)
+			assert.equal(3, #client.calls)
+			p:hurry(nil) -- while the read is in flight
+			client:good()
+			c4.advance(4999)
+			assert.equal(3, #client.calls)
+			c4.advance(1)
+			assert.equal(4, #client.calls)
+			assert.same({ 2000, 1000, 5000 }, gaps())
+		end)
+
+		it("never reads faster than 1 s, whatever it is asked", function()
+			for _, v in ipairs({ 1000, 999, 500, 100, 1, 0, -5, 0.4 }) do
+				client = new_client()
+				seen = {}
+				p = new_poller()
+				p:hurry(v)
+				p:start()
+				client:good()
+				c4.advance(999)
+				assert.equal(1, #client.calls, tostring(v))
+				c4.advance(1)
+				assert.equal(2, #client.calls, tostring(v))
+			end
+		end)
+
+		it("never starts two reads within 1 s of each other, with hints and commands as well", function()
+			p:hurry(100)
+			p:start()
+			for _ = 1, 200 do
+				while client:open() > 0 do client:good() end
+				p:soon("hint")
+				p:soon("command")
+				c4.advance(100)
+			end
+			assert.is_true(#client.calls > 10) -- 20 s of it
+			for _, gap in ipairs(gaps()) do
+				assert.is_true(gap >= poller.HURRY_MIN_MS, "a gap of " .. gap .. " ms")
+			end
+		end)
+
+		it("only speeds the poller up: nothing slower than the regular 5 s", function()
+			p:hurry(20000)
+			p:start()
+			client:good()
+			c4.advance(4999)
+			assert.equal(1, #client.calls)
+			c4.advance(1)
+			assert.equal(2, #client.calls)
+		end)
+
+		it("clears for a value that is not a number", function()
+			for _, v in ipairs({ "fast", true, {}, 0 / 0, math.huge, -math.huge }) do
+				client = new_client()
+				seen = {}
+				p = new_poller()
+				p:hurry(1000)
+				p:hurry(v)
+				p:start()
+				client:good()
+				c4.advance(4999)
+				assert.equal(1, #client.calls, tostring(v))
+				c4.advance(1)
+				assert.equal(2, #client.calls, tostring(v))
+			end
+		end)
+
+		it("tells what it counts now, in hurried()", function()
+			assert.is_nil(p:hurried())
+			p:hurry(2000)
+			assert.equal(2000, p:hurried())
+			p:start()
+			client:good(powersave())
+			assert.is_nil(p:hurried())
+			c4.advance(30000)
+			client:good()
+			assert.equal(2000, p:hurried())
+			p:hurry(nil)
+			assert.is_nil(p:hurried())
+		end)
+
+		it("is ignored in power save, and counts again once the box is on", function()
+			p:hurry(1000)
+			p:start()
+			client:good(powersave())
+			c4.advance(29999)
+			assert.equal(1, #client.calls)
+			c4.advance(1)
+			assert.equal(2, #client.calls)
+			client:good(box_state())
+			c4.advance(1000)
+			assert.equal(3, #client.calls)
+			assert.same({ 30000, 1000 }, gaps())
+		end)
+
+		it("is ignored while failing: three failed reads drop it to 60 s (K42, without through_failures)", function()
+			p:hurry(1000)
+			p:start()
+			client:silent()
+			c4.advance(1000)
+			client:silent()
+			c4.advance(1000)
+			client:silent()
+			c4.advance(59999)
+			assert.equal(3, #client.calls)
+			c4.advance(1)
+			assert.equal(4, #client.calls)
+			assert.same({ 1000, 1000, 60000 }, gaps())
+			client:good() -- the box answers: the hurried cadence counts again
+			c4.advance(1000)
+			assert.equal(5, #client.calls)
+		end)
+
+		it("holds through failed reads with through_failures, for at most 30 s (K42)", function()
+			p:hurry(1000, true)
+			p:start()
+			for _ = 1, 31 do
+				client:silent()
+				c4.advance(1000)
+			end
+			-- Answers at 0 to 29 s are followed by a read 1 s later; the answer at
+			-- 30 s is the first to find the hold over.
+			local g = gaps()
+			for i = 1, 30 do
+				assert.equal(1000, g[i], "gap " .. i)
+			end
+			assert.equal(31, #client.calls) -- the one at 30 s
+			assert.is_nil(p:hurried())
+			c4.advance(58999) -- 60 s after the answer at 30 s
+			assert.equal(31, #client.calls)
+			c4.advance(1)
+			assert.equal(32, #client.calls)
+			assert.equal(60000, gaps()[31])
+		end)
+
+		it("holds for as long as the caller names, never past 30 s", function()
+			-- { the hold asked for, the first slow gap }: the answer at (n - 1) s is the
+			-- first to find a hold of n - 1 s over.
+			for _, c in ipairs({ { 5000, 6 }, { 20000, 21 }, { 29999, 31 }, { 120000, 31 } }) do
+				client = new_client()
+				seen = {}
+				p = new_poller()
+				p:hurry(1000, c[1])
+				p:start()
+				local t0 = c4.now_ms
+				local reads = 0
+				for _ = 1, 100 do
+					if client:open() > 0 then
+						reads = reads + 1
+						client:silent()
+					end
+					c4.advance(1000)
+				end
+				-- The slow read comes 60 s after the answer that found the hold over.
+				local g = gaps()
+				local slow
+				for i, gap in ipairs(g) do
+					if gap == poller.FAILING_MS then slow = i break end
+				end
+				assert.equal(c[2], slow, "a hold of " .. c[1] .. " ms: the " .. tostring(slow) .. "th gap is the slow one")
+				assert.equal(t0, client.calls[1].at)
+				assert.is_true(reads >= c[2])
+			end
+		end)
+
+		it("does not restart the hold when it is called again at every read", function()
+			p:hurry(1000, true)
+			p:start()
+			for _ = 1, 31 do
+				client:silent()
+				p:hurry(1000, true)
+				c4.advance(1000)
+			end
+			c4.advance(59000)
+			assert.equal(60000, gaps()[31])
+			-- A call without through_failures ends the hold; a later one starts a new one.
+			p:hurry(1000)
+			assert.is_nil(p:hurried()) -- failing, no hold
+			p:hurry(1000, true)
+			assert.equal(1000, p:hurried())
+		end)
+
+		it("ends the hold with a call without through_failures, and with hurry(nil)", function()
+			for _, how in ipairs({ "plain", "nil" }) do
+				client = new_client()
+				seen = {}
+				p = new_poller()
+				p:hurry(1000, true)
+				p:start()
+				client:silent()
+				c4.advance(1000)
+				client:silent()
+				c4.advance(1000)
+				if how == "plain" then p:hurry(2000) else p:hurry(nil) end
+				client:silent() -- the third failure: the hold is over
+				c4.advance(59999)
+				assert.equal(3, #client.calls, how)
+				c4.advance(1)
+				assert.equal(4, #client.calls, how)
+			end
+		end)
+
+		it("takes number and zero or less for through_failures as a hold of that size, or none", function()
+			for _, v in ipairs({ 0, -1, 0 / 0, false }) do
+				client = new_client()
+				seen = {}
+				p = new_poller()
+				p:hurry(1000, v)
+				p:start()
+				for _ = 1, 3 do
+					client:silent()
+					c4.advance(1000)
+				end
+				-- The third answer found no hold: the next read is 60 s on.
+				assert.equal(3, #client.calls, tostring(v))
+				assert.is_nil(p:hurried(), tostring(v))
+			end
+		end)
+
+		it("never lets power save through, even with through_failures", function()
+			p:hurry(1000, true)
+			p:start()
+			client:good(powersave())
+			assert.is_nil(p:hurried())
+			for _ = 1, 3 do
+				c4.advance(30000) -- power save: 30 s, whatever was asked
+				client:silent()
+			end
+			assert.is_nil(p:hurried()) -- failing, and the last good read was power save
+			c4.advance(59999)
+			assert.equal(4, #client.calls)
+			c4.advance(1)
+			assert.equal(5, #client.calls)
+			assert.same({ 30000, 30000, 30000, 60000 }, gaps())
+		end)
+
+		it("keeps the hurried cadence through failed reads of 6 s, as a silent box makes them", function()
+			p:hurry(1000, true)
+			p:start()
+			client:good()
+			-- A box that does not answer: each read waits 6 s, then fails.
+			local starts = {}
+			local stop = c4.now_ms + 25000
+			while c4.now_ms < stop do
+				if client:open() > 0 then
+					starts[#starts + 1] = c4.now_ms
+					c4.advance(6000)
+					client:silent()
+				else
+					c4.advance(100)
+				end
+			end
+			for i = 2, #starts do
+				assert.equal(7000, starts[i] - starts[i - 1], "read " .. i) -- 6 s of waiting and the 1 s cadence
+			end
+			assert.is_true(#starts >= 3)
+		end)
+
+		it("leaves the offline rule alone: offline once, 5 minutes after the first unanswered read", function()
+			p:hurry(1000, true)
+			p:start()
+			local t0 = c4.now_ms
+			fail_for(320000)
+			assert.equal(1, count("offline"))
+			for _, s in ipairs(seen) do
+				if s[1] == "offline" then
+					assert.equal(t0, s[2])
+					assert.equal(t0 + 300000, s.at)
+				end
+			end
+		end)
+
+		it("makes the gap between a hint's reads 1 s while hurried, 2 s otherwise (K26)", function()
+			-- Hurried at 2 s so the hint, not the cadence, brings the read.
+			p:hurry(2000)
+			p:start()
+			client:good()
+			c4.advance(500)
+			p:soon("hint")
+			c4.advance(499)
+			assert.equal(1, #client.calls)
+			c4.advance(1)
+			assert.equal(2, #client.calls)
+			assert.equal(1000, client.calls[2].at - client.calls[1].at)
+			client:good()
+			p:hurry(nil)
+			c4.advance(500)
+			p:soon("hint") -- 500 ms after the last read: 2 s from its start
+			c4.advance(1499)
+			assert.equal(2, #client.calls)
+			c4.advance(1)
+			assert.equal(3, #client.calls)
+			assert.equal(2000, client.calls[3].at - client.calls[2].at)
+		end)
+
+		it("keeps the 2 s gap of a hint in power save and while failing without the hold", function()
+			p:hurry(1000)
+			p:start()
+			client:good(powersave())
+			c4.advance(500)
+			p:soon("hint")
+			c4.advance(1499)
+			assert.equal(1, #client.calls)
+			c4.advance(1)
+			assert.equal(2, #client.calls)
+			assert.equal(2000, client.calls[2].at - client.calls[1].at)
+		end)
+
+		it("gives the same 1 s to a command's read, hurried or not", function()
+			p:hurry(2000)
+			p:start()
+			client:good()
+			c4.advance(100)
+			p:soon("command")
+			c4.advance(999)
+			assert.equal(1, #client.calls)
+			c4.advance(1)
+			assert.equal(2, #client.calls)
+		end)
+
+		it("brings a waiting regular read forward when it is called between reads", function()
+			p:start()
+			client:good() -- the next regular read waits until 5 s
+			c4.advance(1500)
+			p:hurry(2000) -- 2 s after the last answer: in 500 ms
+			c4.advance(499)
+			assert.equal(1, #client.calls)
+			c4.advance(1)
+			assert.equal(2, #client.calls)
+			p:hurry(nil)
+			client:good()
+			c4.advance(4500)
+			p:hurry(1000) -- due 3.5 s ago: the read comes now, from a timer
+			assert.equal(2, #client.calls)
+			c4.advance(1)
+			assert.equal(3, #client.calls)
+		end)
+
+		it("leaves a read that is already due sooner alone", function()
+			p:start()
+			client:good()
+			p:soon("command") -- a read in 1 s
+			p:hurry(2000) -- 2 s after the answer: later than the command's read
+			c4.advance(999)
+			assert.equal(1, #client.calls)
+			c4.advance(1)
+			assert.equal(2, #client.calls)
+			client:good()
+			c4.advance(1999)
+			assert.equal(2, #client.calls)
+			c4.advance(1)
+			assert.equal(3, #client.calls)
+			assert.same({ 1000, 2000 }, gaps())
+		end)
+
+		it("starts no read while one is in flight, and none while stopped", function()
+			p:hurry(1000)
+			p:start()
+			c4.advance(3000)
+			assert.equal(1, client:open())
+			p:hurry(1000)
+			p:hurry(2000, true)
+			c4.advance(10)
+			assert.equal(1, #client.calls) -- the one in flight, once
+			client:good() -- its schedule uses the cadence set meanwhile
+			c4.advance(1999)
+			assert.equal(1, #client.calls)
+			c4.advance(1)
+			assert.equal(2, #client.calls)
+			client:good()
+			p:stop()
+			p:hurry(1000)
+			c4.advance(60000)
+			assert.equal(2, #client.calls)
+		end)
+
+		it("takes the cadence from a callback, after the answer that called it (the driver's use)", function()
+			p = new_poller({ on_state = function(model)
+				p:hurry(model.syncing and 2000 or nil)
+			end })
+			p:start()
+			client:good() -- syncing: hurried from inside on_state
+			c4.advance(1999)
+			assert.equal(1, #client.calls)
+			c4.advance(1)
+			assert.equal(2, #client.calls)
+			client:good(box_state({ syncActive = false, mode = "passthrough" })) -- not syncing: the regular cadence
+			c4.advance(4999)
+			assert.equal(2, #client.calls)
+			c4.advance(1)
+			assert.equal(3, #client.calls)
+			assert.same({ 2000, 5000 }, gaps())
+		end)
+
+		it("outlives stop and start, and may be set before the first start", function()
+			p:hurry(2000)
+			p:start()
+			client:good()
+			p:stop()
+			p:start()
+			assert.equal(2, #client.calls)
+			client:good()
+			c4.advance(2000)
+			assert.equal(3, #client.calls)
+		end)
+
+		it("does not double a read, with the hurried cadence and a read that takes long", function()
+			client = new_client({ handles = true })
+			p = new_poller()
+			p:hurry(1000)
+			p:start()
+			for _ = 1, 100 do
+				p:soon("hint")
+				c4.advance(1000)
+				assert.is_true(client:open() <= 1)
+			end
+			assert.is_true(#client.calls > 3)
+		end)
+
+		it("keeps polling when the hurry's own state is odd: stop inside a callback", function()
+			p = new_poller({ on_state = function()
+				p:hurry(1000, true)
+				p:stop()
+				p:hurry(nil)
+			end })
+			p:hurry(1000)
+			p:start()
+			client:good()
+			assert.is_false(p:is_running())
+			c4.advance(60000)
+			assert.equal(1, #client.calls)
 		end)
 	end)
 end)

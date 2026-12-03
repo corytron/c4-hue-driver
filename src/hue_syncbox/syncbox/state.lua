@@ -26,7 +26,9 @@
 --              intense) (R1 §2.6)
 --   hdmi       input1 (input2 to input4 on four-input boxes) and output,
 --              each with name, type (26 values) and status (unplugged,
---              plugged, linked, unknown) (R1 §2.7)
+--              plugged, linked, unknown) (R1 §2.7); contentSpecs (text such
+--              as "3840 x 2160 @ 60000 - SDR": size, frame rate in mHz,
+--              range), videoSyncSupported and audioSyncSupported (R1 §2.7)
 --   behavior   flags as 0 or 1, never true or false (R1 §2.8):
 --              inactivePowersave (minutes), cecPowersave, usbPowersave,
 --              hpdInputSwitch, arcBypassMode, soloMode (level 14), and per
@@ -65,6 +67,21 @@
 --   device_type (the box's own deviceType text), firmware, api_level,
 --   build, overheating, undervolt
 --   inputs       { { n, name, type, status } }, as many as the box has
+--   output       { status } (hdmi.output.status, the same four words); absent
+--                with no hdmi.output; status absent when the output reports none
+--   specs        { text, w, h, hz, range, none } (hdmi.contentSpecs, the signal
+--                of the selected input, #586, docs/syncbox-resync-design.md
+--                3.5, 6.1): text is the box's text, capped; w and h the size;
+--                hz the frame rate in whole hertz (the box sends mHz, 60000 is
+--                60; a rate under 1000 is taken as hertz); range "sdr" |
+--                "hdr" (HDR10, HDR10+, HLG) | "dolby_vision", else nil; none
+--                true for "no signal": empty text, or a size of 0 x 0. Absent
+--                when the box (an older level) sends no contentSpecs, or sends
+--                something that is not text; text only (w, h, hz and range
+--                nil, none false) for text this parser does not know
+--   video_supported, audio_supported  true | false | nil (hdmi.videoSyncSupported
+--                and hdmi.audioSyncSupported: the signal can be synced as
+--                video or game, as music; nil where the box does not say)
 --   power        "on" | "powersave" (execution.hdmiActive)
 --   mode         "video" | "music" | "game" | "passthrough" |
 --                "powersave" | "unknown" (mode_raw: the box's text)
@@ -100,13 +117,15 @@ state.ID_MAX = 64        -- characters of an area id
 state.AREAS_MAX = 64     -- areas kept (R5 §3.2)
 state.AREAS_READ = 256   -- entries of hue.groups looked at, at most
 state.INPUTS = 4         -- hdmi.input1 to input4 (R1 §2.7)
+state.SPECS_MAX = 64     -- bytes of hdmi.contentSpecs kept (a real one is about 30)
 state.ROW_MAX = https.TEXT_ROW
 state.UNKNOWN = "\226\128\148" -- an em dash: nothing known
 
 -- The order of `changes`, and of the model's fields in the header.
 state.FIELDS = {
 	"id", "name", "model", "device_type", "firmware", "api_level", "build", "overheating", "undervolt",
-	"inputs", "power", "mode", "mode_raw", "syncing", "input", "last_sync_mode", "intensity", "brightness",
+	"inputs", "output", "specs", "video_supported", "audio_supported",
+	"power", "mode", "mode_raw", "syncing", "input", "last_sync_mode", "intensity", "brightness",
 	"area", "area_name", "areas", "bridge", "standalone", "behavior", "wiring",
 }
 
@@ -239,6 +258,71 @@ local function read_inputs(hdmi)
 		end
 	end
 	return #list > 0 and list or nil
+end
+
+-- hdmi.output: its status, the same four words as an input's. nil without
+-- an output object (the camera, a box that does not report one); the table
+-- is there with no status when the object has none.
+local function read_output(hdmi)
+	local o = hdmi and obj(hdmi.output)
+	if not o then
+		return nil
+	end
+	return { status = (enum(o.status, INPUT_STATUSES)) }
+end
+
+-- The pieces of the box's own spelling of a signal, "3840 x 2160 @ 60000 -
+-- SDR" (R1 §2.7: size, frame rate in mHz, range). The kind of range is the
+-- family, not the label: the label's own words ("HDR10", "HDR10+", "HLG",
+-- "Dolby Vision") are text the box may change.
+local function range_of(low)
+	if low:find("dolby", 1, true) or low:find("dovi", 1, true) or (" " .. low .. " "):find("[^%a]dv[^%a]") then
+		return "dolby_vision"
+	end
+	if low:find("hdr", 1, true) or low:find("hlg", 1, true) then
+		return "hdr"
+	end
+	if low:find("sdr", 1, true) then
+		return "sdr"
+	end
+	return nil
+end
+
+-- hdmi.contentSpecs as model.specs (see the header). A frame rate of 1000 or
+-- more is mHz and is rounded to whole hertz (59940 and 60000 are both 60, 23976
+-- and 24000 both 24); a smaller one is taken as hertz, so a box that sends
+-- "@ 60" reads the same. Nothing here raises on what the box sends.
+local function read_specs(v)
+	if type(v) ~= "string" then
+		return nil
+	end
+	local raw = https.peer_text(v, state.SPECS_MAX):match("^%s*(.-)%s*$")
+	local out = { text = raw, none = raw == "" }
+	if out.none then
+		return out
+	end
+	local w, h = raw:match("^(%d+)%s*[xX]%s*(%d+)")
+	out.w, out.h = num.int(w, 0, 65535), num.int(h, 0, 65535)
+	local rate = num.finite(raw:match("@%s*(%d+%.?%d*)"))
+	if rate then
+		out.hz = num.int(rate >= 1000 and rate / 1000 or rate, 0, 1000)
+	end
+	out.range = range_of(raw:lower())
+	out.none = out.w == 0 and out.h == 0
+	return out
+end
+
+-- The signal of the selected input (#586): the output's status, the specs
+-- and whether it can be synced. Each is absent from the model when the box's
+-- level does not send it.
+local function read_signal(m, hdmi)
+	if not hdmi then
+		return
+	end
+	m.output = read_output(hdmi)
+	m.specs = read_specs(hdmi.contentSpecs)
+	m.video_supported = flag(hdmi.videoSyncSupported)
+	m.audio_supported = flag(hdmi.audioSyncSupported)
 end
 
 local function read_execution(m, e)
@@ -394,7 +478,9 @@ function state.from_api(raw, prev)
 	end
 	local m = {}
 	read_device(m, device)
-	m.inputs = read_inputs(obj(raw.hdmi))
+	local hdmi = obj(raw.hdmi)
+	m.inputs = read_inputs(hdmi)
+	read_signal(m, hdmi)
 	read_execution(m, execution)
 	local hue = obj(raw.hue)
 	if hue then

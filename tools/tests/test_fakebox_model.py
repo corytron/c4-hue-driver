@@ -492,6 +492,316 @@ class TestEvents(unittest.TestCase):
             box.event("tv_standby", now=True)
 
 
+NEW_SPECS = "3840 x 2160 @ 24000 - Dolby Vision"
+
+
+class TestResync(unittest.TestCase):
+    """SB123 to SB129 (#586, docs/syncbox-resync-design.md §11): the resync, an app's stop and the options.
+    tests/fixtures/syncbox_scenarios.json holds the behaviours both fakes share; these are the model's own."""
+
+    def test_the_ports_drop_and_the_sync_ends_now_and_the_link_returns_later(self):
+        box, headers = paired()
+        box.event("resync", input="input1", down_ms=3000, specs=NEW_SPECS)
+        self.assertEqual("passthrough", box.get("execution.mode"))
+        self.assertTrue(box.get("execution.hdmiActive"))
+        self.assertEqual("video", box.get("execution.lastSyncMode"))
+        self.assertEqual("plugged", box.get("hdmi.input1.status"))
+        self.assertEqual("linked", box.get("hdmi.output.status"))
+        self.assertEqual("", box.get("hdmi.contentSpecs"))
+        self.assertEqual("connected", box.get("hue.connectionState"))
+        box.event("advance", ms=2999)
+        self.assertEqual("plugged", box.get("hdmi.input1.status"))
+        self.assertEqual(200, box.request("GET", "", headers)[0], "the box answers during a resync")
+        box.event("advance", ms=1)
+        self.assertEqual("linked", box.get("hdmi.input1.status"))
+        self.assertEqual(NEW_SPECS, box.get("hdmi.contentSpecs"))
+        self.assertTrue(box.get("hdmi.videoSyncSupported"))
+        self.assertEqual("passthrough", box.get("execution.mode"), "heals none: the box does not start again")
+        self.assertTrue(any("resync" in item["text"] for item in box.history))
+
+    def test_the_time_is_lazy_and_a_reboot_does_not_stop_a_return(self):
+        box, _ = paired()
+        box.event("resync", down_s=4, ports="both")
+        box.event("resync", input="input2", down_ms=1000)
+        box.event("reboot")
+        box.event("advance", ms=3999)
+        self.assertEqual("plugged", box.get("hdmi.input1.status"))
+        box.event("advance", ms=1)
+        self.assertEqual(("linked", "linked"), (box.get("hdmi.input1.status"), box.get("hdmi.output.status")))
+
+    def test_the_arguments_are_checked_before_anything_changes(self):
+        box, _ = paired()
+        for bad in (
+            {"ports": "sideways"},
+            {"heals": "maybe"},
+            {"mode": "video"},
+            {"down_ms": -1},
+            {"down_ms": "soon"},
+            {"down_s": "soon"},
+            {"specs": ""},
+            {"specs": 5},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                box.event("resync", **bad)
+        self.assertEqual("video", box.get("execution.mode"))
+        self.assertEqual("linked", box.get("hdmi.input1.status"))
+        box.event("resync", input="input9", down_ms=1000)  # an input the box lacks: nothing
+        box.event("resync", input="input9", ports="both", down_ms=1000)
+        self.assertEqual("video", box.get("execution.mode"))
+        self.assertEqual([], box._timed)
+
+    def test_heals_box_flag_and_the_silent_option(self):
+        box, _ = paired()
+        box.event("resync", down_ms=1000, heals="box")
+        box.event("advance", ms=1000)
+        self.assertEqual("video", box.get("execution.mode"))
+        self.assertEqual("streaming", box.get("hue.connectionState"))
+        box.event("option", name="relink_auto_sync", value="silent")
+        box.event("resync", down_ms=1000, heals="flag")
+        box.event("advance", ms=1000)
+        self.assertEqual("passthrough", box.get("execution.mode"), "silent: a re-link starts nothing")
+        box.event("option", name="relink_auto_sync", value="fires")
+        box.event("resync", down_ms=1000, heals="flag")
+        box.event("advance", ms=1000)
+        self.assertEqual("video", box.get("execution.mode"), "linkAutoSync 1 and fires")
+
+    def test_heals_box_restarts_nothing_when_no_sync_was_ended_and_flag_needs_the_flag(self):
+        box, headers = paired()
+        put(box, headers, "/execution", {"syncActive": False})
+        box.event("resync", down_ms=500, heals="box")
+        box.event("advance", ms=500)
+        self.assertEqual("passthrough", box.get("execution.mode"))
+        box.set("behavior.input1.linkAutoSync", 0)
+        box.event("resync", down_ms=500, heals="flag")
+        box.event("advance", ms=500)
+        self.assertEqual("passthrough", box.get("execution.mode"))
+
+    def test_a_resync_that_leaves_powersave_wakes_nothing(self):
+        box, _ = paired()
+        box.event("resync", down_ms=1000, mode="powersave", heals="box")
+        self.assertEqual(("powersave", False), (box.get("execution.mode"), box.get("execution.hdmiActive")))
+        box.event("advance", ms=1000)
+        self.assertEqual("powersave", box.get("execution.mode"))
+        self.assertEqual("plugged", box.get("hdmi.input1.status"), "linked reads plugged in powersave (SB72)")
+
+    def test_a_signal_event_or_a_later_resync_takes_a_dropped_port_over(self):
+        box, _ = paired()
+        box.event("resync", down_ms=3000, specs="1280 x 720 @ 50000 - SDR")
+        box.event("signal", input="input1", status="unplugged")
+        box.event("advance", ms=3000)
+        self.assertEqual("unplugged", box.get("hdmi.input1.status"))
+        box.event("signal", input="input1", status="linked")
+        box.event("resync", down_ms=5000, specs="1280 x 720 @ 50000 - SDR")
+        box.event("advance", ms=500)
+        box.event("resync", down_ms=1000, specs=NEW_SPECS)
+        box.event("advance", ms=1000)
+        self.assertEqual(NEW_SPECS, box.get("hdmi.contentSpecs"))
+        box.event("advance", ms=4000)
+        self.assertEqual(NEW_SPECS, box.get("hdmi.contentSpecs"), "the first return no longer applies")
+
+    def test_the_support_flags_come_with_the_return_and_a_box_without_specs_gets_the_default(self):
+        box, _ = paired()
+        box.event("resync", down_ms=100, video_supported=False)
+        box.event("advance", ms=100)
+        self.assertEqual((False, True), (box.get("hdmi.videoSyncSupported"), box.get("hdmi.audioSyncSupported")))
+        bare, headers = paired("HSB3")
+        put(bare, headers, "/execution", {"hdmiActive": True})
+        bare.event("signal", input="output", status="linked")
+        bare.event("signal", input="input1", status="linked")
+        bare.event("resync", down_ms=100, audio_supported=False)
+        bare.event("advance", ms=100)
+        self.assertEqual("1920 x 1080 @ 60000 - SDR", bare.get("hdmi.contentSpecs"))
+        self.assertEqual((True, False), (bare.get("hdmi.videoSyncSupported"), bare.get("hdmi.audioSyncSupported")))
+
+    def test_a_start_with_no_link_follows_the_option_but_only_for_a_lost_link(self):
+        box, headers = paired(given={"behavior.input1.linkAutoSync": 0})
+        box.event("resync", down_ms=3000)
+        self.assertEqual(200, put(box, headers, "/execution", {"syncActive": True})[0])
+        self.assertEqual("passthrough", box.get("execution.mode"), "ignored")
+        box.event("advance", ms=3000)
+        self.assertEqual(200, put(box, headers, "/execution", {"syncActive": True})[0])
+        self.assertEqual("video", box.get("execution.mode"))
+        # reverts: true for REVERT_MS, then back; a link that never was is not lost
+        box.event("option", name="start_without_link", value="reverts")
+        box.event("signal", input="input1", status="plugged")
+        put(box, headers, "/execution", {"syncActive": True})
+        self.assertEqual("video", box.get("execution.mode"))
+        box.event("advance", ms=model.REVERT_MS - 1)
+        self.assertEqual("video", box.get("execution.mode"))
+        box.event("advance", ms=1)
+        self.assertEqual("passthrough", box.get("execution.mode"))
+        put(box, headers, "/execution", {"syncActive": False})
+        put(box, headers, "/execution", {"hdmiSource": "input2", "syncActive": True})
+        self.assertEqual("game", box.get("execution.mode"), "input2 reads plugged but never had a link")
+
+    def test_a_refused_start_takes_back_what_it_armed(self):
+        box, headers = paired(given={"behavior.input1.linkAutoSync": 0})
+        box.event("option", name="start_without_link", value="reverts")
+        box.event("signal", input="input1", status="plugged")
+        box.event("bridge", state="disconnected")
+        status, body = put(box, headers, "/execution", {"syncActive": True, "brightness": 150})
+        self.assertEqual((400, 16), (status, body["code"]))
+        self.assertEqual([], box._timed, "the revert it armed is taken back")
+        self.assertEqual(100, box.get("execution.brightness"))
+        box.event("bridge", state="connected")
+        box.event("option", name="start_without_link", value="refused16")
+        status, body = put(box, headers, "/execution", {"syncActive": True, "brightness": 150})
+        self.assertEqual((400, 16), (status, body["code"]))
+        self.assertEqual(("passthrough", 100), (box.get("execution.mode"), box.get("execution.brightness")))
+        box.event("signal", input="input1", status="linked")
+        self.assertEqual(200, put(box, headers, "/execution", {"syncActive": True})[0])
+
+    def test_the_output_leaving_linked_ends_a_sync_unless_the_option_or_solo_says_otherwise(self):
+        box, _ = paired()
+        box.event("signal", input="output", status="unplugged")
+        self.assertEqual("passthrough", box.get("execution.mode"))
+        box, _ = paired()
+        box.event("option", name="output_loss_ends_sync", value=False)
+        box.event("signal", input="output", status="plugged")
+        box.event("resync", ports="output", down_ms=100)
+        self.assertEqual("video", box.get("execution.mode"))
+        solo, _ = paired("HSB2_second_output")
+        solo.event("signal", input="output", status="plugged")
+        solo.event("resync", ports="output", down_ms=100)
+        self.assertEqual("video", solo.get("execution.mode"))
+        solo.event("resync", ports="both", down_ms=100)
+        self.assertEqual("passthrough", solo.get("execution.mode"), "the input's loss ends it")
+
+    def test_app_stop_picks_the_hue_sync_apps_registration_not_the_drivers(self):
+        box, headers = paired()
+        box.event("advance", ms=5000)
+        before = box.state()["registrations"]["7"]["lastUsed"]
+        box.event("app_stop")
+        self.assertEqual(
+            ("passthrough", "linked", "linked"),
+            (box.get("execution.mode"), box.get("hdmi.input1.status"), box.get("hdmi.output.status")),
+        )
+        self.assertEqual("3840 x 2160 @ 60000 - HDR10", box.get("hdmi.contentSpecs"))
+        first = box.state()["registrations"]["1"]["lastUsed"]
+        self.assertEqual(before, box.state()["registrations"]["7"]["lastUsed"], "the drivers' own is not it")
+        box.event("advance", ms=1000)
+        box.event("app_stop")
+        self.assertEqual(first + 1000, box.state()["registrations"]["1"]["lastUsed"])
+        box.event("button")
+        status, made = box.request("POST", "/registrations", {}, {"appName": "huesync", "instanceName": "Tablet"})
+        self.assertEqual(200, status)
+        box.event("advance", ms=2000)
+        box.event("app_stop", registration=made["registrationId"])
+        self.assertEqual(int(box.status()["now_ms"]), box.state()["registrations"][made["registrationId"]]["lastUsed"])
+        with self.assertRaises(ValueError):
+            box.event("app_stop", registration="42")
+        box.event("app_deletes", registration="1")
+        box.event("advance", ms=500)
+        box.event("app_stop")  # the tablet's is the lowest that is not the drivers': picked now
+        self.assertEqual(int(box.status()["now_ms"]), box.state()["registrations"][made["registrationId"]]["lastUsed"])
+        self.assertTrue(headers)
+
+    def test_app_stop_has_nothing_to_pick_and_is_ignored_while_the_box_restarts(self):
+        box, _ = paired()
+        box.event("app_deletes", registration="1")
+        with self.assertRaises(ValueError):
+            box.event("app_stop")
+        self.assertEqual("video", box.get("execution.mode"))
+        box.event("reboot")
+        box.event("app_stop")  # ignored: nothing is raised, nothing changes
+        box.event("advance", ms=30000)
+        self.assertEqual("video", box.get("execution.mode"))
+
+    def test_options_are_given_at_the_start_set_by_event_and_checked(self):
+        box = model.Box("HSB2", fixtures=FIXTURES, options={"hold_ms": 1500, "relink_auto_sync": "silent"})
+        self.assertEqual(1500, box.options["hold_ms"])
+        self.assertEqual("ignored", box.options["start_without_link"])
+        self.assertEqual(
+            (True, True, "busy", "empty"),
+            (
+                box.options["output_loss_ends_sync"],
+                box.options["never_linked_syncs"],
+                box.options["hold_state"],
+                box.options["no_signal"],
+            ),
+        )
+        with self.assertRaises(ValueError):
+            model.Box("HSB2", fixtures=FIXTURES, options={"bogus": 1})
+        box.event("option", name="hold_state", value="connected")
+        self.assertEqual("connected", box.options["hold_state"])
+        for name, value in (
+            ("hold_state", "maybe"),
+            ("hold_ms", -1),
+            ("hold_ms", True),
+            ("output_loss_ends_sync", "yes"),
+            ("never_linked_syncs", 1),
+            ("bogus", 1),
+        ):
+            with self.subTest(name=name, value=value), self.assertRaises(ValueError):
+                box.event("option", name=name, value=value)
+        self.assertEqual("connected", box.options["hold_state"])
+
+    def test_a_held_area_stays_active_refuses_a_start_and_lets_go_on_the_clock_or_an_event(self):
+        box, headers = paired()
+        box.event("option", name="hold_ms", value=2000)
+        put(box, headers, "/execution", {"syncActive": False})
+        tv = "hue.groups.%s." % TV
+        self.assertEqual(("busy", True), (box.get("hue.connectionState"), box.get(tv + "active")))
+        with self.assertRaises(KeyError):
+            box.get(tv + "owner")
+        self.assertEqual(16, put(box, headers, "/execution", {"syncActive": True})[1]["code"])
+        box.event("advance", ms=2000)
+        self.assertEqual(("connected", False), (box.get("hue.connectionState"), box.get(tv + "active")))
+        self.assertEqual(200, put(box, headers, "/execution", {"syncActive": True})[0])
+        # a bridge event and a stop of the area end it at once
+        put(box, headers, "/execution", {"syncActive": False})
+        box.event("bridge", state="connected")
+        self.assertEqual(("connected", False), (box.get("hue.connectionState"), box.get(tv + "active")))
+        put(box, headers, "/execution", {"syncActive": True})
+        put(box, headers, "/execution", {"syncActive": False})
+        self.assertEqual(200, box.request("PUT", "/hue/groups/%s" % TV, headers, {"active": False})[0])
+        self.assertEqual(("connected", False), (box.get("hue.connectionState"), box.get(tv + "active")))
+
+    def test_hold_state_connected_and_the_default_of_no_hold(self):
+        box, headers = paired()
+        put(box, headers, "/execution", {"syncActive": False})
+        self.assertEqual(("connected", False), (box.get("hue.connectionState"), box.get("hue.groups.%s.active" % TV)))
+        put(box, headers, "/execution", {"syncActive": True})
+        box.event("option", name="hold_ms", value=3000)
+        box.event("option", name="hold_state", value="connected")
+        put(box, headers, "/execution", {"syncActive": False})
+        self.assertEqual(("connected", True), (box.get("hue.connectionState"), box.get("hue.groups.%s.active" % TV)))
+        self.assertEqual(16, put(box, headers, "/execution", {"syncActive": True})[1]["code"])
+        self.assertEqual("passthrough", box.get("execution.mode"))
+
+    def test_a_solo_box_reads_its_output_unplugged_and_stores_it_as_it_was(self):
+        box, _ = paired()
+        box.set("behavior.soloMode", 1)
+        self.assertEqual("unplugged", box.get("hdmi.output.status"))
+        self.assertEqual("linked", box._doc["hdmi"]["output"]["status"], "stored as it was")
+        self.assertEqual("linked", box.get("hdmi.input1.status"))
+        box.set("behavior.soloMode", 0)
+        self.assertEqual("linked", box.get("hdmi.output.status"))
+        solo, headers = paired("HSB2_second_output", given={"behavior.input1.linkAutoSync": 1})
+        put(box, headers, "/execution", {"syncActive": True})
+        put(solo, headers, "/execution", {"syncActive": False})
+        solo.event("signal", input="input1", status="plugged")
+        solo.event("signal", input="input1", status="linked")
+        self.assertEqual("video", solo.get("execution.mode"), "a sync needs the input only")
+        put(solo, headers, "/execution", {"syncActive": False})
+        solo.event("idle", minutes=25)
+        self.assertEqual("passthrough", solo.get("execution.mode"), "idle time leaves the output out")
+
+    def test_no_signal_zeros_reads_the_other_text_for_a_missing_link(self):
+        box, _ = paired()
+        box.event("signal", input="input1", status="plugged")
+        self.assertEqual("", box.get("hdmi.contentSpecs"))
+        box.event("option", name="no_signal", value="zeros")
+        self.assertEqual("0 x 0 @ 0 - SDR", box.get("hdmi.contentSpecs"))
+        self.assertFalse(box.get("hdmi.videoSyncSupported"))
+        box.event("signal", input="input1", status="linked")
+        self.assertEqual("3840 x 2160 @ 60000 - HDR10", box.get("hdmi.contentSpecs"))
+
+    def test_the_events_are_listed(self):
+        for name in ("resync", "app_stop", "option"):
+            self.assertIn(name, model.EVENTS)
+
+
 class TestSetGetStatusHistory(unittest.TestCase):
     def test_set_unset_get(self):
         box = model.Box("HSB2", fixtures=FIXTURES)

@@ -2446,6 +2446,635 @@
         {"event": "bridge", "state": "connected", "expect": {"state": {"hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}, "absent": ["hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.owner"]}},
         {"do": "PUT", "path": "/execution", "body": {"syncActive": true, "video": {"intensity": "moderate"}, "brightness": 90}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.video.intensity": "moderate", "execution.brightness": 90, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}, "absent": ["hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.owner"]}}
       ]
+    },
+    {
+      "id": "SC-RESYNC-1",
+      "title": "a resync ends the sync, drops the input for down_ms and returns with the new specs",
+      "rules": ["SB123", "SB74", "SB78", "SB6"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "input": "input1", "down_ms": 3000, "specs": "3840 x 2160 @ 24000 - Dolby Vision", "expect": {"state": {"execution.mode": "passthrough", "execution.syncActive": false, "execution.hdmiActive": true, "execution.lastSyncMode": "video", "hdmi.input1.lastSyncMode": "video", "hdmi.input1.status": "plugged", "hdmi.output.status": "linked", "hdmi.contentSpecs": "", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": false, "hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}},
+        {"event": "advance", "ms": 2999, "expect": {"state": {"hdmi.input1.status": "plugged", "hdmi.contentSpecs": "", "execution.mode": "passthrough"}}},
+        {"event": "advance", "ms": 1, "expect": {"state": {"hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 24000 - Dolby Vision", "hdmi.videoSyncSupported": true, "hdmi.audioSyncSupported": true, "execution.mode": "passthrough", "execution.syncActive": false, "hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-2",
+      "title": "a resync of the output alone ends the sync (SB124) and leaves contentSpecs, which follows the input",
+      "rules": ["SB123", "SB124", "SB78"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "ports": "output", "down_ms": 2000, "expect": {"state": {"execution.mode": "passthrough", "hdmi.output.status": "plugged", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "hue.connectionState": "connected"}}},
+        {"event": "advance", "ms": 1999, "expect": {"state": {"hdmi.output.status": "plugged"}}},
+        {"event": "advance", "ms": 1, "expect": {"state": {"hdmi.output.status": "linked", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "execution.mode": "passthrough"}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-3",
+      "title": "a resync of both ports drops them together and returns them with the new specs",
+      "rules": ["SB123", "SB74", "SB124", "SB78"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "ports": "both", "down_ms": 4000, "specs": "1920 x 1080 @ 50000 - SDR", "expect": {"state": {"execution.mode": "passthrough", "hdmi.input1.status": "plugged", "hdmi.output.status": "plugged", "hdmi.contentSpecs": ""}}},
+        {"event": "advance", "ms": 4000, "expect": {"state": {"hdmi.input1.status": "linked", "hdmi.output.status": "linked", "hdmi.contentSpecs": "1920 x 1080 @ 50000 - SDR", "execution.mode": "passthrough"}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-4",
+      "title": "heals box: the sync the resync ended starts again by itself when the link returns",
+      "rules": ["SB123", "SB73", "SB6"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "down_ms": 1500, "specs": "3840 x 2160 @ 24000 - Dolby Vision", "heals": "box", "expect": {"state": {"execution.mode": "passthrough", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}},
+        {"event": "advance", "ms": 1499, "expect": {"state": {"execution.mode": "passthrough", "hdmi.input1.status": "plugged"}}},
+        {"event": "advance", "ms": 1, "expect": {"state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiActive": true, "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 24000 - Dolby Vision", "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-5",
+      "title": "heals box restarts nothing when the resync ended no sync",
+      "rules": ["SB123", "SB73"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}, "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "resync", "down_ms": 1000, "heals": "box", "expect": {"state": {"execution.mode": "passthrough", "hdmi.input1.status": "plugged"}}},
+        {"event": "advance", "ms": 1000, "expect": {"state": {"execution.mode": "passthrough", "hdmi.input1.status": "linked", "hue.connectionState": "connected"}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-6",
+      "title": "heals flag with linkAutoSync 1: the re-link starts the sync again (SB73, SB127 fires)",
+      "rules": ["SB123", "SB127", "SB73"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "down_ms": 2000, "heals": "flag", "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "advance", "ms": 2000, "expect": {"state": {"execution.mode": "video", "execution.syncActive": true, "hue.connectionState": "streaming"}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-7",
+      "title": "heals flag with the option silent: a re-link never starts a sync (SB127)",
+      "rules": ["SB123", "SB127"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "relink_auto_sync", "value": "silent"},
+        {"event": "resync", "down_ms": 2000, "heals": "flag", "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "advance", "ms": 2000, "expect": {"state": {"execution.mode": "passthrough", "hdmi.input1.status": "linked", "hue.connectionState": "connected"}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-8",
+      "title": "heals flag with linkAutoSync 0 starts nothing",
+      "rules": ["SB123", "SB127", "SB73"],
+      "model": "HSB2",
+      "setup": "paired",
+      "given": {"behavior.input1.linkAutoSync": 0},
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "down_ms": 2000, "heals": "flag", "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "advance", "ms": 2000, "expect": {"state": {"execution.mode": "passthrough", "hdmi.input1.status": "linked"}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-9",
+      "title": "a resync that leaves powersave (Q13): the box sleeps, wakes nothing, and shows no signal",
+      "rules": ["SB123", "SB72", "SB78"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "down_ms": 1000, "mode": "powersave", "heals": "box", "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false, "execution.syncActive": false, "execution.lastSyncMode": "video", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "", "hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}},
+        {"event": "advance", "ms": 1000, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false, "hdmi.input1.status": "plugged", "hdmi.contentSpecs": ""}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-10",
+      "title": "no signal reads 0 x 0 @ 0 - SDR under the option no_signal zeros (Q7), until the link returns",
+      "rules": ["SB123", "SB78"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "no_signal", "value": "zeros", "expect": {"state": {"hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10"}}},
+        {"event": "resync", "down_ms": 2000, "specs": "3840 x 2160 @ 24000 - Dolby Vision", "expect": {"state": {"hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": false, "hdmi.input1.status": "plugged"}}},
+        {"event": "advance", "ms": 2000, "expect": {"state": {"hdmi.contentSpecs": "3840 x 2160 @ 24000 - Dolby Vision", "hdmi.videoSyncSupported": true}}},
+        {"event": "signal", "input": "input1", "status": "unplugged", "expect": {"state": {"hdmi.contentSpecs": "0 x 0 @ 0 - SDR"}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-11",
+      "title": "a resync of 0 ms is a flap between two reads: the sync ended, the link back, the new specs there",
+      "rules": ["SB123", "SB74", "SB78"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "down_ms": 0, "specs": "3840 x 2160 @ 24000 - Dolby Vision", "expect": {"state": {"execution.mode": "passthrough", "execution.syncActive": false, "hdmi.input1.status": "linked", "hdmi.output.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 24000 - Dolby Vision", "hdmi.videoSyncSupported": true, "hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-12",
+      "title": "a signal event on a dropped port takes it over: the return no longer applies to it",
+      "rules": ["SB123", "SB72"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "down_ms": 3000, "specs": "3840 x 2160 @ 24000 - Dolby Vision", "expect": {"state": {"hdmi.input1.status": "plugged"}}},
+        {"event": "signal", "input": "input1", "status": "unplugged", "expect": {"state": {"hdmi.input1.status": "unplugged"}}},
+        {"event": "advance", "ms": 3000, "expect": {"state": {"hdmi.input1.status": "unplugged", "hdmi.contentSpecs": "", "execution.mode": "passthrough"}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-13",
+      "title": "a resync of an input that is not selected leaves the sync running",
+      "rules": ["SB123", "SB74"],
+      "model": "HSB2",
+      "setup": "paired",
+      "given": {"hdmi.input2.status": "linked"},
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "input": "input2", "down_ms": 1000, "expect": {"state": {"execution.mode": "video", "hdmi.input2.status": "plugged", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 1000, "expect": {"state": {"hdmi.input2.status": "linked", "execution.mode": "video", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10"}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-14",
+      "title": "a later resync of the same input takes the port over: only its return applies",
+      "rules": ["SB123", "SB78"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "input": "input1", "down_ms": 5000, "specs": "1280 x 720 @ 50000 - SDR"},
+        {"event": "advance", "ms": 500},
+        {"event": "resync", "input": "input1", "down_ms": 1000, "specs": "3840 x 2160 @ 24000 - Dolby Vision", "expect": {"state": {"hdmi.input1.status": "plugged"}}},
+        {"event": "advance", "ms": 1000, "expect": {"state": {"hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 24000 - Dolby Vision"}}},
+        {"event": "advance", "ms": 4000, "expect": {"state": {"hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 24000 - Dolby Vision"}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-15",
+      "title": "a resync of an input the box lacks does nothing",
+      "rules": ["SB123"],
+      "model": "HSB3",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true, "syncActive": true}, "expect": {"state": {"execution.mode": "game"}}},
+        {"event": "resync", "input": "input9", "down_ms": 1000, "expect": {"state": {"execution.mode": "game", "hdmi.input1.status": "plugged"}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-16",
+      "title": "the new signal's support flags come with the return: content the box cannot sync as video",
+      "rules": ["SB123", "SB78"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "down_ms": 1000, "specs": "7680 x 4320 @ 60000 - HDR10", "video_supported": false, "audio_supported": true},
+        {"event": "advance", "ms": 999, "expect": {"state": {"hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": false}}},
+        {"event": "advance", "ms": 1, "expect": {"state": {"hdmi.contentSpecs": "7680 x 4320 @ 60000 - HDR10", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-17",
+      "title": "after the link returns a start works, in the input's last sync mode",
+      "rules": ["SB123", "SB125", "SB32"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "down_ms": 3000, "specs": "3840 x 2160 @ 24000 - Dolby Vision"},
+        {"event": "advance", "ms": 3000, "expect": {"state": {"hdmi.input1.status": "linked", "execution.mode": "passthrough"}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"state": {"execution.mode": "video", "execution.syncActive": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-18",
+      "title": "a source that stays away for four minutes: no sync, no link, then the same return",
+      "rules": ["SB123", "SB74", "SB78"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "down_ms": 240000, "specs": "3840 x 2160 @ 24000 - Dolby Vision"},
+        {"event": "advance", "ms": 239999, "expect": {"state": {"hdmi.input1.status": "plugged", "hdmi.contentSpecs": "", "execution.mode": "passthrough"}}},
+        {"event": "advance", "ms": 1, "expect": {"state": {"hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 24000 - Dolby Vision", "execution.mode": "passthrough"}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-19",
+      "title": "a reboot during a resync: the return still falls due on the box's clock",
+      "rules": ["SB123", "SB120"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "down_ms": 5000, "specs": "3840 x 2160 @ 24000 - Dolby Vision"},
+        {"event": "reboot"},
+        {"event": "advance", "ms": 30000, "expect": {"state": {"hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 24000 - Dolby Vision", "execution.mode": "passthrough"}}}
+      ]
+    },
+    {
+      "id": "SC-OUT-1",
+      "title": "the output leaving linked ends a sync, like the selected input (SB74)",
+      "rules": ["SB124", "SB74"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "signal", "input": "output", "status": "unplugged", "expect": {"state": {"execution.mode": "passthrough", "hdmi.output.status": "unplugged", "hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}}
+      ]
+    },
+    {
+      "id": "SC-OUT-2",
+      "title": "with output_loss_ends_sync false the output leaving linked ends nothing",
+      "rules": ["SB124"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "output_loss_ends_sync", "value": false},
+        {"event": "signal", "input": "output", "status": "plugged", "expect": {"state": {"execution.mode": "video", "hdmi.output.status": "plugged", "hue.connectionState": "streaming"}}},
+        {"event": "resync", "ports": "output", "down_ms": 500, "expect": {"state": {"execution.mode": "video"}}}
+      ]
+    },
+    {
+      "id": "SC-OUT-3",
+      "title": "on a second output the output leaving linked ends nothing (SB129)",
+      "rules": ["SB124", "SB129"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "signal", "input": "output", "status": "plugged", "expect": {"state": {"execution.mode": "video", "hdmi.output.status": "unplugged"}}},
+        {"event": "resync", "ports": "output", "down_ms": 500, "expect": {"state": {"execution.mode": "video", "hue.connectionState": "streaming"}}},
+        {"event": "advance", "ms": 500, "expect": {"state": {"execution.mode": "video", "hdmi.output.status": "unplugged"}}}
+      ]
+    },
+    {
+      "id": "SC-START-1",
+      "title": "a start with no link is ignored: 200, the box stays in passthrough, the last sync mode is kept",
+      "rules": ["SB125", "SB74", "SB33"],
+      "model": "HSB2",
+      "setup": "paired",
+      "given": {"behavior.input1.linkAutoSync": 0},
+      "assumed": true,
+      "steps": [
+        {"event": "signal", "input": "input1", "status": "plugged", "expect": {"state": {"execution.mode": "passthrough", "hdmi.input1.status": "plugged"}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"state": {"execution.mode": "passthrough", "execution.syncActive": false, "execution.hdmiActive": true, "hdmi.input1.lastSyncMode": "video", "hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "game"}, "expect": {"state": {"execution.mode": "passthrough", "execution.lastSyncMode": "video"}}},
+        {"do": "PUT", "path": "/execution", "body": {"toggleSyncActive": true, "brightness": 140}, "expect": {"state": {"execution.mode": "passthrough", "execution.brightness": 140}}},
+        {"event": "signal", "input": "input1", "status": "linked", "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"state": {"execution.mode": "video", "execution.syncActive": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-START-2",
+      "title": "a start with no link wakes the box from powersave and syncs nothing",
+      "rules": ["SB125", "SB31"],
+      "model": "HSB2",
+      "setup": "paired",
+      "given": {"behavior.input1.linkAutoSync": 0},
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave"}}},
+        {"event": "signal", "input": "input1", "status": "unplugged"},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video"}, "expect": {"state": {"execution.mode": "passthrough", "execution.hdmiActive": true, "execution.syncActive": false, "hue.connectionState": "connected"}}}
+      ]
+    },
+    {
+      "id": "SC-START-3",
+      "title": "start_without_link reverts: the start reads true for 2 s, then the box is back in passthrough",
+      "rules": ["SB125", "SB33"],
+      "model": "HSB2",
+      "setup": "paired",
+      "given": {"behavior.input1.linkAutoSync": 0},
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "start_without_link", "value": "reverts"},
+        {"event": "signal", "input": "input1", "status": "plugged", "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"state": {"execution.mode": "video", "execution.syncActive": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 1999, "expect": {"state": {"execution.mode": "video", "execution.syncActive": true}}},
+        {"event": "advance", "ms": 1, "expect": {"state": {"execution.mode": "passthrough", "execution.syncActive": false, "execution.hdmiActive": true, "hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}}
+      ]
+    },
+    {
+      "id": "SC-START-4",
+      "title": "start_without_link refused16: the whole PUT is refused and changes nothing",
+      "rules": ["SB125", "SB56", "SB20"],
+      "model": "HSB2",
+      "setup": "paired",
+      "given": {"behavior.input1.linkAutoSync": 0},
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "start_without_link", "value": "refused16"},
+        {"event": "signal", "input": "input1", "status": "plugged", "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true, "brightness": 150}, "expect": {"status": 400, "code": 16, "state": {"execution.mode": "passthrough", "execution.brightness": 100, "hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}},
+        {"do": "PUT", "path": "/execution", "body": {"brightness": 150}, "expect": {"state": {"execution.brightness": 150}}},
+        {"event": "signal", "input": "input1", "status": "linked"},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true}}}
+      ]
+    },
+    {
+      "id": "SC-START-5",
+      "title": "a start is judged on the input it selects: another input that is linked syncs",
+      "rules": ["SB125", "SB55", "SB39"],
+      "model": "HSB2",
+      "setup": "paired",
+      "given": {"behavior.input1.linkAutoSync": 0, "hdmi.input2.status": "linked"},
+      "assumed": true,
+      "steps": [
+        {"event": "signal", "input": "input1", "status": "plugged", "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2", "syncActive": true}, "expect": {"state": {"execution.hdmiSource": "input2", "execution.mode": "game", "execution.syncActive": true, "hue.connectionState": "streaming"}}}
+      ]
+    },
+    {
+      "id": "SC-START-6",
+      "title": "an input that never had a link is not lost: a start on it syncs, as it always did",
+      "rules": ["SB125", "SB55"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}, "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2", "syncActive": true}, "expect": {"state": {"execution.hdmiSource": "input2", "execution.mode": "game", "hdmi.input2.status": "plugged"}}}
+      ]
+    },
+    {
+      "id": "SC-START-7",
+      "title": "never_linked_syncs false: an input that merely reads plugged counts as no link too",
+      "rules": ["SB125", "SB55"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "never_linked_syncs", "value": false},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}, "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2", "syncActive": true}, "expect": {"state": {"execution.hdmiSource": "input2", "execution.mode": "passthrough", "execution.syncActive": false, "hdmi.input2.status": "plugged", "hue.connectionState": "connected"}}},
+        {"event": "signal", "input": "input2", "status": "linked"},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"state": {"execution.mode": "game", "execution.syncActive": true}}}
+      ]
+    },
+    {
+      "id": "SC-APPSTOP-1",
+      "title": "another app's stop ends the sync, the link and the specs steady, and moves its lastUsed",
+      "rules": ["SB126", "SB88", "SB33"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "app_stop", "expect": {"state": {"execution.mode": "passthrough", "execution.syncActive": false, "execution.hdmiActive": true, "hdmi.input1.status": "linked", "hdmi.output.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}, "present": ["registrations.1.lastUsed"]}},
+        {"event": "advance", "ms": 1000},
+        {"event": "app_stop", "expect": {"changed": ["registrations.1.lastUsed"]}}
+      ]
+    },
+    {
+      "id": "SC-APPSTOP-2",
+      "title": "a named registration's lastUsed moves, not the drivers' own pick",
+      "rules": ["SB126", "SB88", "SB84"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "button"},
+        {"do": "POST", "path": "/registrations", "token": "none", "body": {"appName": "huesync", "instanceName": "Tablet"}, "save_token": "t2", "expect": {"status": 200, "has": ["registrationId", "accessToken"]}},
+        {"event": "advance", "ms": 2000},
+        {"event": "app_stop", "registration": "8", "expect": {"changed": ["registrations.8.lastUsed"], "state": {"execution.mode": "passthrough"}}}
+      ]
+    },
+    {
+      "id": "SC-APPSTOP-3",
+      "title": "an app's stop with nothing syncing moves lastUsed and changes nothing else",
+      "rules": ["SB126", "SB88"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}, "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "app_stop", "expect": {"present": ["registrations.1.lastUsed"], "state": {"execution.mode": "passthrough", "hdmi.input1.status": "linked"}}}
+      ]
+    },
+    {
+      "id": "SC-APPSTOP-4",
+      "title": "a box that restarts ignores the app's stop",
+      "rules": ["SB126", "SB120"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "reboot"},
+        {"event": "app_stop", "expect": {"state": {"execution.mode": "video"}, "absent": ["registrations.1.lastUsed"]}}
+      ]
+    },
+    {
+      "id": "SC-RELINK-1",
+      "title": "by default a re-link of the selected input auto-syncs (SB127 fires)",
+      "rules": ["SB127", "SB73"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "signal", "input": "input1", "status": "plugged", "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "signal", "input": "input1", "status": "linked", "expect": {"state": {"execution.mode": "video", "execution.syncActive": true, "hue.connectionState": "streaming"}}}
+      ]
+    },
+    {
+      "id": "SC-RELINK-2",
+      "title": "silent: a re-link starts nothing, linkAutoSync 1 or not",
+      "rules": ["SB127", "SB73"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "relink_auto_sync", "value": "silent"},
+        {"event": "signal", "input": "input1", "status": "plugged", "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "signal", "input": "input1", "status": "linked", "expect": {"state": {"execution.mode": "passthrough", "hdmi.input1.status": "linked", "hue.connectionState": "connected"}}}
+      ]
+    },
+    {
+      "id": "SC-RELINK-3",
+      "title": "silent leaves SB73's CEC switch alone: a wake onto a linked input still syncs",
+      "rules": ["SB127", "SB73", "SB70"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "relink_auto_sync", "value": "silent"},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave"}}},
+        {"event": "cec_active_source", "input": "input1", "expect": {"state": {"execution.mode": "video", "execution.syncActive": true}}}
+      ]
+    },
+    {
+      "id": "SC-STALE-1",
+      "title": "hold_ms with a busy link: after the stop the area stays active, a start is 16, then it frees",
+      "rules": ["SB128", "SB91", "SB33"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "hold_ms", "value": 5000},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}, "expect": {"state": {"execution.mode": "passthrough", "hue.connectionState": "busy", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"do": "GET", "path": "/hue/groups/6a7b8c9d-0000-4000-8000-0000000ea001", "expect": {"status": 200, "body": {"active": true}, "body_absent": ["owner"]}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"status": 400, "code": 16, "state": {"execution.mode": "passthrough", "hue.connectionState": "busy", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 4999, "expect": {"state": {"hue.connectionState": "busy", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 1, "expect": {"state": {"hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-STALE-2",
+      "title": "hold_state connected: the link reads connected while the area is held, and a start is still 16",
+      "rules": ["SB128", "SB91"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "hold_ms", "value": 3000},
+        {"event": "option", "name": "hold_state", "value": "connected"},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}, "expect": {"state": {"execution.mode": "passthrough", "hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"status": 400, "code": 16, "state": {"execution.mode": "passthrough", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 3000, "expect": {"state": {"hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "hue.connectionState": "streaming"}}}
+      ]
+    },
+    {
+      "id": "SC-STALE-3",
+      "title": "by default a stop frees the area at once and a start follows",
+      "rules": ["SB128", "SB6"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}, "expect": {"state": {"hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "hue.connectionState": "streaming"}}}
+      ]
+    },
+    {
+      "id": "SC-STALE-4",
+      "title": "a bridge event lets the held area go at once",
+      "rules": ["SB128", "SB93"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "hold_ms", "value": 60000},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}, "expect": {"state": {"hue.connectionState": "busy", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "bridge", "state": "connected", "expect": {"state": {"hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "hue.connectionState": "streaming"}}}
+      ]
+    },
+    {
+      "id": "SC-STALE-5",
+      "title": "stopping the held area ends the hold",
+      "rules": ["SB128", "SB94"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "hold_ms", "value": 60000},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}, "expect": {"state": {"hue.connectionState": "busy", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"do": "PUT", "path": "/hue/groups/6a7b8c9d-0000-4000-8000-0000000ea001", "body": {"active": false}, "expect": {"status": 200, "state": {"hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video"}}}
+      ]
+    },
+    {
+      "id": "SC-STALE-6",
+      "title": "an app's stop and a resync hold the area too, whatever ends the sync",
+      "rules": ["SB128", "SB126", "SB123"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "hold_ms", "value": 4000},
+        {"event": "app_stop", "expect": {"state": {"execution.mode": "passthrough", "hue.connectionState": "busy", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 4000, "expect": {"state": {"hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"state": {"execution.mode": "video"}}},
+        {"event": "resync", "down_ms": 1000, "expect": {"state": {"execution.mode": "passthrough", "hue.connectionState": "busy", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 1000, "expect": {"state": {"hue.connectionState": "busy", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true, "hdmi.input1.status": "linked"}}},
+        {"event": "advance", "ms": 3000, "expect": {"state": {"hue.connectionState": "connected", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}}
+      ]
+    },
+    {
+      "id": "SC-SOLO-1",
+      "title": "on a second output the output reads unplugged, whatever it was set to",
+      "rules": ["SB129", "SB72"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "signal", "input": "output", "status": "linked", "expect": {"state": {"hdmi.output.status": "unplugged", "execution.mode": "video"}}},
+        {"do": "GET", "path": "/hdmi/output", "expect": {"status": 200, "body": {"status": "unplugged"}}}
+      ]
+    },
+    {
+      "id": "SC-SOLO-2",
+      "title": "a sync needs the input only: auto-sync starts with the output unplugged",
+      "rules": ["SB129", "SB73"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}, "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "signal", "input": "input1", "status": "plugged", "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "signal", "input": "input1", "status": "linked", "expect": {"state": {"execution.mode": "video", "execution.syncActive": true, "hdmi.output.status": "unplugged"}}}
+      ]
+    },
+    {
+      "id": "SC-SOLO-3",
+      "title": "idle time leaves the output out: a linked input keeps the box awake",
+      "rules": ["SB129", "SB77"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}, "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "idle", "minutes": 25, "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "signal", "input": "input1", "status": "unplugged"},
+        {"event": "idle", "minutes": 25, "expect": {"state": {"execution.mode": "powersave"}}}
+      ]
+    },
+    {
+      "id": "SC-SOLO-4",
+      "title": "the input's resync ends the sync on a second output, the output's does not",
+      "rules": ["SB129", "SB123", "SB124"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "ports": "output", "down_ms": 500, "expect": {"state": {"execution.mode": "video"}}},
+        {"event": "advance", "ms": 500, "expect": {"state": {"execution.mode": "video", "hdmi.output.status": "unplugged"}}},
+        {"event": "resync", "ports": "both", "down_ms": 500, "expect": {"state": {"execution.mode": "passthrough", "hdmi.input1.status": "plugged"}}},
+        {"event": "advance", "ms": 500, "expect": {"state": {"hdmi.input1.status": "linked", "hdmi.output.status": "unplugged"}}}
+      ]
+    },
+    {
+      "id": "SC-SOLO-5",
+      "title": "soloMode read at once: the output unplugged with the flag on, linked with it off",
+      "rules": ["SB129", "SB63"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/behavior", "body": {"soloMode": 1}, "expect": {"status": 200, "state": {"behavior.soloMode": 1, "hdmi.output.status": "unplugged", "execution.mode": "video"}}},
+        {"do": "PUT", "path": "/behavior", "body": {"soloMode": 0}, "expect": {"status": 200, "state": {"behavior.soloMode": 0, "hdmi.output.status": "linked"}}}
+      ]
     }
   ]
 }

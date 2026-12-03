@@ -41,7 +41,10 @@
 --                         brightness 100, on input 1 (Apple TV) to Living Room
 --                         TV, which it streams to (connectionState streaming)
 --   HSB2_behind_receiver  HSB2 with behavior.arcBypassMode 1, nothing else changed
---   HSB2_second_output    HSB2 with behavior.soloMode 1, nothing else changed
+--   HSB2_second_output    HSB2 with behavior.soloMode 1 and its output port
+--                         unplugged (the box's own output has nothing on it,
+--                         design 5.8; syncbox-behaviour.md SB129), nothing else
+--                         changed
 --   HSB3                  the 2026 4K box, level 14, one input and no ir (R1
 --                         §1.4, §1.5); with the bridge, in power save, area
 --                         Office
@@ -360,11 +363,13 @@ M.state.HSB3_standalone.hue = {
 	bleConnectionState = "connected",
 }
 
--- The two other wirings (R1 §2.8; design 5.8): one flag each.
+-- The two other wirings (R1 §2.8; design 5.8): one flag each, and on a
+-- receiver's second output the box's own output reads unplugged (SB129).
 M.state.HSB2_behind_receiver = copy(M.state.HSB2)
 M.state.HSB2_behind_receiver.behavior.arcBypassMode = 1
 M.state.HSB2_second_output = copy(M.state.HSB2)
 M.state.HSB2_second_output.behavior.soloMode = 1
+M.state.HSB2_second_output.hdmi.output.status = "unplugged"
 
 M.models = { "HSB1", "HSB2", "HSB3", "HSB3_standalone", "HSB2_behind_receiver", "HSB2_second_output" }
 

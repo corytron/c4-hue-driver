@@ -97,6 +97,8 @@ be added.
 | At Room Off | LIST | Power save, Stop syncing and keep the picture / Power save (O6) | no |
 | When The Source Leaves The Box | LIST | Stop syncing and keep the picture, Power save / Stop syncing and keep the picture (O6) | no |
 | Input Switching | STRING | what the box does by itself: `By the box: HDMI CEC and hot-plug; auto-sync on HDMI 1, 2` | yes |
+| When Sync Ends By Itself | LIST | Resume after an HDMI change only, Resume unless someone stopped it, Leave it / Resume after an HDMI change only (#586, [`syncbox-resync-design.md`](syncbox-resync-design.md) 8) | no |
+| Sync Interruptions | STRING | `none`, `5 in the last 24 h; last 20:41, 3 s, resumed`, `Not kept: Control4 has not started this sync` (#586, 7.3) | yes |
 | Periods | STRING | the current period and the sunset's source, e.g. `Day until 18:00. No location is set in the project: 19:00 stands in for sunset` (stage 4, #568) | yes |
 
 ### C1.5 Actions
@@ -104,7 +106,7 @@ be added.
 | Action | Parameters | Does |
 |---|---|---|
 | Pair Sync Box | Box (DYNAMIC_LIST: the Sync Boxes Found, or "Type an address"), Address (STRING) | Identity check, then a 2-minute window for the button |
-| Sync Box Settings | What (CUSTOM_SELECT, as Pair Sync Box: Let Control4 choose inputs; Restore the box's input switching; the wiring choices and their Restore; the name choices while the names differ) | The offers (design 5.4, 5.8; stage 4) |
+| Sync Box Settings | What (CUSTOM_SELECT, as Pair Sync Box: Let Control4 choose inputs; Restore the box's input switching; the wiring choices and their Restore; the name choices while the names differ; Resume Sync Now while the Resume Guard has released and Control4's plan still says sync, #586) | The offers (design 5.4, 5.8; stage 4) |
 | Diagnostics | What (LIST: Check the box now; Read everything from the box now; Show the box's raw state in the Lua output) | As the bridge's Diagnostics |
 | Forget Pairing | Confirm (LIST: No, Yes) | Deletes the registration; keeps the device |
 
@@ -142,6 +144,9 @@ be added.
 | 10 | Power Save |
 | 11 | Online |
 | 12 | Offline |
+| 13 | Sync Interrupted (an HDMI resync paused sync; the Resume Guard holds, #586) |
+| 14 | Sync Resumed |
+| 15 | Sync Resume Given Up |
 
 ### C1.8 Conditionals
 
@@ -166,6 +171,7 @@ be added.
 7. ENTERTAINMENT_AREA (STRING, the name)
 8. POWER (STRING: on, powersave)
 9. ONLINE (BOOL)
+10. SYNC_INTERRUPTED (BOOL; never persisted; #586)
 
 Every variable is set before the event that reports its change fires. At
 start, variables come from persisted values, and no event fires for a value
@@ -237,6 +243,7 @@ does. Each module has its own spec.
 | `syncbox/link.lua` | The `HUE_SYNCBOX` binding (C5) |
 | `syncbox/programming.lua` | Commands, events, conditionals and variables (C1.6–C1.9) |
 | `syncbox/offers.lua` | The Sync Box Settings choices and Attention |
+| `syncbox/guard.lua` | The Resume Guard (#586, [`syncbox-resync-design.md`](syncbox-resync-design.md) 3, 6.2): the intent, the evidence ladder, the hold and the gated resume; the Control4 view |
 | `syncbox/periods.lua` | The Day, Evening and Night periods: `periods.new(ctx)`, `p:current(now)`, `p:next_boundary(now)`, the sunset source (the Scheduler Agent's daily sunset entry if a driver hears it fire, else the sunset computed from the project's location; a clock time stands in when neither works); and the manual hold |
 
 **Sunset source, decided in stage 4 (#568):** computed on the controller from
@@ -288,7 +295,7 @@ names a box only when exactly one bound box of this bridge has the area.
 | `HUE_SYNCBOX_AREA` | bridge → box | `id`, `status` (`active`/`inactive`), `streamer` (`this_box`/`other`/`none`) | A stream starts or stops on any area. The box reads its own state at once; nothing else changes |
 | `HUE_SYNCBOX_STOP_AREA` | box → bridge | `area_id` | When the box reports the bridge busy as it starts syncing (O12, automatic): the bridge PUTs `action: stop` on the area with its own key (check T6), then the box starts its sync and fires Sync Taken Over |
 | `HUE_SYNCBOX_GOODBYE` | box → bridge | `device_id`, `box_id` | Unbind or removal |
-| `HUE_SYNCBOX_STATE` | box → bridge | `device_id`, `box_id`, `bridge_id`, `area_id`, `syncing` | Stage 4 (#568): the box's sync state changed, or it got an AREA; the stream label and W10's guard read it. HELLO carries `syncing` too |
+| `HUE_SYNCBOX_STATE` | box → bridge | `device_id`, `box_id`, `bridge_id`, `area_id`, `syncing` | Stage 4 (#568): the box's sync state changed, or it got an AREA; the stream label and W10's guard read it. HELLO carries `syncing` too. Since #586 both carry `keeping` (`"true"` while the Resume Guard holds through a resync): the bridge defers the put-back and holds the label and the lamps' streaming state for at most `KEEP_CAP_S` |
 | `HUE_SYNCBOX_STOPPED` | bridge → box | `area_id`, `ok`, `reason` (`stopped`, `another_box`, `no_area`, `not_linked`, `failed`, `busy`), `by`, `detail` | Stage 4: the answer to a `STOP_AREA` |
 | `HUE_SYNCBOX_ASK_HELLO` | bridge → box | none | Stage 4: to a device bound on connection 2 the bridge has no hello from (each resync, at most once per device per run, and on binding); the box answers with HELLO, `syncing` included. Only a hint |
 

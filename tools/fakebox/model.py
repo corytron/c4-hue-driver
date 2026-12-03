@@ -3,7 +3,7 @@
 The box is the GET /api/v1 document of docs/syncbox-api-research.md (R1) §2.4 (device, execution, hdmi,
 behavior, hue, ir, registrations, presets), starting from a fixture of tests/fixtures/hue_syncbox.json
 (generated from tests/fixtures/hue_syncbox.lua, so the Lua fake and this one start from the same
-bodies). The rules are those of docs/syncbox-behaviour.md, cited as SB<n> in each docstring with R1's
+bodies). The rules are those of docs/syncbox-behaviour.md (SB1 to SB129), cited as SB<n> in each docstring with R1's
 section where R1 shows the fact; SB<n> marks which are [assumed] and the house check that settles
 each. Field names only: nothing here is copied from Signify's reference or from a library.
 
@@ -15,7 +15,8 @@ API
     options: box_id (device.uniqueId), address (device.ipAddress), device (the unkeyed GET /device
              body, else made from the state as it is), registrations ({id: token} or {id: {token,
              appName, instanceName, role}}: paired already), token_factory (fn(id) -> token; default
-             the placeholders of SB83), pairing_window_ms, reboot_ms, fixtures (a load_fixtures())
+             the placeholders of SB83), pairing_window_ms, reboot_ms, fixtures (a load_fixtures()),
+             options (the quirks of the world below, by name)
   box.request(method, path, headers=None, body=None) -> (status, body)
       path "/api/v1..." or the part after /api/v1 ("" and "/execution" alike); headers a mapping
       (Authorization: Bearer <token>); body text, bytes, None or an already-decoded object. The answer
@@ -28,12 +29,17 @@ API
   box.status() -> dict                    what the document does not show: the pairing window, the
                                           restart, the registrations' ids, the clock
   box.history                             what the box did and why, newest last
+  box.options                             the quirks the rules leave open, by name (OPTIONS):
+                                          output_loss_ends_sync (SB124), start_without_link and
+                                          never_linked_syncs (SB125), relink_auto_sync (SB127), hold_ms
+                                          and hold_state (SB128), no_signal (SB78, Q7)
   auth(token) -> headers                  {"Authorization": "Bearer <token>"}
 
 Clocks (docs/syncbox-behaviour.md §12): milliseconds. ManualClock moves only on the "advance" event
 (the tests' and the scenarios'); ScaledClock is wall time times --time-scale plus whatever "advance"
-adds (the server's). Only the pairing window (SB82), the restart (SB120) and the times written by SB49
-and SB88 read it; idle time passes only through the "idle" event (SB77).
+adds (the server's). Only the pairing window (SB82), the restart (SB120), a resync's return and a start with no
+link ending (SB123, SB125), the held area (SB128) and the times written by SB49 and SB88 read
+it; idle time passes only through the "idle" event (SB77).
 
 Events (contract §4; arguments by name):
   button [window]                 the link button held: one registration within 5 s (SB82); window in s
@@ -51,6 +57,17 @@ Events (contract §4; arguments by name):
   advance ms                      the clock moves on (§12)
   address address                 the box's address changes (SB114)
   operating_mode mode             bridge or standalone (R1 §1.5; not in the scenarios)
+  resync [input] [ports] [down_ms] [specs] [heals] [mode] [video_supported] [audio_supported]
+                                  an HDMI renegotiation (SB123, docs/syncbox-resync-design.md §11):
+                                  the ports (input, output or both; the selected input by default)
+                                  read plugged, a sync ends as SB74 and SB124 say, in passthrough
+                                  (mode powersave: in powersave, Q13); down_ms later (3000; down_s
+                                  too; 0: at once) they read linked again with the new specs
+                                  (specs, also content_specs) and flags; heals: none (default), box
+                                  (the sync it ended starts again, as SB73) or flag (SB73 and SB127)
+  app_stop [registration]         another registration's PUT ends a sync, the link steady, and moves
+                                  its lastUsed (SB126); by default the lowest id that is not c4-hue's
+  option name value               sets one of the box's options (above)
 An input the model lacks makes cec_active_source, hotplug and signal do nothing (SB70).
 """
 
@@ -106,8 +123,23 @@ FIRST_REGISTRATION_ID = 7
 PAIRING_WINDOW_MS = 5000  # SB82
 REBOOT_MS = 30000  # SB120
 DEFAULT_SPECS = "1920 x 1080 @ 60000 - SDR"  # SB78
+NO_SIGNAL_ZEROS = "0 x 0 @ 0 - SDR"  # SB78, Q7: the other reading of no signal
+RESYNC_MS = 3000  # SB123: the link's default time down
+REVERT_MS = 2000  # SB125: how long a start with no link reads true
+APP_NAME = "c4-hue"  # the drivers' registrations (app_stop never picks them)
 OTHER_APP = "other-app"  # SB92: the owner of another app's stream
 HISTORY_MAX = 1000
+
+# The quirks of the world (module docstring): name -> (default, check). The Lua fake has the same names.
+OPTIONS = {
+    "output_loss_ends_sync": (True, lambda v: isinstance(v, bool)),
+    "start_without_link": ("ignored", lambda v: v in ("ignored", "reverts", "refused16")),
+    "never_linked_syncs": (True, lambda v: isinstance(v, bool)),
+    "relink_auto_sync": ("fires", lambda v: v in ("fires", "silent")),
+    "hold_ms": (0, lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0),
+    "hold_state": ("busy", lambda v: v in ("busy", "connected")),
+    "no_signal": ("empty", lambda v: v in ("empty", "zeros")),
+}
 
 # PUT /execution's keys (R1 §2.6, SB30-SB51) and how each value is checked.
 EXECUTION_KEYS = {
@@ -250,6 +282,7 @@ class Box:
         pairing_window_ms=PAIRING_WINDOW_MS,
         reboot_ms=REBOOT_MS,
         fixtures=None,
+        options=None,
     ):
         if isinstance(fixture, str):
             fixtures = fixtures or load_fixtures()
@@ -295,6 +328,12 @@ class Box:
         self._button_until = None
         self._down_until = None
         self._deferred = False
+        self.options = {name: default for name, (default, _) in OPTIONS.items()}
+        for name, value in (options or {}).items():
+            self._set_option(name, value)
+        self._timed = []  # what falls due on the clock: a resync's return, a start with no link ending
+        self._lost = set()  # the ports whose link was lost (SB125)
+        self._stale = None  # the area held after a stop (SB128)
 
     # -- reading ------------------------------------------------------------------------------------
 
@@ -310,9 +349,15 @@ class Box:
         self.tick()
         return self._view()
 
+    def _solo(self):
+        """SB129: wired on a receiver's second output, the box's own output has nothing on it."""
+        return (self._doc.get("behavior") or {}).get("soloMode") == 1
+
     def _read_status(self, port):
-        """SB72: in powersave a linked port reads plugged."""
+        """SB72: in powersave a linked port reads plugged; SB129: the output of a solo box reads unplugged."""
         status = ((self._doc.get("hdmi") or {}).get(port) or {}).get("status")
+        if port == "output" and status is not None and self._solo():
+            return "unplugged"
         if status == "linked" and (self._doc.get("execution") or {}).get("mode") == "powersave":
             return "plugged"
         return status
@@ -328,7 +373,8 @@ class Box:
                 hdmi[port]["status"] = self._read_status(port)
             linked = self._read_status((view.get("execution") or {}).get("hdmiSource")) == "linked"
             if "contentSpecs" in hdmi:
-                hdmi["contentSpecs"] = (self._specs or DEFAULT_SPECS) if linked else ""
+                none = NO_SIGNAL_ZEROS if self.options["no_signal"] == "zeros" else ""  # SB78, Q7
+                hdmi["contentSpecs"] = (self._specs or DEFAULT_SPECS) if linked else none
             flags = self._spec_flags if self._specs else (True, True)
             for key, flag in zip(("videoSyncSupported", "audioSyncSupported"), flags, strict=True):
                 if key in hdmi:
@@ -435,7 +481,9 @@ class Box:
     # -- time ---------------------------------------------------------------------------------------
 
     def tick(self):
-        """What falls due with the clock: the restart ends (SB120), the pairing window closes (SB82)."""
+        """What falls due with the clock: the restart ends (SB120), the pairing window closes (SB82), then
+        the timed items oldest first (a resync's return, a start with no link ending) and the held area
+        lets go (SB128)."""
         now = self._now()
         if self._down_until is not None and self._down_until <= now:
             self._down_until = None
@@ -443,6 +491,15 @@ class Box:
         if self._button_until is not None and self._button_until <= now:
             self._button_until = None
             self._note("button", "the pairing window closed")
+        while True:
+            due = [item for item in self._timed if item["due"] <= now]
+            if not due:
+                break
+            first = min(due, key=lambda item: item["due"])
+            self._timed.remove(first)
+            self._run_timed(first)
+        if self._stale is not None and self._stale["due"] <= now:
+            self._end_stale()
 
     # -- requests -----------------------------------------------------------------------------------
 
@@ -541,11 +598,19 @@ class Box:
 
     def _atomic(self, apply):
         """SB20, SB56: a refusal at any point leaves the box exactly as it was."""
-        saved = (copy.deepcopy(self._doc), copy.deepcopy(self._regs), self._specs, len(self.history))
+        saved = (
+            copy.deepcopy(self._doc),
+            copy.deepcopy(self._regs),
+            self._specs,
+            len(self.history),
+            list(self._timed),
+            copy.deepcopy(self._stale),
+        )
         try:
             apply()
         except BoxError:
-            self._doc, self._regs, self._specs, n = saved
+            self._doc, self._regs, self._specs, n, timed, self._stale = saved
+            self._timed[:] = timed
             del self.history[n:]
             raise
         return 200, {}
@@ -701,8 +766,19 @@ class Box:
         finally:
             self._deferred = False
         # SB91, SB56: judged on the result
-        if self._syncing() and not self._standalone() and link_before not in ("connected", "streaming"):
+        if (
+            self._syncing()
+            and not self._standalone()
+            and (self._stale is not None or link_before not in ("connected", "streaming"))
+        ):
             raise self._error("invalid_state")
+        if (
+            not was_syncing
+            and self._syncing()
+            and self.options["start_without_link"] == "refused16"
+            and not self._input_linked()
+        ):
+            raise self._error("invalid_state")  # SB125
         self._settle_stream(was_syncing, old_area)
         if preset_id is not None:
             self._presets()[preset_id]["lastUsed"] = self._stamp()
@@ -740,25 +816,25 @@ class Box:
                 self._wake("mode")
                 self._stop_sync("mode")
             else:
-                self._sync(mode, "mode")
+                self._request_sync(mode, "mode")
         if "toggleSyncMode" in data:
             wanted = data["toggleSyncMode"]
             if self._syncing() and self._mode() == wanted:
                 self._stop_sync("toggleSyncMode")
             else:
-                self._sync(wanted, "toggleSyncMode")
+                self._request_sync(wanted, "toggleSyncMode")
         if "cycleSyncMode" in data:
-            self._sync(self._cycle(SYNC_CYCLE, self._settings_mode(), data["cycleSyncMode"]), "cycleSyncMode")
+            self._request_sync(self._cycle(SYNC_CYCLE, self._settings_mode(), data["cycleSyncMode"]), "cycleSyncMode")
         # 6. sync on and off
         if data.get("syncActive") is True and not self._syncing():
-            self._sync(self._resume_mode(), "syncActive")
+            self._request_sync(self._resume_mode(), "syncActive")
         elif data.get("syncActive") is False:
             self._stop_sync("syncActive")
         if data.get("toggleSyncActive") is True:
             if self._syncing():
                 self._stop_sync("toggleSyncActive")
             else:
-                self._sync(self._resume_mode(), "toggleSyncActive")
+                self._request_sync(self._resume_mode(), "toggleSyncActive")
         # 7. the mode objects
         for name in SYNC_MODES:
             if name in data:
@@ -836,8 +912,52 @@ class Box:
         return (self._doc.get("hue") or {}).get("operatingMode") == "standalone"
 
     def _link_ok(self):
-        """SB91, SB97: a stream can start: standalone, or the link connected or streaming."""
-        return self._standalone() or (self._doc.get("hue") or {}).get("connectionState") in ("connected", "streaming")
+        """SB91, SB97: a stream can start: standalone, or the link connected or streaming; SB128: and the
+        area is not still held after a stop."""
+        if self._standalone():
+            return True
+        if self._stale is not None:
+            return False
+        return (self._doc.get("hue") or {}).get("connectionState") in ("connected", "streaming")
+
+    def _input_linked(self):
+        """SB125: whether a start has a link to start on: the selected input reads linked as it is stored,
+        whatever the box's power (a start wakes it, SB31), or never was (a fixture's plugged input: starts
+        on it sync, as they did before SB125 and as the drivers' specs rely on, unless the option
+        never_linked_syncs is false); false once its link was lost (a signal event or a resync took it,
+        and it is not back)."""
+        name = self._doc["execution"].get("hdmiSource")
+        port = (self._doc.get("hdmi") or {}).get(name)
+        return (
+            not isinstance(port, dict)
+            or port.get("status") == "linked"
+            or (name not in self._lost and self.options["never_linked_syncs"])
+        )
+
+    def _set_status(self, name, status):
+        """A port's status, keeping which ports lost their link (SB125)."""
+        port = self._doc["hdmi"][name]
+        if status == "linked":
+            self._lost.discard(name)
+        elif port.get("status") == "linked":
+            self._lost.add(name)
+        port["status"] = status
+
+    def _request_sync(self, mode, why):
+        """SB125: a start asked for by a request, with no link on the selected input: ignored (the box wakes,
+        SB31, and nothing syncs), taken for REVERT_MS and then ended (start_without_link reverts), or
+        refused (refused16: it syncs here and _put_execution refuses the whole PUT at its end)."""
+        how = self.options["start_without_link"]
+        if self._syncing() or self._input_linked() or how == "refused16":
+            self._sync(mode, why)
+        elif how == "reverts":
+            self._sync(mode, why)
+            self._timed.append({"kind": "revert", "due": self._now() + REVERT_MS, "mode": mode})
+        else:
+            self._wake(why)
+            self._note(
+                "execution", "start ignored: %s has no link (%s)" % (self._doc["execution"].get("hdmiSource"), why)
+            )
 
     def _sync(self, mode, why):
         """SB3-SB6, SB31: syncing in `mode`, waking the box; lastSyncMode (box and input) follow, and in
@@ -903,16 +1023,35 @@ class Box:
         target = area if area is not None else self._area_key(self._doc["execution"].get("hueTarget"))
         groups = self._groups()
         if on:
+            self._stale = None
             hue["connectionState"] = "streaming"
             group = groups.get(target)
             if isinstance(group, dict):
                 group["active"] = True
         elif hue.get("connectionState") == "streaming":
-            hue["connectionState"] = "connected"
             group = groups.get(target)
+            hold = self.options["hold_ms"]
+            if hold > 0 and self._stale is None and isinstance(group, dict):
+                # SB128: the area stays active, and the link reads hold_state, until hold_ms has passed
+                self._stale = {"area": target, "due": self._now() + hold, "state": self.options["hold_state"]}
+                hue["connectionState"] = self._stale["state"]
+                return
+            hue["connectionState"] = "connected"
             if isinstance(group, dict):
                 group["active"] = False
                 group.pop("owner", None)
+
+    def _end_stale(self):
+        """SB128: the held area is let go: inactive, and the link connected again if the hold made it busy."""
+        stale, self._stale = self._stale, None
+        hue = self._doc.get("hue")
+        if stale is None or not isinstance(hue, dict):
+            return
+        group = self._groups().get(stale["area"])
+        if isinstance(group, dict) and group.get("owner") is None:
+            group["active"] = False
+        if stale["state"] == "busy" and hue.get("connectionState") == "busy":
+            hue["connectionState"] = "connected"
 
     def _select(self, port, why):
         """SB39: the input changes and the mode is kept: a syncing box goes on in the same mode, which
@@ -1042,6 +1181,9 @@ class Box:
             return
         if self._syncing() and self._area_key(self._doc["execution"].get("hueTarget")) == group_id:
             self._stop_sync("its area's stream stopped")
+        elif self._stale is not None and self._stale["area"] == group_id:
+            self._end_stale()  # SB128: the held area is let go
+            self._note("hue", "the held area was stopped")
         elif hue.get("connectionState") == "busy":
             group["active"] = False
             group.pop("owner", None)
@@ -1076,19 +1218,23 @@ class Box:
         self._note("button", "button held: pairing open")
 
     def _both_linked(self):
-        """SB73: the selected input and the output both read linked (SB72's masking)."""
+        """SB73: the selected input and the output both read linked (SB72's masking); SB129: a solo box
+        needs the input only."""
         port = (self._doc.get("execution") or {}).get("hdmiSource")
-        return self._read_status(port) == "linked" and self._read_status("output") == "linked"
+        return self._read_status(port) == "linked" and (self._solo() or self._read_status("output") == "linked")
 
     def _snapshot(self):
         return (self._doc["execution"].get("hdmiSource"), self._both_linked())
 
-    def _autosync(self, before):
+    def _autosync(self, before, relink=False):
         """SB73: after an event that makes the selected input and the output both read linked when they
         did not for that input before, a box in passthrough whose input has linkAutoSync 1 syncs in the
-        input's lastSyncMode (when the link can carry a stream [assumed])."""
+        input's lastSyncMode (when the link can carry a stream [assumed]). SB127: `relink` marks the events
+        that are a re-link of the selected input (a signal event): with relink_auto_sync silent none fires."""
         port = self._doc["execution"].get("hdmiSource")
         if not self._both_linked() or before == (port, True):
+            return
+        if relink and self.options["relink_auto_sync"] == "silent":
             return
         flags = (self._doc.get("behavior") or {}).get(port) or {}
         if self._mode() == "passthrough" and flags.get("linkAutoSync") == 1:
@@ -1132,17 +1278,22 @@ class Box:
         self._autosync(before)
 
     def _ev_signal(self, input, status):
-        """SB72: the port's status; SB74: the selected input no longer linked ends a sync; SB73."""
+        """SB72: the port's status; SB74: the selected input no longer linked ends a sync; SB124: so does
+        the output, unless the option says otherwise or the box is solo (SB129); SB73, SB127."""
         port = _port_name(input)
         if status not in PORT_STATUSES:
             raise ValueError("a status is one of %s" % ", ".join(PORT_STATUSES))
         if not self._is_port(port):
             return
         before = self._snapshot()
-        self._doc["hdmi"][port]["status"] = status
-        if port == self._doc["execution"].get("hdmiSource") and status != "linked" and self._syncing():
-            self._stop_sync("the source's link went")
-        self._autosync(before)
+        self._cancel_relink([port])
+        self._set_status(port, status)
+        if status != "linked" and self._syncing():
+            if port == self._doc["execution"].get("hdmiSource"):
+                self._stop_sync("the source's link went")
+            elif port == "output" and self._output_loss_ends():
+                self._stop_sync("the output's link went")  # SB124
+        self._autosync(before, relink=True)
 
     def _ev_tv_standby(self):
         """SB75: with cecPowersave 1, powersave."""
@@ -1161,7 +1312,7 @@ class Box:
         if self._mode() != "passthrough" or not _is_int(limit) or limit <= 0 or limit > float(minutes):
             return
         any_linked = any(self._read_status(port) == "linked" for port in self._inputs())
-        if not any_linked or self._read_status("output") != "linked":
+        if not any_linked or (not self._solo() and self._read_status("output") != "linked"):
             self._powersave("inactivePowersave after %s idle minutes" % minutes)
 
     def _ev_bridge(self, state):
@@ -1174,6 +1325,7 @@ class Box:
         if not isinstance(hue, dict):
             raise ValueError("this box has no hue resource")
         groups = self._groups()
+        self._end_stale()  # SB128: a link event lets the held area go (SB93)
         if state in ("connected", "streaming"):
             for group in groups.values():
                 if isinstance(group, dict) and group.get("owner") is not None:
@@ -1182,6 +1334,7 @@ class Box:
             hue["connectionState"] = "streaming" if self._syncing() and not self._standalone() else "connected"
         else:
             self._stop_sync("bridge %s" % state)
+            self._stale = None
             hue["connectionState"] = state
             for group in groups.values():
                 if isinstance(group, dict):
@@ -1267,6 +1420,168 @@ class Box:
         self._stop_sync("operating mode %s" % mode)
         hue["operatingMode"] = mode
         self._note("hue", "operating mode %s" % mode)
+
+    def _ev_resync(
+        self,
+        input=None,
+        ports="input",
+        down_ms=None,
+        down_s=None,
+        specs=None,
+        content_specs=None,
+        heals="none",
+        mode="passthrough",
+        video_supported=None,
+        audio_supported=None,
+    ):
+        """SB123: an HDMI renegotiation in two steps on the box's clock. Now the ports (`ports`: input, the
+        default; output; both) read plugged, `input` being the one that blanks (the selected input by
+        default), and a sync ends as SB74 and SB124 say: in passthrough, or in powersave with mode powersave
+        (Q13). `down_ms` later (down_s in seconds; 3000 by default; 0: at once, a flap between two reads)
+        the ports that are still pending read linked again with the new `specs` (also content_specs) and
+        support flags, the rest unchanged. `heals`: none (default: the box does not start again), box (the
+        sync the resync ended starts again when the link returns, as SB73's auto-sync does) or flag (SB73
+        and SB127: only when linkAutoSync is 1 and relink_auto_sync is fires). A signal event on a dropped
+        port, or a later resync of it, ends this one for that port."""
+        if ports not in ("input", "output", "both"):
+            raise ValueError("ports is input, output or both")
+        if heals not in ("none", "box", "flag"):
+            raise ValueError("heals is none, box or flag")
+        if mode not in ("passthrough", "powersave"):
+            raise ValueError("mode is passthrough or powersave")
+        if down_ms is not None:
+            down = down_ms
+        elif down_s is not None:
+            down = down_s * 1000 if isinstance(down_s, (int, float)) and not isinstance(down_s, bool) else None
+        else:
+            down = RESYNC_MS
+        if isinstance(down, bool) or not isinstance(down, (int, float)) or down < 0:
+            raise ValueError("down_ms is a time of 0 or more")
+        if specs is None:
+            specs = content_specs
+        if specs is not None and not (isinstance(specs, str) and specs.strip()):
+            raise ValueError("specs is the text of a contentSpecs")
+        selected = self._doc["execution"].get("hdmiSource")
+        name = _port_name(input) if input is not None else selected
+        names = []
+        if ports != "output":
+            if name not in self._inputs():
+                return  # the box lacks that input
+            names.append(name)
+        if ports != "input" and self._is_port("output"):
+            names.append("output")
+        if not names:
+            return
+        self._cancel_relink(names)
+        for port in names:
+            self._set_status(port, "plugged")
+        ended = False
+        if self._syncing():
+            ended = any(port == selected or (port == "output" and self._output_loss_ends()) for port in names)
+            if ended:
+                if mode == "powersave":
+                    self._powersave("a resync")
+                else:
+                    self._stop_sync("a resync")  # SB74, SB124
+        self._timed.append(
+            {
+                "kind": "relink",
+                "due": self._now() + down,
+                "ports": names,
+                "pending": set(names),
+                "specs": specs,
+                "video": video_supported,
+                "audio": audio_supported,
+                "heals": heals,
+                "ended": ended,
+            }
+        )
+        self._note("hdmi", "resync of %s for %s ms" % (", ".join(names), down))
+
+    def _ev_app_stop(self, registration=None):
+        """SB126: another registration's PUT ends a sync with the link steady and moves that registration's
+        lastUsed (SB88). By default the lowest-numbered registration that is not the drivers' (the Hue
+        Sync app's "1" in the fixtures); ValueError when there is none. Ignored while the box restarts."""
+        if self._down_until is not None:
+            return
+        if registration is not None:
+            reg_id = str(registration)
+            if reg_id not in self._regs:
+                raise ValueError("no registration %s" % reg_id)
+        else:
+            others = [k for k, r in self._regs.items() if r.get("appName") != APP_NAME and k.isdigit()]
+            if not others:
+                raise ValueError("no registration besides the drivers'")
+            reg_id = min(others, key=int)
+        self._regs[reg_id]["lastUsed"] = self._stamp()
+        self._stop_sync("an app stopped it")
+        self._note("registrations", "registration %s stopped the sync" % reg_id)
+
+    def _ev_option(self, name, value):
+        """Sets one of the box's options (OPTIONS): the answers the probe of docs/syncbox-resync-design.md
+        §13 will give, so each world is testable."""
+        self._set_option(name, value)
+
+    def _set_option(self, name, value):
+        if name not in OPTIONS:
+            raise ValueError("no option %r (have %s)" % (name, ", ".join(OPTIONS)))
+        if not OPTIONS[name][1](value):
+            raise ValueError("option %s does not take %r" % (name, value))
+        self.options[name] = value
+
+    def _output_loss_ends(self):
+        """SB124: the output leaving linked ends a sync; never on a solo box (SB129)."""
+        return bool(self.options["output_loss_ends_sync"]) and not self._solo()
+
+    def _cancel_relink(self, names):
+        """A signal event, or a later resync, owns these ports now: no pending return of a resync takes them."""
+        for item in self._timed:
+            if item["kind"] == "relink":
+                item["pending"].difference_update(names)
+
+    def _run_timed(self, item):
+        if item["kind"] == "relink":
+            self._relink(item)
+        elif item["kind"] == "revert":
+            if self._mode() == item["mode"] and not self._input_linked():
+                self._stop_sync("a start with no link ended")  # SB125
+
+    def _relink(self, item):
+        """The end of a resync (SB123): the ports still pending read linked again, the new signal shows
+        (SB78), and the box heals as the event said."""
+        before = self._snapshot()
+        any_back = False
+        for name in item["ports"]:
+            if name in item["pending"] and self._is_port(name):
+                self._set_status(name, "linked")
+                any_back = True
+        if not any_back:
+            return
+        self._apply_signal(item["specs"], item["video"], item["audio"])
+        port = self._doc["execution"].get("hdmiSource")
+        if not self._both_linked() or before == (port, True) or self._mode() != "passthrough" or not self._link_ok():
+            return
+        heal = item["heals"] == "box" and item["ended"]
+        if item["heals"] == "flag":
+            flags = (self._doc.get("behavior") or {}).get(port) or {}
+            heal = flags.get("linkAutoSync") == 1 and self.options["relink_auto_sync"] != "silent"
+        if heal:
+            self._sync(self._resume_mode(), "the box starts again by itself")
+
+    def _apply_signal(self, specs=None, video=None, audio=None):
+        """The signal a linked input shows (SB78): new specs and support flags, the rest kept."""
+        if specs is None and video is None and audio is None:
+            return
+        if self._specs is None:
+            self._specs, self._spec_flags = DEFAULT_SPECS, (True, True)
+        if specs is not None:
+            self._specs = specs
+        flags = list(self._spec_flags)
+        if video is not None:
+            flags[0] = bool(video)
+        if audio is not None:
+            flags[1] = bool(audio)
+        self._spec_flags = tuple(flags)
 
     # -- helpers ------------------------------------------------------------------------------------
 

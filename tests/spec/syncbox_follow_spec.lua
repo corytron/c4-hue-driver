@@ -8,7 +8,9 @@
 -- box's model is a table the spec sets, with syncbox/state.lua's field
 -- names. Each lifecycle case of research §5 carries its number (W11 ...);
 -- the ones about the room and the sources alone are in syncbox_room_spec.lua
--- and syncbox_sources_spec.lua. Ids and names are made up.
+-- and syncbox_sources_spec.lua. The Resume Guard's questions to the plan
+-- (#586, docs/syncbox-resync-design.md 3.5, 3.6, 3.8; K46, K49): wanted(),
+-- resume_now() and the adopt dependency. Ids and names are made up.
 
 if not package.path:find("src/hue_syncbox/?.lua", 1, true) then
 	package.path = "src/hue_syncbox/?.lua;" .. package.path
@@ -32,7 +34,7 @@ end
 
 describe("syncbox/follow.lua (#557)", function()
 	local room, sources, follow, c4, env
-	local q, f, r, s, model, wiring, online, settings, peer, notes
+	local q, f, r, s, model, wiring, online, settings, peer, notes, adopted
 
 	local function watch(room_id, id, via_receiver)
 		fake.room_variable(room_id, 1002, id)
@@ -95,6 +97,7 @@ describe("syncbox/follow.lua (#557)", function()
 			peer_syncing = function() return peer end,
 			own_name = function() return "Bedroom Sync Box" end,
 			notify = function(kind, text) notes[#notes + 1] = { kind, text } end,
+			adopt = function(origin) adopted[#adopted + 1] = origin end,
 		})
 		r = room.new({
 			on_baseline = function(st) f:baseline(st) end,
@@ -131,7 +134,7 @@ describe("syncbox/follow.lua (#557)", function()
 		c4:Bind(PS5, 2000, RECEIVER, 1001, "HDMI")
 		c4:Bind(ROKU, 2000, TV, 1002, "HDMI")   -- straight into the TV: it bypasses the receiver
 		model = asleep()
-		wiring, online, settings, peer, notes = "second_output", true, {}, nil, {}
+		wiring, online, settings, peer, notes, adopted = "second_output", true, {}, nil, {}, {}
 		start(BEDROOM, "Bedroom")
 	end)
 
@@ -475,6 +478,376 @@ describe("syncbox/follow.lua (#557)", function()
 			q.set = function() error("full") end
 			watch(BEDROOM, APPLE)
 			assert.has_no.errors(settle)
+		end)
+	end)
+
+	-- #586: the Resume Guard's three needs of Follow Room.
+	describe("the Resume Guard's wirings (#586)", function()
+		-- How many times the sources were asked for a mode by what `fn` does.
+		local function counted_modes()
+			local calls = 0
+			local real = s.mode_for
+			s.mode_for = function(...)
+				calls = calls + 1
+				return real(...)
+			end
+			return function(fn)
+				local before = calls
+				if fn then fn() end
+				return calls - before
+			end
+		end
+
+		describe("adopt: a start plan the box already shows (3.8, S17, K46)", function()
+			it("calls adopt('follow') once when the plan's sync start is skipped", function()
+				model = syncing("video")
+				watch(BEDROOM, APPLE)
+				settle()
+				assert.same({}, q.sets)
+				assert.same({ "follow" }, adopted)
+			end)
+
+			it("adopts again for each plan skipped, one call per skipped start", function()
+				model = syncing("video")
+				watch(BEDROOM, APPLE)
+				settle()
+				watch(BEDROOM, APPLE)
+				f:changed({ room_id = BEDROOM, selected = APPLE, kind = "watch", video_path = {}, audio_path = {} })
+				assert.same({ "follow", "follow" }, adopted)
+			end)
+
+			it("does not adopt when the start is sent: the box does not sync, or is on another input", function()
+				watch(BEDROOM, APPLE)
+				settle()
+				assert.equal(1, #q.sets)
+				model = { power = "on", mode = "passthrough", syncing = false, input = 3 }
+				watch(BEDROOM, PS5)
+				settle()
+				assert.equal(2, #q.sets)
+				model = { power = "on", mode = "video", syncing = true, input = 3 }
+				watch(BEDROOM, APPLE)
+				settle()
+				assert.same({ hdmiSource = "input1", mode = "video", syncActive = true }, q.sets[3].fields,
+					"a sync on another source than the plan's is switched, not kept")
+				assert.same({}, adopted)
+			end)
+
+			it("does not adopt a skipped stop, power save or leave plan", function()
+				model = asleep()
+				room_off(BEDROOM)
+				settle()
+				model = { power = "on", mode = "passthrough", syncing = false, input = 1 }
+				watch(BEDROOM, ROKU, false)
+				settle()
+				assert.same({}, q.sets, "the box shows each already")
+				assert.same({}, adopted)
+			end)
+
+			it("does not adopt while another box of this project syncs the area (W10)", function()
+				peer = "Living Room Sync Box"
+				model = syncing("video")
+				watch(BEDROOM, APPLE)
+				settle()
+				assert.same({}, adopted)
+			end)
+
+			it("adopts a catch-up that finds the sync already there, and a contact that does", function()
+				model = syncing("video")
+				watch(DEN, APPLE)
+				f:set_room(DEN, "Den", { catch_up = true })
+				r:follow(DEN, "Den")
+				c4.advance(room.BASELINE_MS)
+				assert.same({ "follow" }, adopted)
+			end)
+
+			it("survives an adopt that raises, and acts as before", function()
+				local g = follow.new({ queue = q, sources = s, box_id = function() return BOX end,
+					wiring = function() return "second_output" end, model = function() return model end,
+					adopt = function() error("guard") end })
+				g:set_room(BEDROOM, "Bedroom")
+				model = syncing("video")
+				local st = { room_id = BEDROOM, selected = APPLE, kind = "watch", video_path = {}, audio_path = {} }
+				g:baseline(st)
+				assert.is_false(g:changed({ room_id = BEDROOM, selected = APPLE, kind = "watch", power = "on",
+					video_path = {}, audio_path = {} }))
+				assert.same({}, q.sets)
+			end)
+
+			it("works without an adopt dependency", function()
+				local bare = follow.new({ queue = q, sources = s, wiring = function() return "second_output" end,
+					model = function() return syncing("video") end })
+				bare:set_room(BEDROOM, "Bedroom")
+				bare:baseline({ room_id = BEDROOM, selected = APPLE, kind = "watch", video_path = {}, audio_path = {} })
+				assert.is_false(bare:changed({ room_id = BEDROOM, selected = APPLE, kind = "watch", power = "on",
+					video_path = {}, audio_path = {} }))
+			end)
+		end)
+
+		describe("wanted() (3.5, K49)", function()
+			it("is none with no room followed, and on any wiring but the second output", function()
+				assert.same({ "off" }, { f:wanted() }, "the baseline of a quiet room reads Room Off")
+				watch(BEDROOM, APPLE)
+				settle()
+				for _, w in ipairs({ "in_line", "behind_receiver" }) do
+					wiring = w
+					assert.same({ "none" }, { f:wanted() }, w)
+				end
+				wiring = "second_output"
+				assert.same({ "sync", "room:120:watch" }, { f:wanted() })
+				r:stop()
+				f:set_room(nil)
+				assert.same({ "none" }, { f:wanted() })
+			end)
+
+			it("is sync with room:<source>:<kind> for a Watch and a Listen that the plan syncs", function()
+				watch(BEDROOM, APPLE)
+				settle()
+				assert.same({ "sync", "room:120:watch" }, { f:wanted() })
+				watch(BEDROOM, PS5)
+				settle()
+				assert.same({ "sync", "room:130:watch" }, { f:wanted() }, "another source, another key")
+				listen(BEDROOM, RADIO)
+				settle()
+				assert.same({ "sync", "room:140:listen" }, { f:wanted() })
+			end)
+
+			it("after a restart with the room already on it is sync from the baseline, and nothing is sent (S5, K14)",
+				function()
+					model = syncing("video")
+					watch(BEDROOM, APPLE)
+					start(BEDROOM, "Bedroom")   -- the driver restarted mid-film
+					c4.advance(10000)
+					assert.same({}, q.sets)
+					assert.same({ "sync", "room:120:watch" }, { f:wanted() })
+					assert.same({}, adopted, "the guard adopts from its own read: a baseline skips no start")
+				end)
+
+			it("is off for Room Off", function()
+				watch(BEDROOM, APPLE)
+				settle()
+				room_off(BEDROOM)
+				settle()
+				assert.same({ "off" }, { f:wanted() })
+			end)
+
+			it("is none for a leave plan: a source set to Do not sync, or one that does not pass the box", function()
+				s:set_mode(PS5, "Do not sync")
+				watch(BEDROOM, PS5)
+				settle()
+				assert.same({ "none" }, { f:wanted() })
+				watch(BEDROOM, ROKU, false)
+				settle()
+				assert.same({ "none" }, { f:wanted() }, "Roku goes straight into the TV (choice B)")
+				c4:Unbind(BOX, 1000)
+				f:refresh()
+				assert.same({ "sync", "room:160:watch" }, { f:wanted() }, "with nothing bound upstream it cannot be told")
+			end)
+
+			it("is unknown before the room's first state and while it reads unknown, never a guess", function()
+				local fresh = follow.new({ queue = q, sources = s, wiring = function() return "second_output" end })
+				fresh:set_room(BEDROOM, "Bedroom")
+				assert.same({ "unknown" }, { fresh:wanted() }, "no baseline yet")
+				watch(BEDROOM, APPLE)
+				settle()
+				f:changed({ room_id = BEDROOM, selected = nil, kind = "unknown", video_path = {}, audio_path = {} })
+				assert.same({ "unknown" }, { f:wanted() })
+				watch(BEDROOM, PS5)
+				settle()
+				assert.same({ "sync", "room:130:watch" }, { f:wanted() }, "it comes back with the room")
+			end)
+
+			it("reads and never writes: no intent, no note, whatever the plan", function()
+				model = syncing("video")
+				watch(BEDROOM, APPLE)
+				settle()
+				adopted = {}
+				for _ = 1, 3 do f:wanted() end
+				assert.same({}, adopted, "a question is no skipped start")
+				room_off(BEDROOM)
+				settle()
+				local sets, noted = #q.sets, #notes
+				for _ = 1, 3 do f:wanted() end
+				assert.equal(sets, #q.sets)
+				assert.equal(noted, #notes)
+			end)
+
+			describe("remembering a source's mode (a C4:GetDevices call at every read otherwise)", function()
+				it("asks the source's mode once while the selection and its setting stay the same", function()
+					watch(BEDROOM, APPLE)
+					settle()
+					local asked = counted_modes()
+					assert.equal(1, asked(function()
+						for _ = 1, 5 do
+							assert.same({ "sync", "room:120:watch" }, { f:wanted() })
+						end
+					end))
+				end)
+
+				it("asks again for another selection, kind or setting, and after refresh() or another room", function()
+					watch(BEDROOM, APPLE)
+					settle()
+					local asked = counted_modes()
+					assert.equal(1, asked(function() f:wanted() end))
+					watch(BEDROOM, PS5)
+					settle()
+					assert.equal(1, asked(function() f:wanted() end), "another selection")
+					listen(BEDROOM, RADIO)
+					settle()
+					assert.equal(1, asked(function() f:wanted() end), "a Listen selection")
+					watch(BEDROOM, PS5)
+					settle()
+					f:wanted()
+					assert.equal(1, asked(function()
+						s:set_mode(PS5, "Do not sync")
+						assert.same({ "none" }, { f:wanted() }, "the setting changed: the answer with it")
+					end))
+					assert.equal(0, asked(function() f:wanted() end))
+					assert.equal(1, asked(function()
+						f:refresh()
+						f:wanted()
+					end), "refresh() (OnPIP, a binding change) forgets it")
+					assert.equal(0, asked(function()
+						f:set_room(BEDROOM, "Bedroom")
+						f:wanted()
+					end), "the same room: the memory stays")
+				end)
+
+				it("never reuses it to act: a plan is worked out fresh", function()
+					watch(BEDROOM, APPLE)
+					settle()
+					local asked = counted_modes()
+					f:wanted()
+					s:set_mode(APPLE, "Game")
+					model = asleep()
+					assert.equal(1, asked(function()
+						f:changed({ room_id = BEDROOM, selected = APPLE, kind = "watch", video_path = {}, audio_path = {} })
+					end))
+					assert.equal("game", q.sets[#q.sets].fields.mode)
+				end)
+
+				it("asks every time when the sources cannot tell a source's setting", function()
+					local calls = 0
+					local bare_sources = { mode_for = function() calls = calls + 1; return "video" end }
+					local g = follow.new({ queue = q, sources = bare_sources, wiring = function() return "second_output" end })
+					g:set_room(BEDROOM, "Bedroom")
+					g:baseline({ room_id = BEDROOM, selected = APPLE, kind = "watch", video_path = {}, audio_path = {} })
+					for _ = 1, 3 do g:wanted() end
+					assert.equal(3, calls)
+				end)
+			end)
+		end)
+
+		describe("resume_now() (3.6)", function()
+			it("sends the plan's sync start as Follow Room sends it, and says so in Last Action", function()
+				watch(BEDROOM, APPLE)
+				settle()
+				q.sets, notes = {}, {}
+				assert.same({ true }, { f:resume_now() })
+				assert.same({ { fields = { hdmiActive = true, mode = "video", syncActive = true },
+					tag = "follow:sync:video" } }, q.sets)
+				assert.is_true(follow.owns(q.sets[1].tag), "its answers come to f:done")
+				assert.equal("Resume Sync Now: Bedroom on Apple TV: syncing video", last_action())
+			end)
+
+			it("starts music for a Listen room, and the source's own mode", function()
+				listen(BEDROOM, RADIO)
+				settle()
+				q.sets = {}
+				assert.is_true(f:resume_now())
+				assert.same({ hdmiActive = true, mode = "music", syncActive = true }, q.sets[1].fields)
+				s:set_mode(PS5, "Video")
+				watch(BEDROOM, PS5)
+				settle()
+				q.sets = {}
+				f:resume_now()
+				assert.equal("video", q.sets[1].fields.mode)
+			end)
+
+			it("names the input when the receiver is bound to it and the box is on another", function()
+				model = { power = "on", mode = "passthrough", syncing = false, input = 3 }
+				watch(BEDROOM, APPLE)
+				settle()
+				q.sets = {}
+				assert.is_true(f:resume_now())
+				assert.same({ hdmiSource = "input1", mode = "video", syncActive = true }, q.sets[1].fields)
+			end)
+
+			it("adopts and sends nothing when the box already shows the sync", function()
+				watch(BEDROOM, APPLE)
+				settle()
+				q.sets, adopted = {}, {}
+				model = syncing("video")
+				assert.same({ true }, { f:resume_now() })
+				assert.same({}, q.sets)
+				assert.same({ "follow" }, adopted)
+			end)
+
+			it("answers false with the reason when there is nothing to start, and sends nothing", function()
+				q.sets = {}
+				local fresh = follow.new({ queue = q, sources = s, wiring = function() return "second_output" end })
+				fresh:set_room(BEDROOM, "Bedroom")
+				assert.same({ false, "the followed room's source is not known yet" }, { fresh:resume_now() },
+					"no state yet")
+				assert.same({ false, "the room is off" }, { f:resume_now() }, "the quiet room reads Room Off")
+				watch(BEDROOM, APPLE)
+				settle()
+				q.sets = {}
+				wiring = "in_line"
+				assert.same({ false, "this box is not on a receiver's second output" }, { f:resume_now() })
+				wiring = "behind_receiver"
+				assert.same({ false, "this box is not on a receiver's second output" }, { f:resume_now() })
+				wiring = "second_output"
+				room_off(BEDROOM)
+				settle()
+				q.sets = {}
+				assert.same({ false, "the room is off" }, { f:resume_now() })
+				s:set_mode(PS5, "Do not sync")
+				watch(BEDROOM, PS5)
+				settle()
+				q.sets = {}
+				assert.same({ false, "Control4 has no sync planned for this source" }, { f:resume_now() })
+				watch(BEDROOM, ROKU, false)
+				settle()
+				q.sets = {}
+				assert.same({ false, "Control4 has no sync planned for this source" }, { f:resume_now() },
+					"a source that does not pass the box")
+				assert.same({}, q.sets)
+				r:stop()
+				f:set_room(nil)
+				assert.same({ false, "no room is followed" }, { f:resume_now() })
+			end)
+
+			it("answers false for an unknown room state", function()
+				watch(BEDROOM, APPLE)
+				settle()
+				f:changed({ room_id = BEDROOM, selected = nil, kind = "unknown", video_path = {}, audio_path = {} })
+				q.sets = {}
+				assert.same({ false, "the followed room's source is not known yet" }, { f:resume_now() })
+				assert.same({}, q.sets)
+			end)
+
+			it("never starts against another box of this project (W10) or a box that does not answer", function()
+				watch(BEDROOM, APPLE)
+				settle()
+				q.sets = {}
+				peer = "Living Room Sync Box"
+				assert.same({ false, "another sync box of this project syncs this entertainment area" },
+					{ f:resume_now() })
+				peer = nil
+				online = false
+				assert.same({ false, "the box is not answering" }, { f:resume_now() })
+				assert.same({}, q.sets)
+				assert.is_false(f:contact(), "a click is not an intent held for contact")
+			end)
+
+			it("answers false when the queue refuses, or raises", function()
+				watch(BEDROOM, APPLE)
+				settle()
+				q.set = function() return false, "full" end
+				assert.same({ false, "the box's queue did not take the start" }, { f:resume_now() })
+				q.set = function() error("full") end
+				assert.same({ false, "the box's queue did not take the start" }, { f:resume_now() })
+			end)
 		end)
 	end)
 

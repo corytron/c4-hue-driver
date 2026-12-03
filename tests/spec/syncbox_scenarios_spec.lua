@@ -23,7 +23,7 @@ local BOX_TLS = { ssl_verify_peer = true, ssl_verify_host = false, ssl_cabundle 
 local EVENTS = {
 	button = true, cec_active_source = true, hotplug = true, signal = true, tv_standby = true,
 	usb_power_lost = true, idle = true, bridge = true, rename = true, app_deletes = true, firmware = true,
-	reboot = true, advance = true, address = true,
+	reboot = true, advance = true, address = true, resync = true, app_stop = true, option = true,
 }
 
 local function read_scenarios()
