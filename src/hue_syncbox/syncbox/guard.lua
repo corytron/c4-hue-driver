@@ -241,7 +241,7 @@ function guard.new(deps)
 	g.deps = deps
 	g.log = deps.log or require("common.log")
 	g.now = deps.now or function()
-		if type(C4) == "table" and type(C4.GetTime) == "function" then
+		if C4 ~= nil and type(C4.GetTime) == "function" then
 			return C4:GetTime()
 		end
 		return os.time() * 1000
@@ -374,10 +374,11 @@ function G:_cancel(name)
 	self.timer_gen[name] = nil
 	local h = self.timers[name]
 	self.timers[name] = nil
-	if type(h) == "table" and type(h.Cancel) == "function" then
-		pcall(h.Cancel, h)
-	elseif type(h) == "function" then
+	-- A C4LuaTimer may be userdata on the controller, as C4 is (#593).
+	if type(h) == "function" then
 		pcall(h)
+	elseif h ~= nil then
+		pcall(function() h:Cancel() end)
 	end
 end
 

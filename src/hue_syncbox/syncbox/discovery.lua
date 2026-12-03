@@ -156,14 +156,15 @@ end
 local D = {}
 D.__index = D
 
+-- A timer or transfer may be userdata on the controller, as C4 is (#593).
 local function cancel(handle)
-	if type(handle) == "table" then
+	if handle ~= nil then
 		pcall(function() handle:Cancel() end)
 	end
 end
 
 local function have_c4(name)
-	return type(C4) == "table" and type(C4[name]) == "function"
+	return C4 ~= nil and type(C4[name]) == "function"
 end
 
 local function peer(v, max)
