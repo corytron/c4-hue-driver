@@ -13,7 +13,7 @@
 	<small>devices_sm/contactsingle_motionsensor_close.gif</small>
 	<large>devices_lg/contactsingle_motionsensor_close.gif</large>
 	<control>lua_gen</control>
-	<controlmethod>IP</controlmethod>
+	<controlmethod>ip</controlmethod>
 	<driver>DriverWorks</driver>
 	<!-- 3.3.0: the same floor as the other three drivers; nothing here needs more
 	     (docs/motion-control4-research.md §6). -->

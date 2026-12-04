@@ -10,7 +10,7 @@
 	<small image_source="c4z">images/devices_sm/hue_scene_16.png</small>
 	<large image_source="c4z">images/devices_lg/hue_scene_32.png</large>
 	<control>lua_gen</control>
-	<controlmethod>IP</controlmethod>
+	<controlmethod>ip</controlmethod>
 	<driver>DriverWorks</driver>
 	<!-- 3.3.0: same floor as hue_light (light_v2 brightness-target API); see docs/design.md -->
 	<minimum_os_version>3.3.0</minimum_os_version>

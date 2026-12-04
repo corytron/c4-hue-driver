@@ -24,7 +24,7 @@ settles it.
 
 - **Basics.** `<name>Hue Sync Box</name>`, manufacturer Philips Hue, model
   "Hue Play HDMI Sync Box (local API)", `control` `lua_gen`,
-  `controlmethod` IP, `minimum_os_version` 3.3.0, `<script jit="1">`.
+  `controlmethod` `ip` (lower case, #610), `minimum_os_version` 3.3.0, `<script jit="1">`.
 
 ### C1.1 Proxies
 
