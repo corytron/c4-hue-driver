@@ -2,21 +2,30 @@
 -- Box do where Director's commands cannot say it (2.0 beta stage 3, #557):
 -- docs/hdmi-sync-stage3-design.md §2 and §4, design hdmi-sync-design.md
 -- §5.8, research docs/syncbox-wirings-research.md §4.2, §5 (W1 to W24) and
--- §7.2 to §7.4.
+-- §7.2 to §7.4; #602, docs/syncbox-awake-design.md 3.1, 5.2, 8.1, 8.2 and
+-- 8.4 (the box rests awake, the pre-flight, the session).
 --
 -- It turns the room's states (syncbox/room.lua) into intents for the box's
 -- queue (syncbox/queue.lua: q:set(fields, tag), fields named as the box's
 -- PUT /execution names them). It never sends anything itself, never moves
--- a Control4 room, never touches the receiver, and acts on nothing the box
--- does by itself (W13, W14), with one exception (#586, docs/syncbox-resync-
--- design.md 4, rule 2): syncbox/guard.lua, the Resume Guard, may resume a
--- sync Control4 started, after evidence of an HDMI change and under a plan
--- that still says sync. This module only answers its question (f:wanted),
--- starts again on the owner's click (f:resume_now) and tells it when a start
--- plan is skipped because the box already shows it (deps.adopt).
+-- a Control4 room and never touches the receiver. It writes nothing for
+-- what the box does by itself (W13, W14), but it is no longer blind to it
+-- (#602, the owner's AQ3 and AQ5, which widen rule 2 of
+-- docs/syncbox-resync-design.md): during a session the seat module
+-- (syncbox/seat.lua) puts Control4's input back when something else moved
+-- the box, and stops a sync Control4 did not ask for while the plan says
+-- off or Do not sync. This module answers their questions: the session,
+-- its target and the plan (f:session), and the route's own start again
+-- (f:resume_now) when a move ended the sync. syncbox/guard.lua, the Resume
+-- Guard, may resume a sync Control4 started, after evidence of an HDMI
+-- change and under a plan that still says sync (#586): this module answers
+-- its question too (f:wanted), and tells it when a start plan is skipped
+-- because the box already shows it (deps.adopt). Director itself is never
+-- corrected.
 --
 --   local f = follow.new{ queue, sources, box_id, wiring, model, online,
---                         settings, peer_syncing, own_name, notify, log }
+--                         peer_syncing, own_name, notify, log, adopt,
+--                         preflight, start_plan, started }
 --   f:set_room(room_id, name, opts)  the room followed (nil: none, W2; a
 --                     deleted one, W4). Its next baseline is a baseline;
 --                     opts.catch_up = true (a dealer's click) applies that
@@ -28,6 +37,8 @@
 --                     the first call of a run is a baseline. A change to the
 --                     second output catches up once with the room's current
 --                     state, said in Last Action (W22).
+--   f:observe(model)  every good read (#602 8.2): a session's "start" turns
+--                     "watching" at the first picture on its input
 --   f:contact()       the box answers again after an outage (the poller's
 --                     on_online): the room's current state applied once if
 --                     it differs from the box's, never the missed sequence
@@ -46,18 +57,51 @@
 --                     (a leave plan, no room followed, or any wiring but a
 --                     second output) or "unknown" (the room's state is not
 --                     known yet, or reads unknown). Reads only.
---   f:resume_now()    the "Resume Sync Now" click: the plan's sync start
---                     again, an ordinary start (the take-over may serve it)
---                     -> true, or false and why (a text for Last Action)
+--   f:resume_now([done])  the "Resume Sync Now" click, and the seat's
+--                     put-back when a move ended the sync (#602 8.2): the
+--                     plan's sync start again, an ordinary start (the
+--                     take-over may serve it) -> true, or false and why (a
+--                     text for Last Action). With `done`, done(ok, why) once
+--                     when the start's write ends, or at once (true) when
+--                     the box already shows it; never called when false is
+--                     returned.
+--   f:session()       #602 8.2 and 8.4, read only: { state, plan, selected,
+--                     target, why, room }, as syncbox/av.lua's a:session()
+--                     words them, for a receiver's second output:
+--                       state  "off" (the followed room is off) | "start" (the
+--                              room on, no read since its source was picked
+--                              has shown a picture on the target input) |
+--                              "watching" (one has; a Listen at once) |
+--                              "unknown" (no room followed, W2: no session;
+--                              no baseline yet; the room reads unknown; any
+--                              other wiring)
+--                       plan   "sync" | "no_sync" (a source set to Do not
+--                              sync, or one that does not pass the box) |
+--                              "off" | "unknown"
+--                       selected  the input Control4 last wrote (a start's
+--                              hdmiSource, programming's Select HDMI Input or
+--                              Get Ready, f:selected): until the room's
+--                              source changes, or the next Room On or Off
+--                       target selected, else the Composer connection from
+--                              the receiver's second output
+--                              (sources:upstream().first_input, 8.1); why
+--                              "selected" | "connection" | "no connection"
+--                       room   "on" | "off" | "bypass" (on, a source that does
+--                              not pass the box) | "unknown"
+--   f:selected(n)     programming's Select HDMI Input or Get Ready chose input
+--                     n (the driver's deps.selected, 8.2)
+--   f:stop()          a start waiting for its read is forgotten
+--                     (OnDriverDestroyed)
 --
 -- What each wiring gets from here (research §7.2):
 --   second output: everything (research §4.2): a Watch or Listen selection
 --     that passes the receiver → wake and sync in the source's mode
---     (sources:mode_for); Room Off → At Room Off; a selection that does not
---     pass the box, or a source set to Do not sync → When The Source Leaves
---     The Box (W17). Whether a selection passes is known only when Composer
---     connects the receiver's second output to the box (research §4.1 choice
---     B): the room's path must then name a device bound upstream.
+--     (sources:mode_for); Room Off → stop syncing; a selection that does not
+--     pass the box, or a source set to Do not sync → stop syncing (W17). The
+--     box rests awake (#602 AD1, 3.1): nothing here puts it in power save.
+--     Whether a selection passes is known only when Composer connects the
+--     receiver's second output to the box (research §4.1 choice B): the
+--     room's path must then name a device bound upstream.
 --   behind a receiver and in line: nothing from here. Director's commands
 --     drive and syncbox/av.lua takes the room's changes behind a receiver
 --     (contract §3), provisional owner answer 2 (a Listen selection starts
@@ -67,10 +111,24 @@
 -- The fields (contracts C4, stage 3 §1: execution only): a sync start is
 -- { mode, syncActive = true }, with hdmiActive = true unless the box reads
 -- on, and hdmiSource = "input<n>" when the receiver is bound to HDMI n and
--- the box is on another input; "Power save" is { mode = "powersave" };
--- "Stop syncing and keep the picture" is { syncActive = false }.
--- Intensity and brightness stay the box's until stage 4's periods. An intent
--- the box already shows is not sent.
+-- the box is on another (so a box asleep on that input wakes there with no
+-- hdmiSource, #602 5.2); Room Off and a source that leaves the box are
+-- { syncActive = false } (#602 3.1: the At Room Off and When The Source
+-- Leaves The Box properties are gone). Intensity and brightness stay the
+-- box's until stage 4's periods. An intent the box already shows is not
+-- sent.
+--
+-- The pre-flight (#602 5.2): a sync start from rest (the box not syncing at
+-- its last read, and the followed room off or not known before) waits for
+-- the driver's fresh read (deps.preflight(go): go(model) once, with a read
+-- no older than 2 s, or the last read after 3 s). A later change while it
+-- waits takes its place (the latest wins); an off or leave plan ends it and
+-- goes at once. The start is then worked out on that read and passes
+-- deps.start_plan(fields, model, tag) (the seat module's s:start_plan,
+-- 5.3): its fields are sent, and with after "seat" (SR3) the seat sends
+-- the start itself with this module's tag, so its answer reaches f:done.
+-- deps.started("follow") (keep-awake's a:started, 4.6) follows every start
+-- queued. A change while syncing (a source change) goes at once.
 --
 -- W10's guard: two boxes of this project on one area would take each
 -- other's stream over. No take-over is ever asked from here; a box busy
@@ -83,20 +141,15 @@
 -- Video and Listen Music); box_id() the box's avswitch proxy id; wiring()
 -- "in_line" | "behind_receiver" | "second_output" (default: the last
 -- wiring_changed); model() the box's state model (syncbox/state.lua) or nil;
--- online() (default true); settings() → { at_room_off, source_leaves }, the
--- two properties' texts (contracts C1.4); peer_syncing() → nil or the other
--- box's name; own_name();
--- notify(kind, text) with kind "last_action" or "attention"; log;
--- adopt(origin) (default: nothing) called with "follow" when a sync start plan
--- is skipped because the box already shows it (#586: the guard keeps a sync
--- the Hue app or the box's own auto-sync started on the plan's source).
+-- online() (default true); peer_syncing() → nil or the other box's name;
+-- own_name(); notify(kind, text) with kind "last_action" or "attention";
+-- log; adopt(origin) (default: nothing) called with "follow" when a sync
+-- start plan is skipped because the box already shows it (#586: the guard
+-- keeps a sync the Hue app or the box's own auto-sync started on the plan's
+-- source); preflight, start_plan and started (#602, above; each optional).
 
 local follow = {}
 
-follow.POWER_SAVE = "Power save"
-follow.KEEP_PICTURE = "Stop syncing and keep the picture"
-follow.DEFAULT_AT_ROOM_OFF = follow.POWER_SAVE         -- contracts C1.4
-follow.DEFAULT_SOURCE_LEAVES = follow.KEEP_PICTURE     -- contracts C1.4
 follow.TAG = "follow"
 -- syncbox/queue.lua's `why` for a write that needs nothing at contact (W23):
 -- a later q:set replaced it, q:clear dropped it (a wiring change), or the
@@ -124,11 +177,13 @@ function follow.new(deps)
 	f.wiring = deps.wiring or function() return f.wiring_seen end
 	f.model = deps.model or function() return nil end
 	f.online = deps.online or function() return true end
-	f.settings = deps.settings or function() return {} end
 	f.peer_syncing = deps.peer_syncing or function() return nil end
 	f.own_name = deps.own_name or function() return "this sync box" end
 	f.notify_fn = deps.notify or function() end
 	f.adopt_fn = deps.adopt or function() end
+	f.preflight_fn = deps.preflight
+	f.start_plan_fn = deps.start_plan
+	f.started_fn = deps.started
 	f.room_id, f.room_name = nil, nil
 	f.room_state = nil      -- the latest state of the followed room
 	f.based = false         -- its baseline came
@@ -138,6 +193,9 @@ function follow.new(deps)
 	f.said_no_sound = false -- W18: said once
 	f.up = nil              -- cached sources:upstream(box_id())
 	f.memo = nil            -- { key, mode }: the source's mode f:wanted remembers
+	f.pf = nil              -- #602 5.2: a start waiting for the pre-flight's read
+	f.chosen = nil          -- #602 8.2: the input Control4 last wrote
+	f.pic_on = false        -- #602 8.2: a read has shown a picture since the source was picked
 	return f
 end
 
@@ -148,6 +206,31 @@ local function safe(self, fn, ...)
 		return nil
 	end
 	return a, b
+end
+
+local function copy(t)
+	local out = {}
+	for k, v in pairs(t) do
+		out[k] = v
+	end
+	return out
+end
+
+local function input_number(v)
+	if type(v) == "string" then
+		local d = v:match("^input([1-4])$")
+		return d and tonumber(d) or nil
+	end
+	return nil
+end
+
+-- The state model's picture (#602 5.3): model.picture, else non-zero specs
+-- with videoSyncSupported true.
+local function picture(model)
+	if model.picture ~= nil then
+		return model.picture == true
+	end
+	return type(model.specs) == "table" and model.specs.none == false and model.video_supported == true
 end
 
 function F:notify(kind, text)
@@ -206,16 +289,9 @@ function F:passes(st)
 	return false
 end
 
-local function is_power_save(text)
-	return type(text) == "string" and text:lower():find("power save", 1, true) ~= nil
-end
-
-local function leave(setting)
-	if is_power_save(setting) then
-		return { mode = "powersave" }, "power save"
-	end
-	return { syncActive = false }, "sync stopped"
-end
+-- #602 3.1: Room Off and a source that leaves the box stop syncing; the box
+-- stays awake.
+local STOP = { syncActive = false }
 
 function F:mode_of(st, wiring)
 	if self.sources then
@@ -227,9 +303,13 @@ function F:mode_of(st, wiring)
 	return st.kind == "listen" and "music" or "video"
 end
 
-function F:sync_fields(mode)
+-- The sync start for `mode` against the box's model `m` (the last read when
+-- not given).
+function F:sync_fields(mode, m)
 	local fields = { mode = mode, syncActive = true }
-	local m = safe(self, self.model)
+	if m == nil then
+		m = safe(self, self.model)
+	end
 	if not m or m.power ~= "on" then
 		fields.hdmiActive = true
 	end
@@ -287,32 +367,26 @@ function F:_mode_cached(st)
 end
 
 -- Second output: the whole plan (research §4.2). → fields, text, what, mode
-function F:plan_second_output(st)
-	local s = safe(self, self.settings) or {}
+function F:plan_second_output(st, m)
 	local room = self:room_label()
 	local what, mode, why = self:_decide(st)
 	if what == "off" then
-		local fields, did = leave(s.at_room_off or follow.DEFAULT_AT_ROOM_OFF)
-		return fields, string.format("%s off: %s", room, did), "off"
+		return copy(STOP), string.format("%s off: sync stopped", room), "off"
 	end
 	local name = self:source_name(st.selected)
 	if what == "leave" then
-		local fields, did = leave(s.source_leaves or follow.DEFAULT_SOURCE_LEAVES)
 		if why == "none" then
-			return fields, string.format("%s on %s (Do not sync): %s", room, name, did), "leave"
+			return copy(STOP), string.format("%s on %s (Do not sync): sync stopped", room, name), "leave"
 		end
-		return fields, string.format("%s on %s, which does not pass the box: %s", room, name, did), "leave"
+		return copy(STOP), string.format("%s on %s, which does not pass the box: sync stopped", room, name), "leave"
 	end
-	return self:sync_fields(mode), string.format("%s on %s: syncing %s", room, name, mode), "sync", mode
+	return self:sync_fields(mode, m), string.format("%s on %s: syncing %s", room, name, mode), "sync", mode
 end
 
 -- Whether the box's model already shows `fields`.
 local function differs(fields, m)
 	if not m then
 		return true
-	end
-	if fields.mode == "powersave" then
-		return m.power ~= "powersave"
 	end
 	if fields.syncActive == false then
 		return m.syncing == true
@@ -324,33 +398,46 @@ local function differs(fields, m)
 end
 follow.differs = differs
 
-function F:plan(st)
+function F:plan(st, m)
 	if not st or st.kind == "unknown" then
 		return nil
 	end
 	if safe(self, self.wiring) == "second_output" then
-		return self:plan_second_output(st)
+		return self:plan_second_output(st, m)
 	end
 	return nil   -- in line and behind a receiver: Director's commands and av.lua (contracts C4, stage 3 §3)
 end
 
--- The plan for `st`, sent unless the box already shows it. `prefix` opens the
--- Last Action text. → true when an intent went to the queue.
-function F:act(st, prefix)
-	local fields, text, what, mode = self:plan(st)
-	if not fields then
-		return false
+-- #602 5.2, 5.3: the start's fields through the seat module's plan. → fields, after
+function F:_plan_start(fields, m, tag)
+	if type(self.start_plan_fn) ~= "function" then
+		return fields, nil
 	end
-	if what == "sync" then
-		local peer = safe(self, self.peer_syncing)
-		if peer then
-			local own = safe(self, self.own_name) or "this sync box"
-			self:notify("attention", string.format("%s and %s sync the same entertainment area: %s did not start "
-				.. "syncing, so neither takes the other's stream", own, tostring(peer), own))
-			return false
-		end
+	local ok, planned, after = pcall(self.start_plan_fn, copy(fields), m, tag)
+	if not ok then
+		self.log.warn("Sync box: Follow Room: the start's plan failed (%s); the start goes as it is", tostring(planned))
+		return fields, nil
 	end
-	if not differs(fields, safe(self, self.model)) then
+	if type(planned) ~= "table" then
+		return fields, nil
+	end
+	return planned, after
+end
+
+function F:_started()
+	if type(self.started_fn) == "function" then
+		safe(self, self.started_fn, "follow")
+	end
+end
+
+-- Sends the plan unless the box already shows it. → true when an intent
+-- went to the queue. `cb` (optional) hears the start's answer instead of the
+-- queue's on_done.
+function F:_send(fields, text, what, mode, prefix, m, cb)
+	if m == nil then
+		m = safe(self, self.model)
+	end
+	if not differs(fields, m) then
 		if what == "sync" then
 			-- The box already shows the sync this plan wants (the Hue app, or the box's own
 			-- auto-sync, started it): nothing to send, and the guard keeps it from now on (3.8).
@@ -364,18 +451,113 @@ function F:act(st, prefix)
 		return false
 	end
 	local tag = string.format("%s:%s%s", follow.TAG, what, mode and (":" .. mode) or "")
-	local ok, err = pcall(self.queue.set, self.queue, fields, tag)
-	if not ok then
-		self.log.warn("Sync box: Follow Room could not queue %s: %s", tag, tostring(err))
+	local after
+	if what == "sync" then
+		local n = input_number(fields.hdmiSource)
+		if n then
+			self.chosen = n -- #602 8.2: a start's hdmiSource is Control4's selection
+		end
+		fields, after = self:_plan_start(fields, m, tag)
+	end
+	local ok, queued
+	if after == "seat" then
+		-- SR3 (#602 5.3): the seat sends the start with this tag; the wake, if any, goes here.
+		ok, queued = true, true
+		if next(fields) ~= nil then
+			ok, queued = pcall(self.queue.set, self.queue, fields, follow.TAG .. ":wake")
+		end
+	else
+		ok, queued = pcall(self.queue.set, self.queue, fields, tag, cb)
+	end
+	if not ok or queued == false then
+		self.log.warn("Sync box: Follow Room could not queue %s: %s", tag, tostring(ok and "refused" or queued))
 		return false
 	end
 	self:notify("last_action", (prefix or "") .. text)
+	if what == "sync" then
+		self:_started()
+	end
 	return true
+end
+
+-- #602 5.2: a sync start from rest waits for the pre-flight's read.
+local function from_rest(m, prev)
+	if type(m) == "table" and m.syncing == true then
+		return false
+	end
+	return prev == nil or prev.kind == "off" or prev.kind == "unknown"
+end
+
+function F:_preflown(pf, model)
+	if self.pf ~= pf then
+		return false -- ended by an off or leave plan, or by f:stop
+	end
+	self.pf = nil
+	if type(model) ~= "table" then
+		model = safe(self, self.model)
+	end
+	local fields, text, what, mode = self:plan(pf.st, model)
+	if not fields then
+		return false
+	end
+	pf.result = self:_send(fields, text, what, mode, pf.prefix, model)
+	return pf.result
+end
+
+-- The plan for `st`, sent unless the box already shows it. `prefix` opens the
+-- Last Action text; `prev` is the room's state before `st` (nil: not known).
+-- → true when an intent went to the queue, or waits for the pre-flight.
+function F:act(st, prefix, prev)
+	local fields, text, what, mode = self:plan(st)
+	if not fields then
+		return false
+	end
+	if what ~= "sync" then
+		self.pf = nil -- 5.2 step 6: the off or leave plan supersedes a start waiting for its read
+		return self:_send(fields, text, what, mode, prefix)
+	end
+	local peer = safe(self, self.peer_syncing)
+	if peer then
+		local own = safe(self, self.own_name) or "this sync box"
+		self:notify("attention", string.format("%s and %s sync the same entertainment area: %s did not start "
+			.. "syncing, so neither takes the other's stream", own, tostring(peer), own))
+		return false
+	end
+	if self.pf then
+		self.pf.st, self.pf.prefix = st, prefix -- the latest change takes the waiting start's place
+		return true
+	end
+	local m = safe(self, self.model)
+	if type(self.preflight_fn) == "function" and from_rest(m, prev) then
+		local pf = { st = st, prefix = prefix }
+		self.pf = pf
+		local ok, err = pcall(self.preflight_fn, function(model)
+			self:_preflown(pf, model)
+		end)
+		if not ok then
+			self.log.warn("Sync box: Follow Room: the pre-flight failed (%s); the start goes on the last read",
+				tostring(err))
+			self:_preflown(pf, m)
+		end
+		if pf.result ~= nil then
+			return pf.result -- the read was fresh: it went at once
+		end
+		return self.pf == pf
+	end
+	return self:_send(fields, text, what, mode, prefix, m)
+end
+
+-- #602 8.2: a new source (or Room On or Off) is a new route: a selection
+-- made during the last one, or at rest, ends, and no picture is seen yet.
+function F:_new_route()
+	self.chosen, self.pic_on = nil, false
 end
 
 function F:set_room(room_id, name, opts)
 	if room_id ~= self.room_id then
 		self.room_state, self.based, self.memo = nil, false, nil
+		self.pf = nil
+		self:_new_route()
 	end
 	self.room_id, self.room_name = room_id, name
 	self.catch_up_next = room_id ~= nil and opts ~= nil and opts.catch_up == true
@@ -396,11 +578,15 @@ function F:baseline(st)
 	return false
 end
 
-function F:changed(st, _prev)
+function F:changed(st, prev)
 	if not self.room_id or not st or st.room_id ~= self.room_id then
 		return false
 	end
+	local before = self.room_state or prev
 	self.room_state = st
+	if not before or before.selected ~= st.selected or before.kind ~= st.kind then
+		self:_new_route()
+	end
 	if self.sources and st.selected and st.selected ~= 0 then
 		safe(self, self.sources.saw, self.sources, st.selected)
 	end
@@ -408,7 +594,7 @@ function F:changed(st, _prev)
 		self.based = true   -- no baseline came first: this one is the baseline
 		return false
 	end
-	return self:act(st)
+	return self:act(st, nil, before)
 end
 
 function F:wiring_changed(wiring)
@@ -417,6 +603,8 @@ function F:wiring_changed(wiring)
 	if prev == nil or prev == wiring then
 		return false
 	end
+	self.pf = nil
+	self:_new_route() -- W22, #602 AC20: the target is derived again
 	if wiring == "second_output" and self.room_id and self.based and self.room_state then
 		return self:act(self.room_state, "The box is now on a receiver's second output; ")
 	end
@@ -482,6 +670,65 @@ function F:wanted()
 	return "sync", string.format("room:%s:%s", tostring(st.selected), tostring(st.kind))
 end
 
+-- #602 8.1, 8.2: the put-back's target. -> n, why
+function F:_target()
+	if self.chosen then
+		return self.chosen, "selected"
+	end
+	local up = self:upstream()
+	if up and up.first_input then
+		return up.first_input, "connection"
+	end
+	return nil, "no connection"
+end
+
+function F:observe(model)
+	if type(model) ~= "table" or self.pic_on then
+		return
+	end
+	local st = self.room_state
+	if not st or st.kind ~= "watch" then
+		return
+	end
+	local n = self:_target()
+	if (n == nil or model.input == n) and picture(model) then
+		self.pic_on = true
+	end
+end
+
+function F:selected(n)
+	n = type(n) == "number" and n == math.floor(n) and n >= 1 and n <= 4 and n or nil
+	if n then
+		self.chosen = n
+	end
+end
+
+-- The session of #602 8.2 and 8.4 (the header). Reads only.
+function F:session()
+	local out = { state = "unknown", plan = "unknown", room = "unknown", selected = self.chosen }
+	if safe(self, self.wiring) ~= "second_output" then
+		return out -- av.lua's session
+	end
+	out.target, out.why = self:_target()
+	local st = self.room_state
+	if not self.room_id or not self.based or not st or st.kind == "unknown" then
+		return out -- W2 (no room followed: no session, no plan), or no state yet
+	end
+	if st.kind == "off" then
+		out.state, out.plan, out.room = "off", "off", "off"
+		return out
+	end
+	local what, _, why = self:_decide(st, true)
+	out.plan = what == "sync" and "sync" or "no_sync"
+	out.room = why == "passes" and "bypass" or "on"
+	out.state = (st.kind == "listen" or self.pic_on) and "watching" or "start"
+	return out
+end
+
+function F:stop()
+	self.pf = nil
+end
+
 follow.RESUME = {
 	not_second_output = "this box is not on a receiver's second output",
 	no_room = "no room is followed",
@@ -497,7 +744,7 @@ follow.RESUME = {
 -- Room sends it, so the take-over may serve it and the guard arms on landing.
 -- A box that already shows the sync is adopted instead, with nothing sent.
 -- -> true, or false and why.
-function F:resume_now()
+function F:resume_now(done)
 	if safe(self, self.wiring) ~= "second_output" then
 		return false, follow.RESUME.not_second_output
 	end
@@ -508,27 +755,53 @@ function F:resume_now()
 	if not self.based or not st or st.kind == "unknown" then
 		return false, follow.RESUME.unknown
 	end
-	local fields, text, what, mode = self:plan_second_output(st)
+	local m = safe(self, self.model)
+	local fields, text, what, mode = self:plan_second_output(st, m)
 	if what ~= "sync" then
 		return false, what == "off" and follow.RESUME.off or follow.RESUME.none
 	end
 	if safe(self, self.peer_syncing) then
 		return false, follow.RESUME.peer
 	end
-	if not differs(fields, safe(self, self.model)) then
+	if not differs(fields, m) then
 		safe(self, self.adopt_fn, "follow")
+		if type(done) == "function" then
+			safe(self, done, true)
+		end
 		return true
 	end
 	if not safe(self, self.online) then
 		return false, follow.RESUME.offline
 	end
+	local cb
+	if type(done) == "function" then
+		cb = function(t, ok, model, why)
+			self:done(t, ok, model, why)
+			safe(self, done, ok == true, why)
+		end
+	end
 	local tag = string.format("%s:%s%s", follow.TAG, what, mode and (":" .. mode) or "")
-	local ok, queued = pcall(self.queue.set, self.queue, fields, tag)
+	local n = input_number(fields.hdmiSource)
+	if n then
+		self.chosen = n
+	end
+	local after
+	fields, after = self:_plan_start(fields, m, tag)
+	local ok, queued
+	if after == "seat" then
+		ok, queued = true, true
+		if next(fields) ~= nil then
+			ok, queued = pcall(self.queue.set, self.queue, fields, follow.TAG .. ":wake")
+		end
+	else
+		ok, queued = pcall(self.queue.set, self.queue, fields, tag, cb)
+	end
 	if not ok or queued == false then
 		self.log.warn("Sync box: Follow Room could not queue %s: %s", tag, tostring(ok and "refused" or queued))
 		return false, follow.RESUME.refused
 	end
 	self:notify("last_action", "Resume Sync Now: " .. text)
+	self:_started()
 	return true
 end
 

@@ -54,6 +54,9 @@
 --                         in passthrough
 -- M.models lists those names in that order.
 --
+-- M.behavior_defaults: the box's own automations a firmware update puts back
+-- under the fakes' option reset_behavior (#602, AC66), box-wide and per input.
+--
 -- M.device.<name>: the GET /api/v1/device body without a token (R1 §2.1:
 -- name, deviceType, uniqueId, apiLevel, firmwareVersion, buildNumber,
 -- wifiState, ipAddress, capabilities and a few flags; which flags is
@@ -372,6 +375,18 @@ M.state.HSB2_second_output.behavior.soloMode = 1
 M.state.HSB2_second_output.hdmi.output.status = "unplugged"
 
 M.models = { "HSB1", "HSB2", "HSB3", "HSB3_standalone", "HSB2_behind_receiver", "HSB2_second_output" }
+
+-- The box's own automations as a firmware update that resets them would leave
+-- them: the fake boxes' option reset_behavior (#602, AC66 of
+-- docs/syncbox-awake-design.md; docs/syncbox-behaviour.md SB121) puts these
+-- back, each only where the box has the key; the wiring settings (arcBypassMode,
+-- soloMode) and the picture settings (hdrMode, forceDoviNative) are kept. Only
+-- inactivePowersave's 20 minutes is shown (R1 §2.8); the rest is [assumed]:
+-- every automation on, so a reset is seen whatever key it touches.
+M.behavior_defaults = {
+	box = { inactivePowersave = 20, cecPowersave = 1, usbPowersave = 1, hpdInputSwitch = 1 },
+	input = { cecInputSwitch = 1, linkAutoSync = 1, hpdInputPortSwitch = 1 },
+}
 
 -- The unkeyed GET /device: the identifying part of the state's device.
 local UNKEYED_DEVICE_FIELDS = { "name", "deviceType", "uniqueId", "ipAddress", "apiLevel", "firmwareVersion",

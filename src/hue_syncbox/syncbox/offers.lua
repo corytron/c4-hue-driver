@@ -1,49 +1,47 @@
 -- The Sync Box Settings offers of the Hue Sync Box driver (2.0 beta stage 4,
 -- #568; docs/hdmi-sync-stage4-design.md §1.4 and §5, design
--- docs/hdmi-sync-design.md §5.4 and §5.8, contracts C1.4, C1.5 and C2 in
--- docs/hdmi-sync-contracts.md, owner's answers O4, O17 and O18): what the box
--- does by itself is shown, put on Attention while it switches inputs and
--- Control4 routes through it, and turned off or put back only by a click;
--- the box's wiring setting (in line, behind a receiver, on a receiver's
--- second output) is shown by the driver's Wiring row and changed only by a
--- click here too.
+-- docs/hdmi-sync-design.md §5.8, contracts C1.5 and C2 in
+-- docs/hdmi-sync-contracts.md, owner's answer O17; #602,
+-- docs/syncbox-awake-design.md 4.9, 7.2, 4.6 and 16.2): the clicks Sync Box
+-- Settings lists. The box's wiring setting (in line, behind a receiver, on a
+-- receiver's second output) is shown by the driver's Wiring row and changed
+-- only by a click here; the rest are the driver's own repairs, offered where
+-- the driver does not act by itself.
+--
+-- Since #602 the box's own automations (its power-save triggers, its input
+-- switching and its auto-sync) are no click any more: syncbox/own.lua turns
+-- them off by itself and keeps them off for the box's deployment, by the
+-- owner's answers AQ1 and AQ5 of 2026-12-04 (#606). "Let Control4 choose
+-- inputs" and "Restore the box's input switching" are gone with their row and
+-- their Attention; their record (offers.KEY) is no longer written or read
+-- here: own.lua reads it once for the migration and deletes it.
 --
 --   local o = offers.new{ client, poller, persist_get, persist_set,
---                         persist_delete, now, log, resume_offer, resume }
+--                         persist_delete, now, log, resume_offer, resume,
+--                         remedy_offer, remedy, cure_watch_offer,
+--                         cure_watch_clear, sink_offer, sink_clear,
+--                         behavior_busy }
 --   o:observe(model)     every good read (syncbox/state.lua's model)
---   o:choices()          → { { text, value } }: the Sync Box Settings items:
---                        OFFER_RESUME first while resume_offer() gives a
---                        text (#586); OFFER_LET and OFFER_RESTORE always;
---                        then each wiring the box can be set to and is not
---                        in now (OFFER_WIRING[w], in WIRINGS' order); then
---                        OFFER_WIRING_RESTORE while a wiring change of ours
---                        can be put back
---   o:choose(value, done) → true when `value` is one of them (else false,
+--   o:choices()          -> { { text, value } }: the Sync Box Settings items,
+--                        in this order: OFFER_RESUME while resume_offer()
+--                        gives a text (#586); the remedy's click while
+--                        remedy_offer() gives one (OFFER_REMEDY .. n); the
+--                        cure watch's while cure_watch_offer() is true
+--                        (OFFER_CURE_WATCH); the sink watch's while
+--                        sink_offer() is true (OFFER_SINK); then each wiring
+--                        the box can be set to and is not in now
+--                        (OFFER_WIRING[w], in WIRING_ORDER); then
+--                        OFFER_WIRING_RESTORE while a wiring change of ours can
+--                        be put back
+--   o:choose(value, done) -> true when `value` is one of them (else false,
 --                        done not called); done(ok, text) once, `text` for
---                        Last Action. One PUT /behavior at most; Resume Sync
---                        Now sends none (below)
---   o:row()              → the Input Switching row (contracts C1.4)
---   o:attention(routed)  → a text while the box switches inputs by itself
---                        and Control4 routes through it (`routed` false: nil)
---   o:record([kind])     → a copy of the recorded previous values, or nil;
---                        kind "inputs" (the default) or "wiring"
+--                        Last Action. One PUT /behavior at most, and only for
+--                        the wiring; the other choices send none here
+--   o:hint()             -> the words for a Sync Box Settings run with no
+--                        What picked
+--   o:record([kind])     -> a copy of the wiring's recorded previous values,
+--                        or nil (kind "wiring", the default and the only one)
 --   o:stop()             a PUT still out is forgotten (OnDriverDestroyed)
---
--- What the offer turns off (contracts C2's PUT /behavior; design 5.8, O18;
--- docs/syncbox-behaviour.md SB60 to SB63; docs/syncbox-api-research.md
--- §2.8), each only where the box has it and only while it is on:
---   per input  cecInputSwitch       switch to an input whose source sends
---                                   HDMI CEC "active source" (SB70)
---              hpdInputPortSwitch   switch to an input plugged in or powered
---                                   on (API level 10, SB71)
---              linkAutoSync         start syncing when an input links (SB73)
---   box-wide   hpdInputSwitch       the same hot-plug switch for every input
---                                   (HSB1 and HSB2, SB62)
---              cecPowersave         power save when the TV sends CEC standby
---                                   (SB75; O18: Control4 owns power)
--- usbPowersave, inactivePowersave and hdrMode are never written: the first
--- two are no CEC behaviour and stay the box's (O18 names only CEC), the last
--- is a picture setting (edge cases §7).
 --
 -- The wiring (design 5.8, O17; docs/syncbox-wirings-research.md, W22): the
 -- box's arcBypassMode and soloMode (SB62, SB64; soloMode from API level 14),
@@ -55,58 +53,60 @@
 -- offered only when the box is in another wiring and has the key it needs;
 -- only the keys that differ are sent. Its Last Action says what the box now
 -- does and how Control4's connections must match the cables (the manual's
--- wiring section, wirings research §7.3). It is recorded and put back as the
--- input switching is, in its own record (WIRING_KEY), by its own Restore
--- (OFFER_WIRING_RESTORE): the input switching's Restore never moves the
--- wiring, nor the wiring's the input switching. A second wiring click keeps
--- the values recorded first, so its Restore goes back to the wiring the box
--- had before Control4 first changed it.
---
--- The rules (edge cases B24, I1, rule 5: the box's own automations are
--- Hue-side automations, shown and changed only by a click that can be
--- undone, as the Hue automation audit does):
+-- wiring section, wirings research §7.3). The wiring keys describe the
+-- cables, not an automation, so they stay a click (design 4.9, AR5).
 --   - Never written by itself: only o:choose writes, and only on a click.
 --   - Reversible: the values a click changes are recorded before the PUT
 --     goes (a lost answer must not lose them), keyed by the box's id, and
---     Restore puts back exactly those values. A second Let Control4 choose
---     inputs adds only what is on again; a value already recorded keeps the
---     one recorded first, so a second click never overwrites the box's own
---     settings with Control4's. A refused PUT changed nothing on the box
---     (SB20), so its record is rolled back; a PUT that got no answer may have
---     landed, so its record stays.
+--     Restore puts back exactly those values. A second wiring click keeps the
+--     values recorded first, so its Restore goes back to the wiring the box
+--     had before Control4 first changed it. A refused PUT changed nothing on
+--     the box (SB20), so its record is rolled back; a PUT that got no answer
+--     may have landed, so its record stays.
 --   - Restore sends only the recorded settings the box still has (a key the
 --     box lacks is refused whole with 13, SB18, SB62) and says which it
 --     skipped; nothing differing means nothing sent. The record goes once
 --     the box accepted the PUT, and only then.
 --   - A record of another box (the box was replaced, edge cases B7) is never
---     put on this one: it is not offered, and the next Let Control4 choose
---     inputs starts a new record for this box.
---   - Attention only for input switching (CEC or hot-plug), because that
---     changes the picture behind Control4's back (I1); auto-sync and power
---     save stay on the row (B24) and in the offer (O18).
+--     put on this one: it is not offered.
 --
 -- Resume Sync Now (2.0 beta 5, #586; docs/syncbox-resync-design.md 6.2,
 -- 7.4 and 8): when the Resume Guard (syncbox/guard.lua) let a sync go that
--- Control4's plan still wants (a stop with no sign of an HDMI change, the
--- Hue Sync app, a sync that kept dropping, the box refusing the start),
--- resume_offer() returns its short reason ("sync ended with no sign of an
--- HDMI change"), and the choice OFFER_RESUME is listed with it. A pick asks
--- resume() (the driver's: the guard's check, then the wiring's own sync
--- start, an ordinary write through the box's queue) -> ok, text, and says
--- that text. It writes nothing to /behavior, so a behaviour PUT on its way
--- does not hold it up; a pick of a list opened before the offer ended says
--- so and asks nothing.
+-- Control4's plan still wants, resume_offer() returns its short reason ("sync
+-- ended with no sign of an HDMI change"), and OFFER_RESUME is listed with
+-- it. A pick asks resume() (the driver's: the guard's check, then the
+-- wiring's own sync start) -> ok, text, and says that text.
 --
--- Each record is persisted plain (no secret in it), under KEY for the input
--- switching and WIRING_KEY for the wiring: { v, box_id, at, values = {
--- ["cecPowersave"] = 1, ["input1.cecInputSwitch"] = 1, ... } } [verified:
+-- The driver's repairs (#602), each listed only while its dep says so, each
+-- a pick that asks the driver and says its answer (dep() -> ok, text), none a
+-- write of this module, so a wiring PUT on its way holds none of them up:
+--   - "Wake the box again on HDMI n now" (design 6.4, 7.2): the seat module's
+--     cure, offered where it does not run by itself (a sync Control4 did not
+--     start, a plan that is not sync, the guard not ARMED, over the budget,
+--     the cure watch latched, a music start into an input at risk);
+--     "Re-seat HDMI n now" under seat.REMEDY "reseat". remedy_offer() -> {
+--     input = n, remedy = "cure" | "reseat", why = text or nil } or nil;
+--     remedy(n) -> ok, text. The click is a Control4 start-type intent: the
+--     driver sets Control4's last word to start (8.4). A pick of a list opened
+--     before the offer moved to another input, or ended, asks nothing.
+--   - "Repair a sync with no picture by itself again" (design 7.2): the cure
+--     watch latched for this box in line or behind a receiver;
+--     cure_watch_offer() -> true while latched; cure_watch_clear() -> ok, text.
+--   - "Wake the box while the room is off again" (design 4.6): keep-awake's
+--     sink watch latched; sink_offer() -> true while latched; sink_clear() ->
+--     ok, text.
+--
+-- The wiring's record is persisted plain (no secret in it) under WIRING_KEY:
+-- { v, box_id, at, values = { arcBypassMode = 0, soloMode = 0 } } [verified:
 -- SDK docs-driverworks-api 26.5_persistence/_4-PersistSetValue.md: a table
--- value, nested tables allowed]. PersistSetValue is called without
--- the encrypted argument: the flag goes only when true, and an explicit nil
+-- value, nested tables allowed]. PersistSetValue is called without the
+-- encrypted argument: the flag goes only when true, and an explicit nil
 -- raises on the controller (syncbox/store.lua, #547). PersistGetValue may lag
 -- a write made moments before (same page), so the record is read from the
--- storage only once a run and kept in memory. One PUT of ours is out at a
--- time, whichever offer sent it.
+-- storage only once a run and kept in memory. One PUT /behavior is out at a
+-- time (design 4.9, the wiring offer's included): a wiring click waits while
+-- o.busy or behavior_busy() (the driver's: syncbox/own.lua's PUT out, own.busy)
+-- holds, and the driver gates own.lua's settings PUT on o.busy.
 --
 -- DriverWorks calls: none but the defaults of persist_get, persist_set and
 -- persist_delete (C4:PersistGetValue, PersistSetValue, PersistDeleteValue)
@@ -120,35 +120,29 @@ local https = require("common.https")
 local offers = {}
 offers.__index = offers
 
+-- The inputs offer's record before #602: no longer written or read here
+-- (syncbox/own.lua migrates it, own.LEGACY_KEY).
 offers.KEY = "syncbox_input_offer"
 offers.VERSION = 1
 offers.PATH = "/behavior"
 offers.INPUTS = 4
-offers.OFFER_LET = "inputs:control4"
-offers.OFFER_RESTORE = "inputs:restore"
-offers.LABEL_LET = "Let Control4 choose inputs"
-offers.LABEL_RESTORE = "Restore the box's input switching"
 offers.WIRING_KEY = "syncbox_wiring_offer"
 offers.OFFER_WIRING_RESTORE = "wiring:restore"
 offers.LABEL_WIRING_RESTORE = "Restore the box's wiring"
 offers.OFFER_RESUME = "resume:now"     -- #586
 offers.LABEL_RESUME = "Resume Sync Now"
+-- #602 (design 6.4, 7.2, 4.6): the driver's repairs.
+offers.OFFER_REMEDY = "remedy:"        -- .. the input's number
+offers.LABEL_CURE = "Wake the box again on HDMI %d now"
+offers.LABEL_RESEAT = "Re-seat HDMI %d now"
+offers.OFFER_CURE_WATCH = "cure_watch:clear"
+offers.LABEL_CURE_WATCH = "Repair a sync with no picture by itself again"
+offers.OFFER_SINK = "sink_watch:clear"
+offers.LABEL_SINK = "Wake the box while the room is off again"
 offers.UNKNOWN = "\226\128\148" -- an em dash: nothing known (as syncbox/state.lua)
 offers.ROW_MAX = https.TEXT_ROW
 offers.TEXT_MAX = 400          -- a Last Action text, before its wrap onto (2) to (6)
 offers.REASON_MAX = 120        -- the box's own words in a refusal
-
--- The model's names of the settings (syncbox/state.lua's behavior) and the
--- box's. Order is the order of the texts.
-offers.PER_INPUT = {
-	{ key = "cecInputSwitch", field = "cec_input_switch" },
-	{ key = "hpdInputPortSwitch", field = "hpd_input_port_switch" },
-	{ key = "linkAutoSync", field = "link_auto_sync" },
-}
-offers.BOX_WIDE = {
-	{ key = "hpdInputSwitch", field = "hpd_input_switch" },
-	{ key = "cecPowersave", field = "cec_powersave" },
-}
 
 -- The wirings (design 5.8): the values each sets, the key it needs, and what
 -- the box then does with Control4's connections.
@@ -187,19 +181,9 @@ offers.WIRING_FIELDS = { { key = "arcBypassMode", field = "arc_bypass" }, { key 
 local NOT_SENT = { ["not paired"] = true, ["no box address"] = true, busy = true,
 	["invalid request path"] = true }
 
-local KNOWN_KEYS = {}
-for _, s in ipairs(offers.BOX_WIDE) do
-	KNOWN_KEYS[s.key] = true
-end
-for n = 1, offers.INPUTS do
-	for _, s in ipairs(offers.PER_INPUT) do
-		KNOWN_KEYS["input" .. n .. "." .. s.key] = true
-	end
-end
-
--- Per kind of record: its storage key and the keys it may hold.
+-- Per kind of record: its storage key and the keys it may hold (the wiring
+-- only since #602).
 local RECORDS = {
-	inputs = { key = offers.KEY, known = KNOWN_KEYS, what = "input switching settings" },
 	wiring = { key = offers.WIRING_KEY, known = { arcBypassMode = true, soloMode = true }, what = "wiring" },
 }
 
@@ -235,6 +219,7 @@ function offers.new(deps)
 		log = deps.log or require("common.log"),
 		resume_offer = deps.resume_offer,
 		resume = deps.resume,
+		deps = deps,
 		model = nil,
 		recs = {},       -- kind -> the record in memory (false: none)
 		busy = false,    -- a PUT of ours is out
@@ -243,30 +228,6 @@ function offers.new(deps)
 end
 
 -- The settings ---------------------------------------------------------------------
-
--- Every setting the box has in `model`: { { key, input, kind, on } } in the
--- texts' order; nil when the read carried no behavior.
-function offers.settings(model)
-	local b = type(model) == "table" and type(model.behavior) == "table" and model.behavior or nil
-	if not b then
-		return nil
-	end
-	local out = {}
-	for _, s in ipairs(offers.PER_INPUT) do
-		for _, i in ipairs(type(b.inputs) == "table" and b.inputs or {}) do
-			local n = num.int(i.n, 1, offers.INPUTS)
-			if n and i[s.field] ~= nil then
-				out[#out + 1] = { key = "input" .. n .. "." .. s.key, input = n, kind = s.key, on = i[s.field] == true }
-			end
-		end
-	end
-	for _, s in ipairs(offers.BOX_WIDE) do
-		if b[s.field] ~= nil then
-			out[#out + 1] = { key = s.key, kind = s.key, on = b[s.field] == true }
-		end
-	end
-	return out
-end
 
 -- The wiring keys the box has in `model`: { { key, on } }; nil when the read
 -- carried no behavior.
@@ -284,11 +245,8 @@ function offers.wiring_settings(model)
 	return out
 end
 
-local function settings_of(kind, model)
-	if kind == "wiring" then
-		return offers.wiring_settings(model)
-	end
-	return offers.settings(model)
+local function settings_of(_, model)
+	return offers.wiring_settings(model)
 end
 
 -- The wiring the flags make, as syncbox/state.lua reads them.
@@ -342,66 +300,6 @@ local function wiring_keys_text(keys)
 		parts[#parts + 1] = key == "soloMode" and "solo mode" or "ARC bypass"
 	end
 	return table.concat(parts, ", ")
-end
-
--- "HDMI 1, 2"
-local function inputs_text(ns)
-	table.sort(ns)
-	local parts = {}
-	for i, n in ipairs(ns) do
-		parts[i] = tostring(n)
-	end
-	return "HDMI " .. table.concat(parts, ", ")
-end
-
--- The settings named by `keys` (a list of box keys, "input1.cecInputSwitch"
--- or "cecPowersave") in words: "HDMI CEC switching on HDMI 1, 2; hot-plug
--- switching; auto-sync on HDMI 1; power save when the TV turns off".
-function offers.describe(keys)
-	local cec, port, auto, hpd, power = {}, {}, {}, false, false
-	for _, key in ipairs(keys or {}) do
-		local n, kind = tostring(key):match("^input(%d)%.(%a+)$")
-		n = tonumber(n)
-		if kind == "cecInputSwitch" then
-			cec[#cec + 1] = n
-		elseif kind == "hpdInputPortSwitch" then
-			port[#port + 1] = n
-		elseif kind == "linkAutoSync" then
-			auto[#auto + 1] = n
-		elseif key == "hpdInputSwitch" then
-			hpd = true
-		elseif key == "cecPowersave" then
-			power = true
-		end
-	end
-	local parts = {}
-	if #cec > 0 then
-		parts[#parts + 1] = "HDMI CEC switching on " .. inputs_text(cec)
-	end
-	if hpd and #port > 0 then
-		parts[#parts + 1] = "hot-plug switching (all inputs, and on " .. inputs_text(port) .. ")"
-	elseif hpd then
-		parts[#parts + 1] = "hot-plug switching"
-	elseif #port > 0 then
-		parts[#parts + 1] = "hot-plug switching on " .. inputs_text(port)
-	end
-	if #auto > 0 then
-		parts[#parts + 1] = "auto-sync on " .. inputs_text(auto)
-	end
-	if power then
-		parts[#parts + 1] = "power save when the TV turns off"
-	end
-	return table.concat(parts, "; ")
-end
-
-local function keys_of(list, pred)
-	local out = {}
-	for _, s in ipairs(list or {}) do
-		if pred(s) then
-			out[#out + 1] = s.key
-		end
-	end
-	return out
 end
 
 -- The PUT /behavior body of `values` ({ [key] = 0 | 1 }): box-wide keys at the
@@ -460,8 +358,11 @@ local function copy_record(r)
 end
 
 function offers:load(kind)
-	kind = kind or "inputs"
+	kind = kind or "wiring"
 	local r = RECORDS[kind]
+	if not r then
+		return nil
+	end
 	if self.recs[kind] == nil then
 		local ok, value = pcall(self.persist_get, r.key)
 		local rec = ok and check_record(value, r.known) or nil
@@ -474,7 +375,7 @@ function offers:load(kind)
 end
 
 function offers:save(rec, kind)
-	kind = kind or "inputs"
+	kind = kind or "wiring"
 	local r = RECORDS[kind]
 	self.recs[kind] = rec or false
 	local ok, err
@@ -536,32 +437,58 @@ local function cap(s, max)
 	return https.peer_text(s, max or offers.TEXT_MAX)
 end
 
+-- A dep of the driver's, under pcall: its answers, or nil (absent, or it
+-- raised, which the log says).
+function offers:ask(name, ...)
+	local f = self.deps[name]
+	if type(f) ~= "function" then
+		return nil
+	end
+	local res = { pcall(f, ...) }
+	if not res[1] then
+		self.log.warn("Sync box: Sync Box Settings: %s failed: %s", name, tostring(res[2]))
+		return nil
+	end
+	return unpack(res, 2)
+end
+
+-- The remedy's click while the driver offers it: { input = n, remedy =
+-- "cure" | "reseat", why } with n 1 to INPUTS, else nil.
+function offers:remedy_now_offer()
+	local o = self:ask("remedy_offer")
+	if type(o) ~= "table" then
+		return nil
+	end
+	local n = num.int(o.input, 1, offers.INPUTS)
+	if not n or num.finite(o.input) ~= n then
+		return nil
+	end
+	return { input = n, remedy = o.remedy == "reseat" and "reseat" or "cure",
+		why = type(o.why) == "string" and o.why ~= "" and o.why or nil }
+end
+
+local function remedy_label(o)
+	return string.format(o.remedy == "reseat" and offers.LABEL_RESEAT or offers.LABEL_CURE, o.input)
+end
+
 function offers:choices()
-	local list = offers.settings(self.model)
-	local let
-	if not list then
-		let = offers.LABEL_LET .. " (once the box has been read)"
-	else
-		local on = keys_of(list, function(s) return s.on end)
-		let = #on > 0 and string.format("%s (turns off %s)", offers.LABEL_LET, offers.describe(on))
-			or offers.LABEL_LET .. " (nothing to turn off)"
-	end
-	local restore
-	local differ = self:restorable()
-	if differ and #differ > 0 then
-		restore = string.format("%s (puts back %s)", offers.LABEL_RESTORE, offers.describe(differ))
-	elseif differ then
-		restore = offers.LABEL_RESTORE .. " (the box has its own settings back)"
-	else
-		restore = offers.LABEL_RESTORE .. " (nothing recorded to put back)"
-	end
 	local out = {}
 	local resume = self:resume_text()
 	if resume then
 		out[1] = { text = cap(string.format("%s (%s)", offers.LABEL_RESUME, resume), 240), value = offers.OFFER_RESUME }
 	end
-	out[#out + 1] = { text = cap(let, 240), value = offers.OFFER_LET }
-	out[#out + 1] = { text = cap(restore, 240), value = offers.OFFER_RESTORE }
+	local remedy = self:remedy_now_offer()
+	if remedy then
+		local label = remedy_label(remedy)
+		out[#out + 1] = { text = cap(remedy.why and string.format("%s (%s)", label, remedy.why) or label, 240),
+			value = offers.OFFER_REMEDY .. remedy.input }
+	end
+	if self:ask("cure_watch_offer") == true then
+		out[#out + 1] = { text = offers.LABEL_CURE_WATCH, value = offers.OFFER_CURE_WATCH }
+	end
+	if self:ask("sink_offer") == true then
+		out[#out + 1] = { text = offers.LABEL_SINK, value = offers.OFFER_SINK }
+	end
 	local have = flags_of(offers.wiring_settings(self.model))
 	for _, w in ipairs(offers.WIRING_ORDER) do
 		if self:wiring_changes(w) then
@@ -575,6 +502,18 @@ function offers:choices()
 			offers.WIRINGS[self:restored_wiring(back)].name), 240), value = offers.OFFER_WIRING_RESTORE }
 	end
 	return out
+end
+
+-- The words for a Sync Box Settings run with no What picked.
+function offers:hint()
+	local labels = {}
+	for _, item in ipairs(self:choices()) do
+		labels[#labels + 1] = item.text
+	end
+	if #labels == 0 then
+		return "Sync Box Settings: nothing is offered now"
+	end
+	return cap("Sync Box Settings: pick one under What (" .. table.concat(labels, "; ") .. ")")
 end
 
 -- The changes setting wiring `w` makes on the box read last ({ [key] = {
@@ -613,37 +552,6 @@ function offers:restored_wiring(keys)
 		flags[key] = rec and rec.values[key] or flags[key]
 	end
 	return wiring_of(flags)
-end
-
-function offers:row()
-	local list = offers.settings(self.model)
-	if not list then
-		return offers.UNKNOWN
-	end
-	local on = keys_of(list, function(s) return s.on end)
-	if #on > 0 then
-		return cap("By the box: " .. offers.describe(on), offers.ROW_MAX)
-	end
-	local differ = self:restorable()
-	if differ and #differ > 0 then
-		return cap("None: turned off from Control4 (Sync Box Settings can restore the box's own)", offers.ROW_MAX)
-	end
-	return "None: the box neither switches inputs nor starts syncing by itself"
-end
-
--- Input switching: CEC per input, hot-plug box-wide or per input.
-local SWITCHING = { cecInputSwitch = true, hpdInputPortSwitch = true, hpdInputSwitch = true }
-
-function offers:attention(routed)
-	if routed == false then
-		return nil
-	end
-	local switching = keys_of(offers.settings(self.model), function(s) return s.on and SWITCHING[s.kind] end)
-	if #switching == 0 then
-		return nil
-	end
-	return cap(string.format("The box switches inputs by itself (%s) while Control4 routes through it: Control4 "
-		.. "may show the wrong source (Sync Box Settings: %s)", offers.describe(switching), offers.LABEL_LET))
 end
 
 -- The clicks --------------------------------------------------------------------------------
@@ -690,7 +598,7 @@ function offers:put(values, after)
 	end)
 	if not ok then
 		self.busy = false
-		self.log.warn("Sync box: the input switching write could not be sent: %s", tostring(err))
+		self.log.warn("Sync box: the wiring write could not be sent: %s", tostring(err))
 		after("not sent", "the request could not be made")
 	end
 end
@@ -699,27 +607,6 @@ function offers:soon()
 	if self.poller and self.poller.soon then
 		pcall(self.poller.soon, self.poller, "command")
 	end
-end
-
-function offers:let_control4(done)
-	local list = offers.settings(self.model)
-	local id = type(self.model) == "table" and self.model.id or nil
-	if not list or not id then
-		return self:say(done, false, "Not changed: the box's settings have not been read yet; try again in a moment")
-	end
-	local on = keys_of(list, function(s) return s.on end)
-	if #on == 0 then
-		return self:say(done, true, "Nothing to change: the box already leaves the inputs to Control4 (no HDMI CEC or "
-			.. "hot-plug switching, no auto-sync, no power save when the TV turns off)")
-	end
-	local changes = {}
-	for _, key in ipairs(on) do
-		changes[key] = { from = 1, to = 0 }
-	end
-	local words = offers.describe(on)
-	self.log.info("Sync box: Let Control4 choose inputs: turning off %s", words)
-	self:change("inputs", changes, done, string.format("Sent: the box no longer does %s by itself; Control4 chooses "
-		.. "its inputs (Sync Box Settings: %s puts it back)", words, offers.LABEL_RESTORE), "the Input Switching row")
 end
 
 -- Record the values `changes` replaces ({ [key] = { from, to } }; a key
@@ -779,14 +666,8 @@ function offers:set_wiring(w, done)
 		wiring_words(w, have), offers.LABEL_WIRING_RESTORE), "the Wiring row")
 end
 
--- The texts of each Restore.
+-- The texts of the wiring's Restore.
 local RESTORE_TEXTS = {
-	inputs = {
-		none = "Nothing to restore: " .. offers.LABEL_LET .. " has not changed this box",
-		same = function() return "Nothing to put back: the box already has its own input switching" end,
-		done = function(_, differ) return "Restored the box's own " .. offers.describe(differ) end,
-		missing = offers.describe,
-	},
 	wiring = {
 		none = "Nothing to restore: Sync Box Settings has not changed this box's wiring",
 		same = function(self)
@@ -803,7 +684,7 @@ local RESTORE_TEXTS = {
 }
 
 function offers:restore(done, kind)
-	kind = kind or "inputs"
+	kind = kind or "wiring"
 	local texts = RESTORE_TEXTS[kind]
 	local differ, missing = self:restorable(kind)
 	if not differ then
@@ -875,25 +756,76 @@ function offers:resume_now(done)
 	return self:say(done, fine, text)
 end
 
+-- The driver's repairs (#602) ----------------------------------------------------------------
+
+-- A pick of a repair: the driver's dep `name`(...) -> ok, text, said as
+-- its answer; `default` the words of each outcome when it gives none.
+function offers:repair(done, name, label, default_ok, ...)
+	if type(self.deps[name]) ~= "function" then
+		return self:say(done, false, label .. ": not offered any more; open the What list again")
+	end
+	local res = { pcall(self.deps[name], ...) }
+	if not res[1] then
+		self.log.warn("Sync box: %s failed: %s", label, tostring(res[2]))
+		return self:say(done, false, label .. ": not done (an error; see the Lua output)")
+	end
+	local fine, text = res[2] == true, res[3]
+	if type(text) ~= "string" or text == "" then
+		text = fine and default_ok or (label .. ": not done")
+	end
+	return self:say(done, fine, text)
+end
+
+-- The remedy's click: "remedy:<n>", asked only while the driver still
+-- offers it on that input.
+function offers:remedy_pick(value, done)
+	local n = num.int(value:sub(#offers.OFFER_REMEDY + 1), 1, offers.INPUTS)
+	local o = self:remedy_now_offer()
+	if not (o and n and o.input == n) then
+		return self:say(done, false, "Nothing to repair any more on that input (the sync has its picture, or Control4 "
+			.. "acted meanwhile); open the What list again")
+	end
+	local label = remedy_label(o)
+	self.log.info("Sync box: Sync Box Settings: %s", label)
+	return self:repair(done, "remedy", label, o.remedy == "reseat" and string.format("Re-seating HDMI %d", n)
+		or string.format("Waking the box again on HDMI %d", n), n)
+end
+
 function offers:choose(value, done)
 	if value == offers.OFFER_RESUME then
 		self:resume_now(done)
 		return true
 	end
+	if type(value) == "string" and value:sub(1, #offers.OFFER_REMEDY) == offers.OFFER_REMEDY then
+		self:remedy_pick(value, done)
+		return true
+	end
+	if value == offers.OFFER_CURE_WATCH then
+		if self:ask("cure_watch_offer") ~= true then
+			self:say(done, true, "Nothing to change: the driver already repairs a sync with no picture by itself")
+		else
+			self:repair(done, "cure_watch_clear", offers.LABEL_CURE_WATCH,
+				"The driver repairs a sync with no picture by itself again on this box")
+		end
+		return true
+	end
+	if value == offers.OFFER_SINK then
+		if self:ask("sink_offer") ~= true then
+			self:say(done, true, "Nothing to change: the driver already wakes the box while the room is off")
+		else
+			self:repair(done, "sink_clear", offers.LABEL_SINK, "The driver wakes the box again while the room is off")
+		end
+		return true
+	end
 	local w = WIRING_OF_VALUE[value]
-	if value ~= offers.OFFER_LET and value ~= offers.OFFER_RESTORE and value ~= offers.OFFER_WIRING_RESTORE
-		and not w then
+	if value ~= offers.OFFER_WIRING_RESTORE and not w then
 		return false
 	end
-	if self.busy then
+	if self.busy or self:ask("behavior_busy") == true then
 		self:say(done, false, "Not changed: the last Sync Box Settings change is still on its way to the box")
 		return true
 	end
-	if value == offers.OFFER_LET then
-		self:let_control4(done)
-	elseif value == offers.OFFER_RESTORE then
-		self:restore(done, "inputs")
-	elseif value == offers.OFFER_WIRING_RESTORE then
+	if value == offers.OFFER_WIRING_RESTORE then
 		self:restore(done, "wiring")
 	else
 		self:set_wiring(w, done)

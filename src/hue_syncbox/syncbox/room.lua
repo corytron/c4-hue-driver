@@ -45,7 +45,11 @@
 --   when the selected device never answered or is not a number: nothing is
 --   done on it. POWER_STATE's format is not documented [assumed: P8], so
 --   it is reported but never decides "off" on its own: a misread power
---   would otherwise power-save the box in a room that is on.
+--   would otherwise stop the box's sync in a room that is on. (Since #602
+--   Room Off only stops syncing and the box rests awake,
+--   docs/syncbox-awake-design.md 3.1; this module's states also tell the
+--   session, its target and the plan, syncbox/follow.lua f:session and
+--   syncbox/av.lua a:session, 8.2 and 8.4.)
 --
 -- Callbacks (each optional, each under pcall):
 --   on_baseline(state)        once per follow, after BASELINE_MS: the first

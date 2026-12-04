@@ -7,8 +7,11 @@
 -- syncbox/sources.lua and syncbox/room.lua; the last part runs av, the real
 -- queue, client and poller against the Lua fake box
 -- (tests/helpers/fake_syncbox.lua). Director's parameters are text, as the
--- proxy sends them (docs/syncbox-control4-research.md §1.3). Placeholders
--- only: box 10.0.2.150, id 0A1B2C3D4E5F, token TEST-TOKEN-NOT-REAL.
+-- proxy sends them (docs/syncbox-control4-research.md §1.3). #602
+-- (docs/syncbox-awake-design.md 3.1, 5.2, 8.1, 8.2, 8.4, 16.3 B): the box
+-- rests awake (no power save from here), the pre-flight, the start's plan,
+-- keep-awake's started, the session and its target. Placeholders only: box
+-- 10.0.2.150, id 0A1B2C3D4E5F, token TEST-TOKEN-NOT-REAL.
 
 if not package.path:find("src/hue_syncbox/?.lua", 1, true) then
 	package.path = "src/hue_syncbox/?.lua;" .. package.path
@@ -312,27 +315,31 @@ describe("syncbox/av.lua (#557)", function()
 			assert.same({ "Not turned on: the box did not wake from power save" }, actions)
 		end)
 
-		it("puts the box in power save on OFF (At Room Off's default), then answers OFF", function()
+		it("stops syncing on OFF and leaves the box awake (#602 3.1), then answers OFF once a read shows it", function()
 			a:received("SET_INPUT", set_input(1001, true, false))
 			a:received("OFF", {})
-			assert.same({ mode = "powersave" }, sq.sets[3].fields)
+			assert.same({ syncActive = false }, sq.sets[3].fields)
+			assert.same({ kind = "off" }, sq.sets[3].tag)
 			assert.same({}, a:routes())
 			sq:finish(3, true)
 			assert.same({ { "OFF", {} } }, notified)
 			a:received("OFF", {})
 			sq:finish(4, false, queue.NOT_LANDED)
-			assert.same({ "Not turned off: the box did not go to power save" }, actions)
+			assert.same({ "Not turned off: the box did not stop syncing" }, actions)
 		end)
 
-		it("only stops syncing on OFF when At Room Off keeps the picture", function()
-			props["At Room Off"] = "Stop syncing and keep the picture"
-			a:received("OFF", {})
-			assert.same({ syncActive = false }, sq.sets[1].fields)
+		it("reads no At Room Off any more: an old Power save value stops syncing all the same (#602 3.2)", function()
+			for _, v in ipairs({ "Power save", "power save", "Stop syncing and keep the picture", "garbage" }) do
+				props["At Room Off"] = v
+				sq.sets = {}
+				a:received("OFF", {})
+				assert.same({ syncActive = false }, sq.sets[1].fields, v)
+			end
 			sq:finish(1, true)
 			assert.same({ "OFF" }, commands())
 		end)
 
-		it("applies When The Source Leaves The Box 1.5 s after a DISCONNECT_OUTPUT that ends the last route", function()
+		it("stops syncing 1.5 s after a DISCONNECT_OUTPUT that ends the last route; an old Power save value too", function()
 			a:received("SET_INPUT", set_input(1001, true, false))
 			a:received("SET_INPUT", set_input(3001, false, true))
 			sq.sets = {}
@@ -343,15 +350,18 @@ describe("syncbox/av.lua (#557)", function()
 			c4.advance(av.OFF_WINDOW_MS - 1)
 			assert.equal(0, #sq.sets)
 			c4.advance(1)
-			assert.same({ syncActive = false }, sq.sets[1].fields, "the default: stop syncing, keep the picture")
+			assert.same({ syncActive = false }, sq.sets[1].fields, "stop syncing, keep the picture")
+			assert.same({ kind = "leave" }, sq.sets[1].tag)
 			assert.same({}, notified, "DISCONNECT_OUTPUT has no notify")
 			props["When The Source Leaves The Box"] = "Power save"
 			a:received("DISCONNECT_OUTPUT", {})
 			c4.advance(av.OFF_WINDOW_MS)
-			assert.same({ mode = "powersave" }, sq.sets[2].fields)
+			assert.same({ syncActive = false }, sq.sets[2].fields, "the property is gone (#602 3.2)")
+			sq:finish(2, false, queue.NOT_LANDED)
+			assert.same({ "Not stopped: the box did not stop syncing" }, actions)
 		end)
 
-		it("lets At Room Off alone decide when OFF comes with DISCONNECT_OUTPUT, in either order (probe P4)", function()
+		it("lets the OFF alone decide when OFF comes with DISCONNECT_OUTPUT, in either order (probe P4)", function()
 			a:received("SET_INPUT", set_input(1001, true, false))
 			sq.sets = {}
 			a:received("DISCONNECT_OUTPUT", { OUTPUT = "2000" })
@@ -900,6 +910,623 @@ describe("syncbox/av.lua (#557)", function()
 		end)
 	end)
 
+	-- #602 (docs/syncbox-awake-design.md 3.1, 5.2, 5.3, 8.1, 8.2, 8.4; 16.3 B).
+	describe("#602: rest awake, the pre-flight, the start's plan and the session", function()
+		local gos, plans, heard
+
+		local function box(input, edit)
+			return model_of("HSB2", function(raw)
+				raw.execution.mode, raw.execution.syncActive = "passthrough", false
+				raw.execution.hdmiSource = "input" .. input
+				if edit then edit(raw) end
+			end)
+		end
+
+		local function asleep_on(input)
+			return box(input, function(raw)
+				raw.execution.mode, raw.execution.hdmiActive = "powersave", false
+			end)
+		end
+
+		-- A read with no signal on the selected input (AF4).
+		local function dark_on(input)
+			return box(input, function(raw)
+				raw.hdmi.contentSpecs, raw.hdmi.videoSyncSupported = "0 x 0 @ 0 - SDR", false
+			end)
+		end
+
+		local function go(model)
+			local g = assert(table.remove(gos, 1), "no pre-flight waits")
+			g(model or current)
+		end
+
+		local function fields_of(kind)
+			for _, e in ipairs(sq.sets) do
+				if e.tag.kind == kind then return e.fields end
+			end
+			return nil
+		end
+
+		local function rig(extra)
+			local deps = {
+				preflight = function(g) gos[#gos + 1] = g end,
+				start_plan = function(fields, model, tag, cb)
+					plans[#plans + 1] = { fields = fields, model = model, tag = tag, cb = cb }
+					return fields
+				end,
+				started = function(origin) heard[#heard + 1] = origin end,
+			}
+			for k, v in pairs(extra or {}) do deps[k] = v end
+			a = new_av(deps)
+		end
+
+		before_each(function()
+			gos, plans, heard = {}, {}, {}
+			current = box(1)
+			rig()
+		end)
+
+		describe("Room Off and a source that leaves the box (3.1)", function()
+			it("sends syncActive false in line and behind a receiver, and OFF once a read shows it", function()
+				for _, fixture in ipairs({ "HSB2", "HSB2_behind_receiver" }) do
+					current = model_of(fixture) -- syncing: no start from rest, so nothing waits
+					rig()
+					notified, sq.sets = {}, {}
+					a:received("SET_INPUT", set_input(1000, true, false))
+					a:received("OFF", {})
+					local off = sq.sets[#sq.sets]
+					assert.same({ syncActive = false }, off.fields, fixture)
+					assert.same({}, notified)
+					off.cb(off.tag, true)
+					assert.same({ "OFF" }, commands(), fixture)
+				end
+			end)
+
+			it("sends no power save from any command, wiring, old property value or plan", function()
+				local function sweep(fixture, room_kinds)
+					for _, setting in ipairs({ "Power save", "Stop syncing and keep the picture" }) do
+						props["At Room Off"], props["When The Source Leaves The Box"] = setting, setting
+						for _, start in ipairs({ box(1), asleep_on(2), model_of(fixture) }) do
+							current = start
+							rig()
+							room = { power = "on", selected = 101, kind = "watch" }
+							a:received("ON", {})
+							a:received("SET_INPUT", set_input(1001, true, false))
+							a:received("SET_INPUT", set_input(3001, false, true))
+							a:received("DISCONNECT_OUTPUT", { OUTPUT = "2000" })
+							a:received("DISCONNECT_OUTPUT", { OUTPUT = "4000" })
+							c4.advance(av.OFF_WINDOW_MS)
+							a:received("SET_INPUT", set_input(1000, true, false))
+							a:resume_now()
+							for _, kind in ipairs(room_kinds) do
+								local before = room
+								room = { power = kind == "off" and "off" or "on", selected = 201, kind = kind }
+								a:room_changed(room, before)
+							end
+							a:received("OFF", {})
+							a:received("DISCONNECT_OUTPUT", {})
+							c4.advance(av.OFF_WINDOW_MS)
+							while #gos > 0 do go() end
+						end
+					end
+				end
+				sweep("HSB2", {})
+				sweep("HSB2_behind_receiver", { "listen", "watch", "off", "listen" })
+				assert.truthy(#sq.sets > 20)
+				for _, e in ipairs(sq.sets) do
+					assert.is_true(e.fields.mode ~= "powersave", "never mode powersave")
+					assert.is_true(e.fields.hdmiActive ~= false, "never hdmiActive false")
+					assert.is_nil(e.fields.toggleHdmiActive)
+				end
+			end)
+
+			it("names no power-save write in the code of av.lua or follow.lua (the cure's sleep is seat.lua's)", function()
+				for _, file in ipairs({ "src/hue_syncbox/syncbox/av.lua", "src/hue_syncbox/syncbox/follow.lua" }) do
+					local fh = assert(io.open(file, "r"))
+					local code = {}
+					for line in fh:lines() do
+						code[#code + 1] = (line:gsub("%-%-.*$", ""))
+					end
+					fh:close()
+					local text = table.concat(code, "\n")
+					assert.is_nil(text:find('mode%s*=%s*"powersave"'), file)
+					assert.is_nil(text:find("hdmiActive%s*=%s*false"), file)
+					assert.is_nil(text:find("toggleHdmiActive", 1, true), file)
+					assert.is_nil(text:find("At Room Off", 1, true), file)
+					assert.is_nil(text:find("When The Source Leaves The Box", 1, true), file)
+				end
+				assert.is_nil(av.ROOM_OFF_PROPERTY)
+				assert.is_nil(av.LEAVES_PROPERTY)
+				assert.is_nil(av.POWER_SAVE)
+			end)
+		end)
+
+		describe("the pre-flight (5.2)", function()
+			it("holds a start from rest for the fresh read, and plans Room On's commands as one start", function()
+				a:received("ON", {})
+				a:received("SET_INPUT", set_input(1000, true, false))
+				a:received("SET_INPUT", set_input(3000, false, true))
+				assert.equal(0, #sq.sets, "nothing before the fresh read")
+				assert.equal(1, #gos, "one pre-flight for the three commands")
+				go()
+				assert.same({ "on", "input", "sync", "input", "sync" }, sq:kinds())
+				assert.equal(1, #plans)
+				assert.same({ hdmiActive = true, hdmiSource = "input1", mode = "video", syncActive = true }, plans[1].fields)
+				assert.same({ "av" }, heard)
+				for i = 1, 5 do sq:finish(i, true) end
+				assert.same({ "ON", "INPUT_OUTPUT_CHANGED", "INPUT_OUTPUT_CHANGED" }, commands())
+			end)
+
+			it("does not hold zapping, nor a start while the box syncs", function()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				go()
+				sq.sets = {}
+				a:received("SET_INPUT", set_input(1001, true, false))
+				assert.same({ "input", "sync" }, sq:kinds(), "zapping goes at once")
+				assert.equal(0, #gos)
+				current = model_of("HSB2") -- syncing video, nothing routed (a restart)
+				rig()
+				sq.sets = {}
+				a:received("SET_INPUT", set_input(1001, true, false))
+				assert.same({ "input", "sync" }, sq:kinds())
+				assert.equal(0, #gos)
+			end)
+
+			it("plans on the read the pre-flight brings", function()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				local fresh = asleep_on(1)
+				go(fresh)
+				assert.equal(fresh, plans[1].model)
+				assert.is_nil(plans[1].fields.hdmiSource, "the fresh read shows the box asleep on HDMI 1")
+			end)
+
+			it("lets Room Off end a start that waits: the sync start superseded, the wake and the input sent, then the stop",
+				function()
+					a:received("ON", {})
+					a:received("SET_INPUT", set_input(1001, true, false))
+					a:received("OFF", {})
+					assert.same({ "on", "input", "off" }, sq:kinds())
+					assert.same({ syncActive = false }, sq.sets[3].fields)
+					assert.same({}, actions, "a superseded start says nothing")
+					go()
+					assert.equal(3, #sq.sets, "the late read sends nothing more")
+					assert.equal(0, #plans)
+				end)
+
+			it("lets a source that leaves the box end a start that waits", function()
+				a:received("ON", {})
+				a:received("DISCONNECT_OUTPUT", { OUTPUT = "2000" })
+				c4.advance(av.OFF_WINDOW_MS)
+				assert.same({ "on", "leave" }, sq:kinds())
+				go()
+				assert.equal(2, #sq.sets)
+			end)
+
+			it("sends the start on the last read when the pre-flight raises, and drops it at a reset", function()
+				rig({ preflight = function() error("no poller") end })
+				a:received("SET_INPUT", set_input(1000, true, false))
+				assert.same({ "input", "sync" }, sq:kinds())
+				rig()
+				sq.sets = {}
+				a:received("SET_INPUT", set_input(1000, true, false))
+				a:reset()
+				go()
+				assert.equal(0, #sq.sets)
+				assert.same({}, actions)
+			end)
+
+			it("leaves no timer and no waiting start after stop() (OnDriverDestroyed)", function()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				a:received("DISCONNECT_OUTPUT", { OUTPUT = "2000" })
+				a:stop()
+				c4.advance(av.OFF_WINDOW_MS)
+				go()
+				assert.equal(0, #sq.sets)
+				assert.same({}, actions)
+			end)
+
+			it("without a pre-flight a start goes at once, as before #602", function()
+				rig({ preflight = false })
+				a:received("ON", {})
+				assert.same({ "on" }, sq:kinds())
+			end)
+
+			it("behind a receiver: a Listen from an off room waits; OFF while it listens does not", function()
+				current = model_of("HSB2_behind_receiver", function(raw)
+					raw.execution.mode, raw.execution.syncActive = "passthrough", false
+				end)
+				rig()
+				local off = { power = "off", selected = 0, kind = "off" }
+				room = { power = "on", selected = 201, kind = "listen" }
+				a:room_changed(room, off)
+				assert.equal(0, #sq.sets)
+				go()
+				assert.same({ "listen_input", "sync" }, sq:kinds())
+				sq.sets = {}
+				a:received("OFF", {})
+				assert.same({ "listen_input", "sync" }, sq:kinds(), "the Listen session goes on")
+				assert.equal(0, #gos)
+			end)
+		end)
+
+		describe("the start's plan (5.2, 5.3; AC113)", function()
+			it("is asked with the merged fields, the read, the start's tag and a callback; its fields are what goes",
+				function()
+					rig({ start_plan = function(fields, model, tag, cb)
+						plans[#plans + 1] = { fields = fields, model = model, tag = tag, cb = cb }
+						local out = {}
+						for k, v in pairs(fields) do out[k] = v end
+						out.hdmiSource, out.brightness = nil, 120
+						return out, "cure"
+					end })
+					a:received("SET_INPUT", set_input(1001, true, false))
+					go()
+					assert.same({ kind = "sync", input = 2, mode = "game" }, plans[1].tag)
+					assert.equal("function", type(plans[1].cb))
+					assert.equal(current, plans[1].model)
+					assert.same({ hdmiActive = true }, fields_of("input"))
+					assert.same({ mode = "game", syncActive = true, brightness = 120 }, fields_of("sync"),
+						"a field the plan adds goes with the start")
+					sq:finish(1, true)
+					assert.equal("INPUT_OUTPUT_CHANGED", notified[1][1], "the input's own answer is kept")
+				end)
+
+			it("is not asked for writes that start no sync: a Do not sync route, a stop", function()
+				props["HDMI 2 Sync Mode"] = "Do not sync"
+				a:received("SET_INPUT", set_input(1001, true, false))
+				go()
+				a:received("OFF", {})
+				assert.equal(0, #plans)
+				assert.same({ "input", "no_sync", "off" }, sq:kinds())
+			end)
+
+			it("is asked for Listen's music start behind a receiver too (AC113), on the receiver's input", function()
+				current = model_of("HSB2_behind_receiver", function(raw)
+					raw.execution.mode, raw.execution.syncActive = "passthrough", false
+					raw.execution.hdmiSource = "input3"
+				end)
+				rig()
+				room = { power = "on", selected = 201, kind = "listen" }
+				a:room_changed(room, { power = "off", selected = 0, kind = "off" })
+				go()
+				assert.same({ hdmiActive = true, hdmiSource = "input1", mode = "music", syncActive = true }, plans[1].fields)
+				a:received("BINDING_CHANGE_ACTION", { BINDING_ID = "1001", IS_BOUND = "True" })
+				sq.sets = {}
+				a:received("OFF", {})
+				assert.same({ hdmiActive = true, hdmiSource = "input2", mode = "music", syncActive = true }, plans[2].fields,
+					"the input Composer connects to the receiver")
+			end)
+
+			it("sends no hdmiSource with the wake on the input an asleep box reads, with or without a plan", function()
+				for _, plan in ipairs({ true, false }) do
+					current = asleep_on(1)
+					rig(plan and {} or { start_plan = false })
+					sq.sets = {}
+					a:received("ON", {})
+					a:received("SET_INPUT", set_input(1000, true, false))
+					go()
+					for _, e in ipairs(sq.sets) do
+						assert.is_nil(e.fields.hdmiSource, "the box wakes where it sleeps (AF20)")
+					end
+					assert.same({ hdmiActive = true }, fields_of("input"))
+					assert.same({ mode = "video", syncActive = true }, fields_of("sync"))
+					sq:finish(2, true)
+					assert.equal("INPUT_OUTPUT_CHANGED", notified[#notified][1])
+				end
+				current = asleep_on(2)
+				rig()
+				sq.sets = {}
+				a:received("SET_INPUT", set_input(1000, true, false))
+				go()
+				assert.same({ hdmiActive = true, hdmiSource = "input1" }, fields_of("input"), "asleep elsewhere: named")
+			end)
+
+			it("keeps that hdmiSource when a write still in the queue names another input (the read is older)", function()
+				current = asleep_on(1)
+				rig()
+				function sq:target()
+					local out = {}
+					for _, e in ipairs(self.sets) do
+						for k, v in pairs(e.fields) do out[k] = v end
+					end
+					return out
+				end
+				a:received("SET_INPUT", set_input(1001, true, false))
+				go()
+				a:received("SET_INPUT", set_input(1000, true, false)) -- the queue still holds HDMI 2's write
+				assert.same({ hdmiActive = true, hdmiSource = "input1" }, sq.sets[3].fields, "it must supersede HDMI 2")
+			end)
+
+			it("keeps the fields when the plan raises or answers nothing", function()
+				for _, bad in ipairs({ function() error("seat") end, function() return nil end }) do
+					rig({ start_plan = bad })
+					sq.sets = {}
+					a:received("SET_INPUT", set_input(1001, true, false))
+					go()
+					assert.same({ hdmiActive = true, hdmiSource = "input2" }, fields_of("input"))
+					assert.same({ mode = "game", syncActive = true }, fields_of("sync"))
+				end
+			end)
+
+			it("SR3 (after 'seat'): the wake goes, and the seat's start answers the input and the start", function()
+				current = asleep_on(2)
+				rig({ start_plan = function(fields, model, tag, cb)
+					plans[#plans + 1] = { fields = fields, model = model, tag = tag, cb = cb }
+					return { hdmiActive = true }, "seat"
+				end })
+				a:received("SET_INPUT", set_input(1000, true, false))
+				go()
+				assert.equal(1, #sq.sets)
+				assert.same({ hdmiActive = true }, sq.sets[1].fields)
+				sq:finish(1, true)
+				assert.same({}, notified, "the wake is not the input")
+				local p = plans[1]
+				p.cb(p.tag, true, current)
+				assert.same({ "INPUT_OUTPUT_CHANGED" }, commands(), "answered by the seat's start")
+				assert.same({ "av" }, heard)
+			end)
+
+			it("tells keep-awake of each start it queues, and of no stop", function()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				go()
+				a:received("SET_INPUT", set_input(1001, true, false))
+				a:resume_now()
+				assert.same({ "av", "av", "av" }, heard)
+				a:received("OFF", {})
+				a:received("DISCONNECT_OUTPUT", {})
+				c4.advance(av.OFF_WINDOW_MS)
+				assert.same({ "av", "av", "av" }, heard)
+				a:received("ON", {})
+				go()
+				assert.same({ "av", "av", "av", "av" }, heard, "a wake is a start-type intent (4.6)")
+			end)
+		end)
+
+		describe("behind a receiver, Control4's input (8.1)", function()
+			before_each(function()
+				current = model_of("HSB2_behind_receiver") -- syncing video on HDMI 1
+				rig()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				sq.sets, notified = {}, {}
+			end)
+
+			it("a source change names the route's input when a read shows the box on another, and only then", function()
+				local before = room
+				room = { power = "on", selected = 102, kind = "watch" }
+				a:room_changed(room, before)
+				assert.same({ "sync" }, sq:kinds())
+				current = model_of("HSB2_behind_receiver", function(raw) raw.execution.hdmiSource = "input3" end)
+				sq.sets = {}
+				a:room_changed(before, room)
+				assert.same({ "input", "sync" }, sq:kinds())
+				assert.same({ hdmiActive = true, hdmiSource = "input1" }, sq.sets[1].fields)
+				sq:finish(1, true)
+				assert.same({}, notified, "Director's route is not touched")
+			end)
+
+			it("Resume Sync Now names it too when the box is on another", function()
+				assert.is_true(a:resume_now())
+				assert.same({ "sync" }, sq:kinds())
+				current = model_of("HSB2_behind_receiver", function(raw)
+					raw.execution.hdmiSource, raw.execution.mode, raw.execution.syncActive = "input2", "passthrough", false
+				end)
+				sq.sets = {}
+				assert.is_true(a:resume_now())
+				assert.same({ "input", "sync" }, sq:kinds())
+				assert.same({ hdmiActive = true, hdmiSource = "input1" }, sq.sets[1].fields)
+			end)
+		end)
+
+		describe("session() (8.2, 8.4)", function()
+			it("in line: unknown after a restart until Director routes; start, then watching at a picture on the route's input",
+				function()
+					assert.same({ state = "unknown", plan = "unknown", room = "unknown", why = "no route" }, a:session())
+					a:received("SET_INPUT", set_input(1001, true, false))
+					local s = a:session()
+					assert.same({ "start", "sync", 2, 2, "selected", "on" },
+						{ s.state, s.plan, s.selected, s.target, s.why, s.room })
+					a:confirm(box(1))
+					assert.equal("start", a:session().state, "a picture on another input")
+					a:confirm(dark_on(2))
+					assert.equal("start", a:session().state, "no signal")
+					a:confirm(box(2))
+					assert.equal("watching", a:session().state)
+					a:received("SET_INPUT", set_input(3001, false, true))
+					assert.equal("watching", a:session().state, "the audio half of the same route")
+					a:received("SET_INPUT", set_input(1002, true, false))
+					assert.equal("start", a:session().state, "zapping: a new route")
+					props["HDMI 3 Sync Mode"] = "Do not sync"
+					assert.equal("no_sync", a:session().plan)
+				end)
+
+			it("in line: off only after Director's OFF; rest after ON alone or a source that leaves the box", function()
+				a:received("ON", {})
+				assert.same({ "rest", "unknown", "on" }, { a:session().state, a:session().plan, a:session().room })
+				a:received("SET_INPUT", set_input(1000, true, false))
+				a:received("DISCONNECT_OUTPUT", { OUTPUT = "2000" })
+				c4.advance(av.OFF_WINDOW_MS)
+				local s = a:session()
+				assert.same({ "rest", "no_sync", "bypass" }, { s.state, s.plan, s.room })
+				a:received("OFF", {})
+				s = a:session()
+				assert.same({ "off", "off", "off" }, { s.state, s.plan, s.room })
+				assert.is_nil(s.selected)
+				assert.is_nil(s.target)
+				a:received("SET_INPUT", set_input(1000, true, false))
+				assert.equal("start", a:session().state, "routed again")
+				a:reset()
+				assert.equal("unknown", a:session().state, "a wiring change or Forget Pairing")
+			end)
+
+			it("selected follows every Control4 input write: in a session until the route changes, at rest until Room On or Off",
+				function()
+					a:received("SET_INPUT", set_input(1000, true, false))
+					assert.equal(1, a:session().selected)
+					a:selected(3)
+					assert.same({ 3, 3, "selected" }, { a:session().selected, a:session().target, a:session().why })
+					a:confirm(box(1))
+					assert.equal(3, a:session().selected, "a read is no selection")
+					a:received("SET_INPUT", set_input(1001, true, false))
+					assert.equal(2, a:session().selected, "the route changed")
+					a:received("OFF", {})
+					assert.is_nil(a:session().selected, "Room Off")
+					a:selected(4)
+					assert.same({ 4, 4, "selected" }, { a:session().selected, a:session().target, a:session().why },
+						"at rest: Get Ready or Select HDMI Input")
+					a:received("DISCONNECT_OUTPUT", { OUTPUT = "2000" })
+					c4.advance(av.OFF_WINDOW_MS)
+					a:selected(4)
+					a:selected(9)
+					a:selected("x")
+					assert.equal(4, a:session().selected, "only an input the switch has")
+					a:received("ON", {})
+					assert.is_nil(a:session().selected, "Room On")
+					a:received("SET_INPUT", set_input(1000, true, false))
+					while #gos > 0 do go() end
+					sq.sets = {}
+					a:selected(2)
+					current = box(3)
+					a:resume_now()
+					assert.same({ hdmiActive = true, hdmiSource = "input2" }, fields_of("input"),
+						"the put-back's own start names the selection")
+					assert.equal(2, a:session().selected)
+				end)
+
+			it("behind a receiver: unknown for a Watch after a restart, off for an off room, a bypass after the source left",
+				function()
+					current = model_of("HSB2_behind_receiver")
+					rig()
+					assert.same({ "unknown", "unknown" }, { a:session().state, a:session().plan }, "K14: no route yet")
+					room = { power = "off", selected = 0, kind = "off" }
+					assert.same({ "off", "off", "off" }, { a:session().state, a:session().plan, a:session().room })
+					room = { power = "on", selected = 101, kind = "watch" }
+					a:received("SET_INPUT", set_input(1000, true, false))
+					assert.same({ "start", "sync", 1 }, { a:session().state, a:session().plan, a:session().target })
+					sources.modes[101] = "Do not sync"
+					assert.equal("no_sync", a:session().plan)
+					sources.modes[101] = nil
+					a:received("DISCONNECT_OUTPUT", { OUTPUT = "2000" })
+					c4.advance(av.OFF_WINDOW_MS)
+					local s = a:session()
+					assert.same({ "rest", "no_sync", "bypass" }, { s.state, s.plan, s.room })
+				end)
+
+			it("behind a receiver: a room that listens is a session with plan sync after OFF and after the source leaves,"
+				.. " its target the receiver's connection", function()
+					current = model_of("HSB2_behind_receiver")
+					rig()
+					a:received("BINDING_CHANGE_ACTION", { BINDING_ID = "1000", IS_BOUND = "True" })
+					room = { power = "on", selected = 201, kind = "listen" }
+					a:received("SET_INPUT", set_input(3000, false, true))
+					a:received("OFF", {})
+					local s = a:session()
+					assert.same({ "watching", "sync", 1, "connection", "on" }, { s.state, s.plan, s.target, s.why, s.room })
+					a:received("SET_INPUT", set_input(3000, false, true))
+					a:received("DISCONNECT_OUTPUT", { OUTPUT = "4000" })
+					c4.advance(av.OFF_WINDOW_MS)
+					s = a:session()
+					assert.same({ "watching", "sync", 1, "connection" }, { s.state, s.plan, s.target, s.why })
+					a:received("BINDING_CHANGE_ACTION", { BINDING_ID = "1000", IS_BOUND = "False" })
+					a:received("OFF", {})
+					s = a:session()
+					assert.same({ "watching", "sync" }, { s.state, s.plan })
+					assert.is_nil(s.selected, "HDMI 1 by default is no Control4 selection (8.1)")
+					assert.same({ nil, "no connection" }, { s.target, s.why })
+					a:received("BINDING_CHANGE_ACTION", { BINDING_ID = "1000", IS_BOUND = "True" })
+					a:received("BINDING_CHANGE_ACTION", { BINDING_ID = "1002", IS_BOUND = "True" })
+					assert.same({ nil, "several connections" }, { a:session().target, a:session().why })
+				end)
+
+			it("on a receiver's second output is follow.lua's: unknown", function()
+				current = model_of("HSB2_second_output")
+				rig()
+				a:selected(1)
+				local s = a:session()
+				assert.same({ "unknown", "unknown", "unknown" }, { s.state, s.plan, s.room })
+			end)
+		end)
+
+		describe("resume_now(done) (8.2)", function()
+			it("answers done once when the start lands, or with why when it does not", function()
+				current = model_of("HSB2") -- syncing: no pre-flight
+				rig()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				sq.sets = {}
+				local answers = {}
+				assert.is_true(a:resume_now(function(ok, why) answers[#answers + 1] = { ok, why } end))
+				sq:finish(1, true)
+				assert.same({ { true } }, answers)
+				sq.sets = {}
+				a:resume_now(function(ok, why) answers[#answers + 1] = { ok, why } end)
+				sq:finish(1, false, queue.NOT_LANDED)
+				assert.same({ true }, answers[1])
+				assert.same({ false, queue.NOT_LANDED }, answers[2])
+				assert.same({ false, "Control4 has no sync planned for this source" },
+					{ new_av():resume_now(function() error("never called") end) })
+			end)
+		end)
+
+		describe("av.waiter, the driver's deps.preflight", function()
+			local w, asked
+
+			before_each(function()
+				asked = {}
+				w = av.waiter({
+					now = function() return c4:GetTime() end,
+					after = function(ms, fn) return c4:SetTimer(ms, function() fn() end) end,
+					soon = function(why) asked[#asked + 1] = why end,
+					log = log,
+				})
+			end)
+
+			it("goes at once on a read no older than FRESH_MS", function()
+				local m = box(1)
+				w:observe(m)
+				c4.advance(av.FRESH_MS)
+				local got
+				w:wait(function(model) got = model end)
+				assert.equal(m, got)
+				assert.same({}, asked)
+			end)
+
+			it("asks for a read and goes at the next one; with none, on the last after PREFLIGHT_MAX_MS", function()
+				local old, fresh = box(1), box(2)
+				w:observe(old)
+				c4.advance(av.FRESH_MS + 1)
+				local got = {}
+				w:wait(function(model) got[#got + 1] = model end)
+				assert.same({ "preflight" }, asked)
+				assert.same({}, got)
+				w:observe(fresh)
+				assert.same({ fresh }, got)
+				c4.advance(av.PREFLIGHT_MAX_MS * 2)
+				assert.equal(1, #got, "each go once")
+				c4.advance(av.FRESH_MS + 1)
+				w:wait(function(model) got[#got + 1] = model end)
+				c4.advance(av.PREFLIGHT_MAX_MS - 1)
+				assert.equal(1, #got)
+				c4.advance(1)
+				assert.same({ fresh, fresh }, got, "no read came: the last one")
+			end)
+
+			it("serves every wait with one read, and calls none after stop", function()
+				local got = 0
+				w:wait(function() got = got + 1 end)
+				w:wait(function() error("a start that fails") end)
+				w:wait(function() got = got + 1 end)
+				assert.same({ "preflight" }, asked, "one read asked")
+				w:observe(box(1))
+				assert.equal(2, got)
+				c4.advance(av.FRESH_MS + 1)
+				w:wait(function() got = got + 1 end)
+				w:stop()
+				w:observe(box(1))
+				c4.advance(av.PREFLIGHT_MAX_MS)
+				assert.equal(2, got)
+			end)
+		end)
+	end)
+
 	describe("end to end against the Lua fake box (queue, client and poller)", function()
 		local clientmod, pollermod, h, c, p, q
 
@@ -948,21 +1575,76 @@ describe("syncbox/av.lua (#557)", function()
 				assert.same({}, actions)
 			end)
 
-		it("Room Off with DISCONNECT_OUTPUT then OFF: power save, and OFF answered after the read", function()
-			rig()
-			a:received("SET_INPUT", set_input(1000, true, false))
-			c4.advance(queue.COALESCE_MS + 1000)
-			notified = {}
-			a:received("DISCONNECT_OUTPUT", { OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
-			a:received("OFF", {})
-			c4.advance(queue.COALESCE_MS)
-			assert.equal("powersave", h:value("execution.mode"))
-			assert.same({}, notified)
-			c4.advance(1000)
-			assert.same({ "OFF" }, commands())
-			c4.advance(10000)
-			assert.equal("powersave", h:value("execution.mode"), "the disconnect did nothing of its own")
-		end)
+		it("Room Off with DISCONNECT_OUTPUT then OFF: the sync stops, the box stays awake, OFF after the read (#602)",
+			function()
+				rig()
+				a:received("SET_INPUT", set_input(1000, true, false))
+				c4.advance(queue.COALESCE_MS + 1000)
+				notified = {}
+				local before = #puts()
+				a:received("DISCONNECT_OUTPUT", { OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+				a:received("OFF", {})
+				c4.advance(queue.COALESCE_MS)
+				assert.same({ syncActive = false }, puts()[before + 1].json)
+				assert.equal("passthrough", h:value("execution.mode"))
+				assert.is_true(h:value("execution.hdmiActive"))
+				assert.same({}, notified)
+				c4.advance(1000)
+				assert.same({ "OFF" }, commands())
+				c4.advance(10000)
+				assert.equal(before + 1, #puts(), "the disconnect did nothing of its own")
+				assert.equal("passthrough", h:value("execution.mode"))
+			end)
+
+		it("Room On from power save waits for the pre-flight's fresh read, then wakes the box where it slept (#602 5.2)",
+			function()
+				for _, m in ipairs({ "common.https", "syncbox.client", "syncbox.poller" }) do package.loaded[m] = nil end
+				clientmod, pollermod = require("syncbox.client"), require("syncbox.poller")
+				h = fake.syncbox({ registrations = { [F.REGISTRATION_ID] = F.TOKEN } })
+				local timer = function(ms, fn) return c4:SetTimer(ms, function() fn() end) end
+				local now = function() return c4:GetTime() end
+				c = clientmod.new({ address = F.ADDRESS, token = F.TOKEN, log = log, timer = timer, now = now })
+				c:set_trusted(true)
+				local w = av.waiter({ now = now, after = timer, log = log, soon = function(why) p:soon(why) end })
+				local reads = 0
+				p = pollermod.new({ client = c, timer = timer, now = now, log = log,
+					on_state = function(m) reads = reads + 1; a:confirm(m); w:observe(m) end })
+				q = queue.new({ client = c, poller = p, timer = timer, now = now, log = log })
+				local planned = {}
+				a = new_av({ queue = q, state_now = function() return p:last_model() end,
+					preflight = function(g) w:wait(g) end,
+					start_plan = function(fields, model)
+						planned[#planned + 1] = { fields = fields, model = model, gets = #h:requests_of("GET") }
+						return fields
+					end })
+				p:start()
+				c4.advance(1000)
+				box_put({ syncActive = false })
+				box_put({ mode = "powersave" })
+				c4.advance(40000)
+				assert.equal("powersave", p:last_model().mode)
+				local seen = reads
+				while reads == seen do c4.advance(100) end
+				c4.advance(av.FRESH_MS + 500) -- the last read is no longer fresh; the next is 30 s away
+				h:fault("latency", { ms = 300, method = "GET" }) -- a read on the LAN is no instant
+				local before, gets = #puts(), #h:requests_of("GET")
+				a:received("ON", {})
+				a:received("SET_INPUT", set_input(1000, true, false))
+				a:received("SET_INPUT", set_input(3000, false, true))
+				assert.equal(before, #puts(), "nothing before the fresh read")
+				c4.advance(av.PREFLIGHT_MAX_MS)
+				assert.equal(before + 1, #puts())
+				assert.same({ hdmiActive = true, mode = "video", syncActive = true }, puts()[before + 1].json,
+					"one PUT: the wake on the input it slept on, with no hdmiSource (AR2, AF20)")
+				assert.equal(1, #planned, "one start for the three commands")
+				assert.is_true(planned[1].gets > gets, "planned on a read asked after the commands")
+				assert.equal("powersave", planned[1].model.mode, "a read of the box still asleep")
+				c4.advance(2000)
+				assert.same({ "ON", "INPUT_OUTPUT_CHANGED", "INPUT_OUTPUT_CHANGED" }, commands())
+				assert.equal("video", h:value("execution.mode"))
+				w:stop()
+				p:stop()
+			end)
 
 		it("tries 4 times 2 s apart when the box does not take the input, then says Not switched", function()
 			rig()

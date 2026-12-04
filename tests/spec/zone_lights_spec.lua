@@ -1062,6 +1062,112 @@ describe("bridge.zone_lights", function()
 			assert.same({ "undelivered", "40.16", "1" }, { st.reason, st.brightness, st.streaming_lamps })
 		end)
 
+		-- #602 (docs/syncbox-awake-design.md PB1, PB12): with After A Sync Ends "Put
+		-- the lights back" a group command to a zone light whose lamps all stream
+		-- goes out and the bridge's view keeps it for the sync's end.
+		describe("the last word (#602)", function()
+			local ent
+
+			before_each(function()
+				ent = { keeping = true, keep = false, kept = {} }
+				function ent.stream_label() return "Living Room Sync Box" end
+				function ent:keeps() return self.keeping end
+				function ent:keep_command(rid, fields)
+					if not self.keep then return false end
+					self.kept[#self.kept + 1] = { rid = rid, fields = fields }
+					return true
+				end
+				Z = new_zone_lights({ entertainment = ent })
+			end)
+
+			local function living_set(params)
+				params.rid = LIVING
+				return Z:set(params)
+			end
+
+			it("carries stream_keeps next to streaming true while every lamp streams, false under As Hue decides", function()
+				add_living()
+				stream({ "living", "hallway" }, "streaming")
+				local st = c4.sent[1].params
+				assert.same({ "true", "Living Room Sync Box", "true" }, { st.streaming, st.stream_label, st.stream_keeps })
+				c4.sent = {}
+				ent.keeping = false
+				assert.equal(1, Z:tell_stream_keeps())
+				assert.equal("false", c4.sent[1].params.stream_keeps)
+				c4.sent = {}
+				stream({ "living" }, "normal")
+				assert.is_nil(c4.sent[1].params.stream_keeps, "only while every lamp streams")
+				assert.equal(0, Z:tell_stream_keeps(), "no zone light whose lamps all stream")
+			end)
+
+			it("leaves stream_keeps out without the call, and when it raises (logged)", function()
+				ent.keeps = nil
+				add_living()
+				stream({ "living", "hallway" }, "streaming")
+				assert.is_nil(c4.sent[1].params.stream_keeps)
+				ent.keeps = function() error("keeps broke") end
+				c4.sent = {}
+				Z:streaming_changed({ F.rids.living })
+				assert.is_nil(c4.sent[1].params.stream_keeps)
+				assert.is_true(saw_log("entertainment keeps failed"))
+			end)
+
+			it("sends a command to a zone light whose lamps all stream, without a ramp's time (PB12)", function()
+				add_living()
+				stream({ "living", "hallway" }, "streaming")
+				assert.is_true(living_set({ on = "true", brightness = "30", rate = "2000" }))
+				assert.same({ { rid = G_LIVING, fields = { on = true, brightness = 30 } } }, sets)
+				stream({ "living", "hallway" }, "normal")
+				sets = {}
+				assert.is_true(living_set({ brightness = "30", rate = "2000" }))
+				assert.equal(2000, sets[1].fields.rate, "no lamp streams: as before")
+			end)
+
+			it("sends as before while only some lamps stream, or under As Hue decides", function()
+				add_living()
+				stream({ "living" }, "streaming")
+				assert.is_true(living_set({ brightness = "30", rate = "2000" }))
+				assert.equal(2000, sets[1].fields.rate)
+				stream({ "hallway" }, "streaming")
+				ent.keeping = false
+				sets = {}
+				assert.is_true(living_set({ brightness = "30", rate = "2000" }))
+				assert.equal(2000, sets[1].fields.rate, "the light driver refuses there; the bridge sends what it gets")
+			end)
+
+			it("sends a hold as its end level at its stop, nothing for its start (PB12, AC93)", function()
+				add_living()
+				stream({ "living", "hallway" }, "streaming")
+				assert.is_true(Z:dim({ rid = LIVING, direction = "up", duration = "5000" }))
+				assert.same({}, dims)
+				assert.same({}, sets)
+				assert.is_true(Z:dim({ rid = LIVING, direction = "stop", level = "64" }))
+				assert.same({}, dims, "no dimming_delta to a streaming lamp until AM26 (e)")
+				assert.same({ { rid = G_LIVING, fields = { brightness = 64, urgent = true } } }, sets)
+				assert.is_false(Z:dim({ rid = LIVING, direction = "stop" }), "a stop without a level keeps nothing")
+				assert.is_true(saw_log("the hold goes as its end level at its stop"))
+			end)
+
+			it("keeps the command for each lamp under PB12-F, sends nothing, and answers with the known state", function()
+				ent.keep = true
+				add_living()
+				stream({ "living", "hallway" }, "streaming")
+				c4.sent = {}
+				assert.is_true(living_set({ brightness = "30" }))
+				assert.same({}, sets)
+				assert.same({ F.rids.hallway, F.rids.living }, { ent.kept[1].rid, ent.kept[2].rid })
+				assert.equal(30, ent.kept[1].fields.brightness)
+				assert.same({ "streaming", "true" }, { c4.sent[1].params.reason, c4.sent[1].params.streaming })
+				assert.is_true(Z:dim({ rid = LIVING, direction = "stop", level = "10" }))
+				assert.same({}, sets)
+				assert.same({ brightness = 10, urgent = true }, ent.kept[3].fields)
+				ent.keep_command = function() error("keep broke") end
+				assert.is_true(living_set({ brightness = "30" }))
+				assert.equal(1, #sets, "nothing kept: it goes to Hue")
+				assert.is_true(saw_log("entertainment keep_command failed"))
+			end)
+		end)
+
 		it("follows Hue's rule: on if any is on, the average of the lit ones", function()
 			local rule = zone_lights.grouped_rule
 			assert.same({ true, 30 }, { rule({ { on = true, brightness = 20 }, { on = true, brightness = 40 },

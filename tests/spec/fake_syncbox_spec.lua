@@ -939,6 +939,237 @@ describe("fake sync box (#534)", function()
 		end)
 	end)
 
+	describe("the stuck input, the cure and the button (#602)", function()
+		local HDR10 = "3840 x 2160 @ 60000 - HDR10"
+		local ZEROS = "0 x 0 @ 0 - SDR"
+
+		-- The house box (AF15) on a receiver's second output, stuck_input on unless
+		-- said otherwise, asleep on input 2 for 30 s.
+		local function house(options, address)
+			local state = F.copy(F.state.HSB2_second_output)
+			state.behavior.inactivePowersave, state.behavior.cecPowersave = 0, 0
+			state.behavior.input2.cecInputSwitch = 0
+			local opts = { state = state, address = address, options = options or { stuck_input = true } }
+			local h = paired(opts)
+			assert.equal(200, (h:request("PUT", "/execution", KEYED, { hdmiSource = "input2" })))
+			assert.equal(200, (h:request("PUT", "/execution", KEYED, { mode = "powersave" })))
+			c4.advance(30000)
+			return h
+		end
+
+		local function put(h, body)
+			local status, answer = h:request("PUT", "/execution", KEYED, body)
+			return status, answer
+		end
+
+		local ONE_PUT = { hdmiActive = true, hdmiSource = "input1", mode = "video", syncActive = true }
+
+		it("takes the new options with their defaults, and checks them", function()
+			local h = paired()
+			assert.is_false(h.options.stuck_input)
+			assert.is_true(h.options.reseat_heals)
+			assert.is_false(h.options.reset_behavior)
+			assert.equal(0, h.options.link_lag_ms)
+			assert.is_false(h.options.wake_auto_sync)
+			for _, bad in ipairs({ { name = "stuck_input", value = 1 }, { name = "reseat_heals", value = "yes" },
+				{ name = "reset_behavior", value = 0 }, { name = "link_lag_ms", value = -5 },
+				{ name = "wake_auto_sync", value = "on" } }) do
+				assert.has_error(function() h:event("option", bad) end)
+			end
+			assert.is_true(h:event("option", { name = "stuck_input", value = true }))
+			assert.is_true(h.options.stuck_input)
+		end)
+
+		it("stores the stuck input's link as linked and answers it plugged, with SB130's values (SB132)", function()
+			local h = house()
+			assert.equal("input2", h.seat.slept_on)
+			assert.equal(200, (put(h, ONE_PUT)))
+			assert.equal("linked", h.state.hdmi.input1.status, "the source still plays")
+			assert.equal("plugged", h:value("hdmi.input1.status"))
+			assert.equal("plugged", call(client(), "GET", "/hdmi/input1", F.TOKEN).json.status)
+			assert.equal(ZEROS, h:value("hdmi.contentSpecs"))
+			assert.is_false(h:value("hdmi.videoSyncSupported"))
+			assert.is_true(h:value("hdmi.audioSyncSupported"), "AF4: the audio flag may still read true")
+			assert.equal("video", h:value("execution.mode"))
+			assert.equal("streaming", h:value("hue.connectionState"))
+			assert.is_true(h:value("hue.groups." .. F.AREA.tv .. ".active"))
+			c4.advance(720000)
+			assert.equal(ZEROS, h:value("hdmi.contentSpecs"), "held with no link (AF6)")
+			assert.equal("video", h:value("execution.mode"))
+		end)
+
+		it("leaves the seat as it was after a refused PUT (SB20)", function()
+			local h = house()
+			h:event("bridge", { state = "disconnected" })
+			local status, body = put(h, ONE_PUT)
+			assert.equal(400, status)
+			assert.equal(16, body.code)
+			assert.equal("powersave", h.state.execution.mode)
+			assert.equal(0, h.seat.wake, "the wake the refused PUT made is taken back")
+			assert.equal("input2", h.seat.slept_on)
+		end)
+
+		it("cures by a sleep and a wake on the stuck input, and the input slept on before is the one at risk then (SB138)",
+			function()
+				local h = house()
+				put(h, ONE_PUT)
+				c4.advance(10000)
+				assert.equal(200, (put(h, { mode = "powersave" })))
+				assert.equal("input1", h.seat.slept_on, "slept while awake on input 1")
+				c4.advance(3000)
+				assert.equal(200, (put(h, { hdmiActive = true })))
+				assert.equal("linked", h:value("hdmi.input1.status"))
+				assert.equal(HDR10, h:value("hdmi.contentSpecs"))
+				c4.advance(2000)
+				assert.equal(200, (put(h, { mode = "video", syncActive = true })))
+				assert.equal("video", h:value("execution.mode"))
+				assert.is_true(h:value("hdmi.videoSyncSupported"))
+				h:event("signal", { input = "input2", status = "linked" })
+				put(h, { hdmiSource = "input2" })
+				assert.equal("plugged", h:value("hdmi.input2.status"), "input 2 is another input now")
+				put(h, { hdmiSource = "input1" })
+				assert.equal(HDR10, h:value("hdmi.contentSpecs"), "input 1 had its picture since the wake")
+			end)
+
+		it("heals by a re-seat only after RESEAT_SETTLE_MS stuck, and only when reseat_heals is on (SB133)", function()
+			local h = house()
+			put(h, ONE_PUT)
+			c4.advance(2000)
+			put(h, { hdmiSource = "input2" })
+			assert.same({ input = "input1", stuck_ms = 2000 }, h.seat.away)
+			c4.advance(3000)
+			put(h, { hdmiSource = "input1" })
+			assert.equal(ZEROS, h:value("hdmi.contentSpecs"), "AM5's at-once re-seat never heals")
+			assert.is_nil(h.seat.away)
+			c4.advance(5000)
+			put(h, { hdmiSource = "input3" })
+			c4.advance(1000)
+			put(h, { hdmiSource = "input1" })
+			assert.equal(HDR10, h:value("hdmi.contentSpecs"), "5 s stuck: healed")
+			assert.equal("video", h:value("execution.mode"))
+			local no = house({ stuck_input = true, reseat_heals = false }, "10.0.2.151")
+			assert.equal(200, (no:request("PUT", "/execution", KEYED, ONE_PUT)))
+			c4.advance(10000)
+			no:request("PUT", "/execution", KEYED, { hdmiSource = "input2" })
+			c4.advance(1000)
+			no:request("PUT", "/execution", KEYED, { hdmiSource = "input1" })
+			assert.equal(ZEROS, no:value("hdmi.contentSpecs"))
+		end)
+
+		it("has no stuck input before a sleep it saw, and none with the option off (SB132)", function()
+			local h = paired({ options = { stuck_input = true } })
+			assert.is_nil(h.seat.slept_on, "a box that starts awake")
+			put(h, { hdmiSource = "input2" })
+			h:event("signal", { input = "input2", status = "linked" })
+			assert.equal("linked", h:value("hdmi.input2.status"))
+			local off = house({}, "10.0.2.151")
+			assert.equal(200, (off:request("PUT", "/execution", KEYED, ONE_PUT)))
+			assert.equal(HDR10, off:value("hdmi.contentSpecs"))
+			assert.equal("input1", paired({ state = F.state.HSB3, address = "10.0.2.152" }).seat.slept_on,
+				"a box that starts asleep slept on its selected input")
+		end)
+
+		it("holds a new picture's link back for link_lag_ms in the answers only; the rules see it at once (SB131)",
+			function()
+				local h = house({ link_lag_ms = 3000 })
+				h.state.behavior.input1.linkAutoSync = 1
+				h.state.hdmi.input1.status = "plugged"
+				put(h, { hdmiActive = true, hdmiSource = "input1" })
+				h:event("signal", { input = "input1", status = "linked" })
+				assert.equal("video", h.state.execution.mode, "auto-sync heard the link at once (SB73)")
+				assert.equal("linked", h.state.hdmi.input1.status)
+				assert.equal("plugged", h:value("hdmi.input1.status"))
+				assert.equal(HDR10, h:value("hdmi.contentSpecs"), "the picture first")
+				c4.advance(3000)
+				assert.equal("linked", h:value("hdmi.input1.status"))
+			end)
+
+		it("starts a wake's auto-sync 13 s after the wake, only for that wake and a box that has not synced (SB139)",
+			function()
+				local h = house({ wake_auto_sync = true })
+				put(h, { hdmiSource = "input1" })
+				put(h, { hdmiActive = true })
+				c4.advance(12999)
+				assert.equal("passthrough", h:value("execution.mode"))
+				c4.advance(1)
+				assert.equal("video", h:value("execution.mode"))
+				put(h, { mode = "powersave" })
+				put(h, { hdmiActive = true })
+				c4.advance(5000)
+				put(h, { mode = "powersave" })
+				put(h, { hdmiActive = true })
+				put(h, { syncActive = true })
+				put(h, { syncActive = false })
+				c4.advance(20000)
+				assert.equal("passthrough", h:value("execution.mode"), "an old wake's clock and a synced box start nothing")
+			end)
+
+		it("app_power turns the box off and on as another registration, and moves its lastUsed (AF8)", function()
+			local h = house()
+			put(h, ONE_PUT)
+			c4.advance(4000)
+			assert.is_true(h:event("app_power", { state = "off" }))
+			assert.equal("powersave", h.state.execution.mode)
+			assert.equal(h:now(), h:view().registrations["1"].lastUsed)
+			assert.is_true(h:event("app_power", { state = "on" }))
+			assert.equal(HDR10, h:value("hdmi.contentSpecs"), "a wake on the input it slept on")
+			assert.has_error(function() h:event("app_power", { state = "sideways" }) end)
+			assert.is_false(h:event("app_power", { state = "off", registration = "42" }))
+			h:event("reboot")
+			assert.is_false(h:event("app_power", { state = "off" }))
+		end)
+
+		it("app_behavior writes behavior as the request does: merged, checked whole, refused with nothing changed (AC65)",
+			function()
+				local h = paired()
+				assert.is_true(h:event("app_behavior", { body = { input1 = { linkAutoSync = 0 } } }))
+				assert.equal(0, h.state.behavior.input1.linkAutoSync)
+				assert.equal(1, h.state.behavior.input1.cecInputSwitch, "the input's other keys kept")
+				assert.is_number(h:view().registrations["1"].lastUsed)
+				for _, bad in ipairs({ { input1 = { linkAutoSync = true } }, { colour = 1, cecPowersave = 0 },
+					{ input9 = { linkAutoSync = 1 } } }) do
+					assert.has_error(function() h:event("app_behavior", { body = bad }) end)
+				end
+				assert.equal(1, h.state.behavior.cecPowersave, "a refused body changes nothing")
+				assert.has_error(function() h:event("app_behavior", { body = {} }) end)
+			end)
+
+		it("button_press selects the next input keeping the mode; nothing asleep, restarting or with one input (SB136)",
+			function()
+				local h = paired()
+				assert.is_true(h:event("button_press"))
+				assert.equal("input2", h.state.execution.hdmiSource)
+				assert.equal("video", h.state.execution.mode)
+				put(h, { mode = "powersave" })
+				assert.is_false(h:event("button_press"))
+				assert.equal("input2", h.state.execution.hdmiSource)
+				put(h, { hdmiActive = true })
+				h:event("reboot")
+				assert.is_false(h:event("button_press"))
+				local one = paired({ state = F.state.HSB3, address = "10.0.2.152" })
+				one:request("PUT", "/execution", KEYED, { hdmiActive = true })
+				assert.is_false(one:event("button_press"))
+			end)
+
+		it("reset_behavior puts the automations back at a firmware event, only keys the box has (AC66)", function()
+			local h = paired({ state = F.state.HSB3, options = { reset_behavior = true } })
+			h:request("PUT", "/behavior", KEYED, { inactivePowersave = 0, cecPowersave = 0,
+				input1 = { linkAutoSync = 0, cecInputSwitch = 0, hpdInputPortSwitch = 0 } })
+			h:event("firmware", { version = "3.6.0", api_level = 14 })
+			local b = h:view().behavior
+			assert.equal(20, b.inactivePowersave)
+			assert.equal(1, b.cecPowersave)
+			assert.is_nil(b.usbPowersave, "HSB3 has none: not added")
+			assert.is_nil(b.hpdInputSwitch)
+			assert.same({ cecInputSwitch = 1, linkAutoSync = 1, hpdInputPortSwitch = 1 }, b.input1)
+			assert.equal(0, b.soloMode, "the wiring kept")
+			local kept = paired({ address = "10.0.2.151" })
+			kept:request("PUT", "/behavior", KEYED, { cecPowersave = 0 })
+			kept:event("firmware", { version = "2.6.0" })
+			assert.equal(0, kept:view().behavior.cecPowersave, "off by default: everything kept (SB121)")
+		end)
+	end)
+
 	describe("faults (#547)", function()
 		it("refuse, wrong_cert and drop end the transfer at once; count limits a fault", function()
 			local h = paired()
@@ -1192,6 +1423,20 @@ describe("sync box fixtures (#534)", function()
 		assert.is_true(F.state.HSB2.execution.syncActive)
 		assert.is_true(F.state.HSB2.hue.groups[F.AREA.tv].active)
 		assert.equal("standalone", F.state.HSB3_standalone.hue.operatingMode)
+	end)
+
+	it("has the behavior defaults of reset_behavior: automation keys only, every one on (#602, AC66)", function()
+		assert.same({ "box", "input" }, keys(F.behavior_defaults))
+		assert.same({ "cecPowersave", "hpdInputSwitch", "inactivePowersave", "usbPowersave" },
+			keys(F.behavior_defaults.box))
+		assert.same({ "cecInputSwitch", "hpdInputPortSwitch", "linkAutoSync" }, keys(F.behavior_defaults.input))
+		assert.equal(20, F.behavior_defaults.box.inactivePowersave, "R1 §2.8's default")
+		for _, flag in ipairs({ "cecPowersave", "hpdInputSwitch", "usbPowersave" }) do
+			assert.equal(1, F.behavior_defaults.box[flag], flag)
+		end
+		for _, flag in ipairs(INPUT_FLAGS) do
+			assert.equal(1, F.behavior_defaults.input[flag], flag)
+		end
 	end)
 
 	it("makes each wiring variant differ from HSB2 in its one flag only (and the solo box's output, SB129)", function()

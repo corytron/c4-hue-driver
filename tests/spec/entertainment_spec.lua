@@ -26,9 +26,11 @@ end
 
 local CONFIG_PATH = "/clip/v2/resource/entertainment_configuration"
 local SERVICE_PATH = "/clip/v2/resource/entertainment"
+local LIGHT_PATH = "/clip/v2/resource/light"
 
--- 2.0 beta stage 1 (#514): docs/hdmi-sync-stage1-design.md §4.2 to §4.4, the
--- bridge's entertainment areas and the restore after a sync.
+-- 2.0 beta stage 1 (#514): docs/hdmi-sync-stage1-design.md §4.2 and §4.4, the
+-- bridge's entertainment areas; the put-back after a sync is the last word's
+-- since #602 (docs/syncbox-awake-design.md section 10, PB1 to PB14).
 describe("bridge.entertainment", function()
 	local entertainment, e, lights, answers, requests, timers, streams, changes, puts, restored, after, lines
 
@@ -118,7 +120,9 @@ describe("bridge.entertainment", function()
 				puts[#puts + 1] = { rid = rid, body = body, done = done }
 				return true
 			end,
-			on_restored = function(area, count) restored[#restored + 1] = { name = area.name, count = count } end,
+			on_restored = function(area, count, how)
+				restored[#restored + 1] = { name = area.name, count = count, how = how }
+			end,
 		}
 		for k, v in pairs(extra or {}) do
 			ctx[k] = v
@@ -134,14 +138,16 @@ describe("bridge.entertainment", function()
 		return out
 	end
 
-	-- What the lights module does with a container (contract §4.5): each light
-	-- item merged, lamp_mode when its `streaming` changed, settle at the end.
+	-- What the lights module does with a container (stage 1 §4.5, #602): each
+	-- light item merged, lamp_changed with what it changed, then lamp_mode when
+	-- its `streaming` changed; settle at the end.
 	local function lights_take(container)
 		for _, item in ipairs(container.data) do
 			local model = item.type == "light" and lights.models[item.id] or nil
 			if model then
 				local before = copy(model)
-				hue_model.update(model, item)
+				local changed = hue_model.update(model, item)
+				e:lamp_changed(item.id, changed)
 				if model.streaming ~= before.streaming then
 					e:lamp_mode(item.id, model.streaming, before)
 				end
@@ -181,6 +187,14 @@ describe("bridge.entertainment", function()
 		end
 	end
 
+	local function put_rids()
+		local out = {}
+		for i, put in ipairs(puts) do
+			out[i] = put.rid
+		end
+		return out
+	end
+
 	local function saw(text)
 		for _, line in ipairs(lines) do
 			if line:find(text, 1, true) then
@@ -196,14 +210,22 @@ describe("bridge.entertainment", function()
 		event(E.events.lamp_mode(E.tv_lamps, "streaming"))
 	end
 
-	-- It stops: its status, its lamps' mode, then Hue's own end state.
-	local function stop_tv(end_state)
+	-- It stops: its status, then its lamps' mode (no end state follows, AF10).
+	local function stop_tv()
 		event(E.events.area_status("tv", "inactive"))
 		event(E.events.lamp_mode(E.tv_lamps, "normal"))
-		if end_state then
-			event(E.events.lamp_state(end_state))
-		end
 	end
+
+	-- The fixture's lamps as the put-back sends their state from before the sync.
+	local BEFORE = {
+		tv_strip = { on = { on = true }, dimming = { brightness = 80 }, color = { xy = { x = 0.3127, y = 0.329 } } },
+		tv_left = { on = { on = true }, dimming = { brightness = 60 }, color_temperature = { mirek = 370 } },
+		tv_right = { on = { on = false } },
+		tv_bar = { on = { on = true }, dimming = { brightness = 30 }, color = { xy = { x = 0.6, y = 0.35 } } },
+		floor = { on = { on = true }, dimming = { brightness = 45.5 }, color_temperature = { mirek = 300 } },
+		desk = { on = { on = false } },
+		shelf = { on = { on = true }, dimming = { brightness = 100 }, color_temperature = { mirek = 200 } },
+	}
 
 	before_each(function()
 		lines = {}
@@ -226,15 +248,20 @@ describe("bridge.entertainment", function()
 	describe("module", function()
 		it("has the contract's constants", function()
 			assert.equal(3, entertainment.RESTORE_AFTER_S)
+			assert.equal(12, entertainment.RESTORE_UNBOUND_S)
+			assert.equal(3, entertainment.PUT_SETTLE_S)
+			assert.is_false(entertainment.RESTORE_FETCH, "built both ways; AM26 chooses")
+			assert.is_false(entertainment.KEEP_COMMANDS, "PB12-F built behind it; AM26 chooses")
+			assert.is_false(entertainment.HUE_END_STATE, "AF10: no end state was reported; AM15 checks")
+			assert.equal(LIGHT_PATH, entertainment.LIGHT_PATH)
 			assert.equal("Put the lights back", entertainment.PUT_BACK)
 			assert.equal("As Hue decides", entertainment.AS_HUE)
 			assert.same({ "Put the lights back", "As Hue decides" }, entertainment.AFTER_SYNC)
 			assert.equal("another app", entertainment.OTHER_APP)
 			assert.equal("Entertainment Areas", entertainment.ROW)
 			assert.equal("None", entertainment.NONE)
-			assert.equal(1, entertainment.BRIGHTNESS_MARGIN)
-			assert.equal(0.002, entertainment.XY_MARGIN)
-			assert.equal(2, entertainment.MIREK_MARGIN)
+			assert.is_nil(entertainment.differs, "PB3: the put-back always sends; differs and its margins went")
+			assert.is_nil(entertainment.BRIGHTNESS_MARGIN)
 			assert.same({ CONFIG_PATH, SERVICE_PATH },
 				{ entertainment.RESOURCES[1].path, entertainment.RESOURCES[2].path })
 		end)
@@ -243,8 +270,19 @@ describe("bridge.entertainment", function()
 			assert.has_error(function() entertainment.new({}) end)
 			local bare = entertainment.new({ http = http })
 			assert.equal("Put the lights back", bare:after_sync())
+			assert.is_true(bare:keeps())
 			assert.is_false(bare:is_streaming(E.rids.tv_left), "no lights module: nothing streams")
 			assert.equal("None", bare:row())
+		end)
+
+		it("keeps() follows After A Sync Ends: Put the lights back sends and keeps, As Hue decides refuses (PB5)", function()
+			assert.is_true(e:keeps())
+			after = "As Hue decides"
+			assert.is_false(e:keeps())
+			after = "something else"
+			assert.is_true(e:keeps(), "anything but As Hue decides is the default")
+			e = new_e({ after_sync = function() error("no property") end })
+			assert.is_true(e:keeps())
 		end)
 	end)
 
@@ -295,15 +333,14 @@ describe("bridge.entertainment", function()
 			assert.equal(2, #e:areas())
 		end)
 
-		it("fires no on_stream on the first fetch after load, and keeps an active area's lamps as they are (T2)", function()
+		it("fires no on_stream on the first fetch after load, and holds an active area's lamps as they are", function()
 			answers[CONFIG_PATH] = configuration({ tv = "active" })
 			fetch()
 			assert.same({}, streams)
 			assert.is_true(e:areas()[1].streaming)
-			local model = lights.models[E.rids.tv_left]
-			assert.same({ on = true, brightness = 60, mirek = 370, color_mode = "ct", x = 0.4, y = 0.4 },
-				e:pre_sync(E.rids.tv_left))
-			assert.equal(model.brightness, e:pre_sync(E.rids.tv_left).brightness)
+			local pre = e:pre_sync(E.rids.tv_left)
+			assert.same({ true, 60, 370, "ct", "before", false },
+				{ pre.on, pre.brightness, pre.mirek, pre.color_mode, pre.source, pre.streamed })
 			assert.is_nil(e:pre_sync(E.rids.desk), "not in the active area")
 		end)
 
@@ -327,24 +364,25 @@ describe("bridge.entertainment", function()
 			answers[CONFIG_PATH] = E.no_areas
 			fetch()
 			assert.same({ "Living Room TV", false }, { streams[1].name, streams[1].started })
-			assert.same({ 3000 }, armed(), "its lamps do not stream: the restore waits RESTORE_AFTER_S")
+			assert.same({ 12000 }, armed(), "no box names it: the restore waits RESTORE_UNBOUND_S (PB3b)")
 		end)
 
-		it("starts the restore of a stop a resync finds", function()
+		it("starts the restore of a stop a resync finds, and sends each streamed lamp its last word", function()
 			fetch()
 			start_tv()
-			lights.models[E.rids.tv_left].brightness = 100
+			lights.models[E.rids.tv_left].brightness = 100  -- the view changed while it streamed
 			for _, key in ipairs(E.tv_lamps) do
+				local before = copy(lights.models[E.rids[key]])
 				lights.models[E.rids[key]].streaming = false
-				e:lamp_mode(E.rids[key], false, nil)
+				e:lamp_mode(E.rids[key], false, before)
 			end
 			e:settle()
 			assert.same({}, armed(), "the area still streams")
 			fetch()
 			assert.same({ "Living Room TV", false }, { streams[2].name, streams[2].started })
 			fire()
-			assert.equal(1, #puts)
-			assert.same({ on = { on = true }, dimming = { brightness = 60 }, color_temperature = { mirek = 370 } },
+			assert.equal(5, #puts, "every lamp that streamed (PB3)")
+			assert.same({ on = { on = true }, dimming = { brightness = 100 }, color_temperature = { mirek = 370 } },
 				put_for("tv_left").body)
 		end)
 	end)
@@ -433,38 +471,53 @@ describe("bridge.entertainment", function()
 			fetch()
 		end)
 
-		it("keep the model from before the change as a lamp's pre-sync state", function()
+		it("keep the model from before the change as a lamp's capture (PB2 before)", function()
 			local rid = E.rids.tv_left
 			local before = copy(lights.models[rid])
 			lights.models[rid].brightness = 99
 			e:lamp_mode(rid, true, before)
-			assert.equal(60, e:pre_sync(rid).brightness)
+			local pre = e:pre_sync(rid)
+			assert.same({ 60, "before", true }, { pre.brightness, pre.source, pre.streamed })
 		end)
 
-		it("keep the current model at first sight, when there is no before (T2)", function()
+		it("keep the view at first sight when the lamp already streams, logged as such (PB2 first_sight)", function()
+			lights.models[E.rids.tv_bar].streaming = true
 			e:lamp_mode(E.rids.tv_bar, true, nil)
-			assert.same({ on = true, brightness = 30, x = 0.6, y = 0.35, color_mode = "xy" }, e:pre_sync(E.rids.tv_bar))
-			local kept = e:pre_sync(E.rids.tv_bar)
-			kept.on = false
+			local pre = e:pre_sync(E.rids.tv_bar)
+			assert.same({ true, 30, 0.6, 0.35, "xy", "first_sight", true },
+				{ pre.on, pre.brightness, pre.x, pre.y, pre.color_mode, pre.source, pre.streamed })
+			pre.on = false
 			assert.is_true(e:pre_sync(E.rids.tv_bar).on, "pre_sync gives a copy")
+			assert.truthy(saw("already streams at its first report"))
 		end)
 
-		it("keep the first pre-sync state when a lamp streams again before its restore", function()
+		it("keep the first capture when a lamp streams again before its put-back", function()
 			start_tv()
 			event(E.events.area_status("tv", "inactive"))
 			event(E.events.lamp_mode(E.tv_lamps, "normal"))
-			event(E.events.lamp_state({ tv_left = { brightness = "100" } }))
 			event(E.events.area_status("tv", "active"))
 			assert.same({}, armed(), "the restore waits no longer")
+			event(E.events.lamp_state({ tv_left = { brightness = "100" } }))
 			event(E.events.lamp_mode(E.tv_lamps, "streaming"))
 			assert.equal(60, e:pre_sync(E.rids.tv_left).brightness, "from before the first stream")
 		end)
 
-		it("drop the state of a lamp that stops streaming in an area the bridge does not know", function()
+		it("end the held period of a lamp that stops streaming in an area the bridge does not know", function()
 			e:lamp_mode(E.rids.desk, true, nil)
 			assert.truthy(e:pre_sync(E.rids.desk))
 			e:lamp_mode(E.rids.desk, false, nil)
 			assert.is_nil(e:pre_sync(E.rids.desk))
+		end)
+
+		it("hold every lamp of an area that turns active, counting only those that stream as streamed", function()
+			event(E.events.area_status("tv", "active"))
+			assert.is_false(e:pre_sync(E.rids.tv_left).streamed, "the area's status comes first (AF10)")
+			assert.is_true(e:held(E.rids.tv_left))
+			event(E.events.lamp_mode({ "tv_left" }, "streaming"))
+			assert.is_true(e:pre_sync(E.rids.tv_left).streamed)
+			assert.is_false(e:pre_sync(E.rids.tv_bar).streamed)
+			assert.is_false(e:held(E.rids.desk))
+			assert.is_false(e:held(nil))
 		end)
 
 		it("settle calls on_lamps_changed once with the lamps, sorted, and then forgets them", function()
@@ -498,35 +551,72 @@ describe("bridge.entertainment", function()
 		end)
 	end)
 
-	describe("the restore", function()
+	-- docs/syncbox-awake-design.md 10.2: the last word (PB1), always sent to
+	-- every lamp that streamed (PB3), after the wait (PB3b).
+	describe("the put-back", function()
 		before_each(function()
 			fetch()
 		end)
 
-		it("waits until no lamp of the area streams, then RESTORE_AFTER_S, then puts back what differs", function()
+		it("waits until no lamp of the area streams, then RESTORE_UNBOUND_S for another app's stream (PB3b)", function()
 			start_tv()
 			event(E.events.area_status("tv", "inactive"))
 			assert.same({}, armed(), "its lamps still stream")
 			event(E.events.lamp_mode({ "tv_strip", "tv_left", "tv_right", "tv_bar" }, "normal"))
 			assert.same({}, armed(), "the floor lamp still streams")
 			event(E.events.lamp_mode({ "floor" }, "normal"))
-			assert.same({ 3000 }, armed())
-			-- Hue's own end state (T7): within the margins, or off and off, nothing goes.
-			event(E.events.lamp_state({
-				tv_left = { brightness = "61.0" },           -- 1 apart: the same
-				tv_right = { x = 0.5, y = 0.5 },             -- off before and after
-				tv_bar = { x = 0.6015, y = 0.3515 },        -- 0.0015 apart: the same
-				floor = { mirek = 303 },                     -- 3 apart: differs
-			}))
+			assert.same({ 12000 }, armed())
 			assert.same({}, puts, "nothing before the timer")
 			fire()
-			assert.equal(1, #puts)
-			assert.same({ on = { on = true }, dimming = { brightness = 45.5 }, color_temperature = { mirek = 300 } },
-				put_for("floor").body)
-			assert.same({ { name = "Living Room TV", count = 1 } }, restored)
+			assert.equal(5, #puts)
 			for _, key in ipairs(E.tv_lamps) do
-				assert.is_nil(e:pre_sync(E.rids[key]), "dropped: " .. key)
+				assert.is_nil(e:pre_sync(E.rids[key]), "its held period is over: " .. key)
 			end
+		end)
+
+		it("waits RESTORE_AFTER_S when a bound box names the area (PB3b)", function()
+			e = new_e({ label_for = function(id) return id == E.area_rids.tv and "Living Room Sync Box" or nil end })
+			fetch()
+			start_tv()
+			stop_tv()
+			assert.same({ 3000 }, armed())
+		end)
+
+		it("counts a box that named the area during its stream as bound, though it no longer says it syncs", function()
+			local syncing = true
+			e = new_e({ label_for = function(id)
+				return syncing and id == E.area_rids.tv and "Living Room Sync Box" or nil
+			end })
+			fetch()
+			start_tv()
+			syncing = false  -- Control4's stop: the box says so before the area stops
+			stop_tv()
+			assert.same({ 3000 }, armed())
+			fire()
+			start_tv()  -- another app now: who streams is asked afresh at each start
+			stop_tv()
+			assert.same({ 12000 }, armed())
+		end)
+
+		it("asks ctx.bound, when given, whether a bound box names the area, syncing or not (PB3b)", function()
+			local bound = { [E.area_rids.tv] = true }
+			e = new_e({ bound = function(id) return bound[id] end })
+			fetch()
+			start_tv()
+			stop_tv()
+			assert.same({ 3000 }, armed())
+			fire()
+			bound = {}
+			start_tv()
+			stop_tv()
+			assert.same({ 12000 }, armed())
+			fire()
+			e = new_e({ bound = function() error("no sync boxes") end })
+			fetch()
+			start_tv()
+			stop_tv()
+			assert.same({ 12000 }, armed())
+			assert.truthy(saw("bound failed"))
 		end)
 
 		it("arms the timer at the stop when the lamps reported normal first", function()
@@ -534,87 +624,276 @@ describe("bridge.entertainment", function()
 			event(E.events.lamp_mode(E.tv_lamps, "normal"))
 			assert.same({}, armed(), "the area still streams")
 			event(E.events.area_status("tv", "inactive"))
-			assert.same({ 3000 }, armed())
+			assert.same({ 12000 }, armed())
 		end)
 
 		it("disarms the timer when a lamp of the area streams again, and arms it afresh after", function()
 			start_tv()
 			stop_tv()
-			assert.same({ 3000 }, armed())
+			assert.same({ 12000 }, armed())
 			event(E.events.lamp_mode({ "tv_left" }, "streaming"))
 			assert.same({}, armed())
 			event(E.events.lamp_mode({ "tv_left" }, "normal"))
-			assert.same({ 3000 }, armed())
+			assert.same({ 12000 }, armed())
 		end)
 
-		it("puts back an off lamp with a bare off, a colour with its xy, a white with its mirek", function()
-			start_tv()
-			stop_tv({
-				tv_strip = { on = true, brightness = "100", x = 0.5, y = 0.4 },
-				tv_left = { on = true, brightness = "100", x = 0.5, y = 0.4 },
-				tv_right = { on = true, brightness = "100", x = 0.5, y = 0.4 },
-				tv_bar = { on = true, brightness = "100", x = 0.5, y = 0.4 },
-				floor = { on = true, brightness = "100", x = 0.5, y = 0.4 },
-			})
-			fire()
-			assert.equal(5, #puts)
-			assert.same({ on = { on = true }, dimming = { brightness = 80 }, color = { xy = { x = 0.3127, y = 0.329 } } },
-				put_for("tv_strip").body)
-			assert.same({ on = { on = true }, dimming = { brightness = 60 }, color_temperature = { mirek = 370 } },
-				put_for("tv_left").body)
-			assert.same({ on = { on = false } }, put_for("tv_right").body)
-			assert.same({ on = { on = true }, dimming = { brightness = 30 }, color = { xy = { x = 0.6, y = 0.35 } } },
-				put_for("tv_bar").body)
-			assert.same(rids_of(E.tv_lamps), { puts[1].rid, puts[2].rid, puts[3].rid, puts[4].rid, puts[5].rid })
-			assert.same({ { name = "Living Room TV", count = 5 } }, restored)
-		end)
-
-		it("never applies what changed during the stream: the lamps go back to their state from before it", function()
-			start_tv()
-			-- A command the bridge stored during the stream [assumed, T3] shows in the model.
-			event(E.events.lamp_state({ tv_left = { brightness = "10" } }))
-			stop_tv({ tv_left = { brightness = "100" } })
-			fire()
-			assert.same({ brightness = 60 }, put_for("tv_left").body.dimming)
-		end)
-
-		it("sends nothing, and calls no on_restored, when every lamp is as it was", function()
+		it("sends every streamed lamp its state from before the sync when nothing was asked (AC57)", function()
 			start_tv()
 			stop_tv()
 			fire()
-			assert.same({}, puts)
-			assert.same({}, restored)
-			assert.is_nil(e:pre_sync(E.rids.tv_left), "dropped all the same")
+			assert.same(rids_of(E.tv_lamps), put_rids(), "though the view already reads it: the lamps show the TV")
+			for _, key in ipairs(E.tv_lamps) do
+				assert.same(BEFORE[key], put_for(key).body, key)
+			end
+			assert.same({ { name = "Living Room TV", count = 5, how = "before" } }, restored)
+			assert.truthy(saw("Lights put back after the sync: Living Room TV (5 lamps, their state from before the sync)"))
 		end)
 
-		it("keeps a lamp shared with another area that still streams until that area stops too", function()
+		it("puts an off lamp back with a bare off though its view reads off (BP: no colour on an off lamp)", function()
+			start_tv()
+			stop_tv()
+			fire()
+			assert.same({ on = { on = false } }, put_for("tv_right").body)
+		end)
+
+		it("sends what was asked during the stream: a Control4 command and a Hue change, the later field by field (PB1, PB6)",
+			function()
+			start_tv()
+			-- A PUT to a streaming lamp changes only the view (AF10); its echo or a Hue app change land the same way.
+			event(E.events.lamp_state({ tv_left = { brightness = "10" } }))       -- the Hue app
+			event(E.events.lamp_state({ tv_left = { x = 0.5, y = 0.4 } }))         -- a Control4 colour, its echo
+			event(E.events.lamp_state({ tv_bar = { on = false } }))                 -- Goodnight from a Hue switch
+			event(E.events.lamp_state({ tv_right = { on = true, brightness = "40" } }))
+			stop_tv()
+			fire()
+			assert.same({ on = { on = true }, dimming = { brightness = 10 }, color = { xy = { x = 0.5, y = 0.4 } } },
+				put_for("tv_left").body, "the brightness of the one, the colour of the other")
+			assert.same({ on = { on = false } }, put_for("tv_bar").body)
+			assert.same({ on = { on = true }, dimming = { brightness = 40 }, color_temperature = { mirek = 250 } },
+				put_for("tv_right").body)
+			assert.same(BEFORE.floor, put_for("floor").body, "a lamp nothing was asked of: its state from before")
+			assert.same({ { name = "Living Room TV", count = 5, how = "mixed" } }, restored)
+		end)
+
+		it("says what was asked when every lamp got a word from during the sync (AC79)", function()
+			start_tv()
+			event(E.events.lamp_state({ tv_strip = { brightness = "1" }, tv_left = { brightness = "1" },
+				tv_right = { on = true, brightness = "1" }, tv_bar = { brightness = "1" }, floor = { brightness = "1" } }))
+			stop_tv()
+			fire()
+			assert.same({ { name = "Living Room TV", count = 5, how = "asked" } }, restored)
+		end)
+
+		it("sends a scene recalled during the stream back lamp by lamp (PB14)", function()
+			start_tv()
+			-- The scene's recall lands in the view of each of its lamps.
+			event(E.events.lamp_state({ tv_strip = { on = true, brightness = "50", x = 0.2, y = 0.3 },
+				tv_left = { on = true, brightness = "50", mirek = 450 }, floor = { on = false } }))
+			stop_tv()
+			fire()
+			assert.same({ on = { on = true }, dimming = { brightness = 50 }, color = { xy = { x = 0.2, y = 0.3 } } },
+				put_for("tv_strip").body)
+			assert.same({ on = { on = true }, dimming = { brightness = 50 }, color_temperature = { mirek = 450 } },
+				put_for("tv_left").body)
+			assert.same({ on = { on = false } }, put_for("floor").body)
+		end)
+
+		it("leaves a lamp of the area that never streamed untouched (PB3)", function()
+			event(E.events.area_status("tv", "active"))
+			event(E.events.lamp_mode({ "tv_strip", "tv_left", "tv_right", "floor" }, "streaming"))
+			-- The bar was unreachable: it never streamed, and a command it obeyed stands.
+			event(E.events.lamp_state({ tv_bar = { brightness = "90" } }))
+			stop_tv()
+			fire()
+			assert.is_nil(put_for("tv_bar"))
+			assert.equal(4, #puts)
+			assert.is_nil(e:pre_sync(E.rids.tv_bar), "its held period ends all the same")
+		end)
+
+		it("drops the put-back of a lamp its view changed after it read normal: the change reached it (PB13)", function()
+			start_tv()
+			stop_tv()
+			event(E.events.lamp_state({ tv_left = { on = false } }))  -- Goodnight as the sync ends
+			event(E.events.lamp_state({ floor = { brightness = "70", mirek = 200 } }))  -- a scene then
+			fire()
+			assert.is_nil(put_for("tv_left"))
+			assert.is_nil(put_for("floor"))
+			assert.equal(3, #puts)
+			assert.truthy(saw("changed after it left the sync: the change reached the lamp, which is not put back"))
+			assert.is_nil(e:pre_sync(E.rids.tv_left), "its held period ends")
+		end)
+
+		it("counts what the normal report carries as the view at the report, not a later change", function()
+			start_tv()
+			event(E.events.area_status("tv", "inactive"))
+			local c = decode(E.events.lamp_mode({ "tv_left" }, "normal"))[1]
+			c.data[1].dimming = { brightness = 25 }
+			lights_take(c)
+			e:on_container(c)
+			event(E.events.lamp_mode({ "tv_strip", "tv_right", "tv_bar", "floor" }, "normal"))
+			fire()
+			assert.same({ brightness = 25 }, put_for("tv_left").body.dimming)
+		end)
+
+		it("puts the lamp back after the late echo of a Control4 PUT sent while it streamed (PB13)", function()
+			local inflight = {}
+			e = new_e({ queued = function(rid) return nil, inflight[rid] end })
+			fetch()
+			start_tv()
+			inflight[E.rids.tv_left] = { brightness = 20 }
+			stop_tv()
+			inflight[E.rids.tv_left] = nil
+			e:sent(E.rids.tv_left, { dimming = { brightness = 20 } })
+			event(E.events.lamp_state({ tv_left = { brightness = "20" } }))  -- the echo, after the normal report
+			fire()
+			assert.same({ brightness = 20 }, put_for("tv_left").body.dimming, "the command reached only the view")
+			event(E.events.lamp_state({ tv_left = { brightness = "33" } }))
+			assert.is_false(saw("changed after it left the sync"), "its held period is over")
+		end)
+
+		it("drops the put-back for a Control4 command still pending at the normal report: it reaches the lamp", function()
+			local pending = {}
+			e = new_e({ queued = function(rid) return pending[rid], nil end })
+			fetch()
+			start_tv()
+			pending[E.rids.tv_left] = { brightness = 20 }
+			stop_tv()
+			pending[E.rids.tv_left] = nil
+			event(E.events.lamp_state({ tv_left = { brightness = "20" } }))
+			fire()
+			assert.is_nil(put_for("tv_left"))
+		end)
+
+		describe("with Hue's own end state (HUE_END_STATE, AM15)", function()
+			local clock
+
+			before_each(function()
+				entertainment.HUE_END_STATE = true
+				clock = 1000
+				e = new_e({ now = function() return clock end })
+				fetch()
+			end)
+
+			after_each(function()
+				entertainment.HUE_END_STATE = false
+			end)
+
+			it("takes the last word from the view at the normal report; a change in RESTORE_AFTER_S is no word", function()
+				start_tv()
+				event(E.events.lamp_state({ tv_left = { brightness = "10" } }))
+				stop_tv()
+				clock = clock + 2
+				event(E.events.lamp_state({ tv_left = { brightness = "100" }, floor = { on = false } }))  -- Hue's end state
+				fire()
+				assert.same({ brightness = 10 }, put_for("tv_left").body.dimming, "what was asked during the sync")
+				assert.same(BEFORE.floor, put_for("floor").body)
+			end)
+
+			it("drops the put-back for a change after RESTORE_AFTER_S, and a Control4 PUT still wins", function()
+				local pending = {}
+				e = new_e({ now = function() return clock end, queued = function(rid) return pending[rid], nil end })
+				fetch()
+				start_tv()
+				stop_tv()
+				clock = clock + 3
+				event(E.events.lamp_state({ floor = { on = false } }))
+				pending[E.rids.tv_left] = { brightness = 5 }
+				fire()
+				assert.is_nil(put_for("floor"))
+				assert.same({ brightness = 5 }, put_for("tv_left").body.dimming)
+			end)
+		end)
+
+		it("puts a Control4 PUT still queued or in flight over the view, the pending one last (PB1)", function()
+			local q = {}
+			e = new_e({ queued = function(rid)
+				local entry = q[rid]
+				if entry then return entry.pending, entry.inflight end
+			end })
+			fetch()
+			start_tv()
+			stop_tv()
+			q[E.rids.tv_left] = { inflight = { brightness = 20, mirek = 250 }, pending = { brightness = 0 } }
+			q[E.rids.tv_bar] = { inflight = { x = 0.1, y = 0.2 } }
+			q[E.rids.tv_right] = { pending = { on = true } }
+			q[E.rids.floor] = { pending = { dim = "up", rate = 5000 } }
+			fire()
+			assert.same({ on = { on = false } }, put_for("tv_left").body, "the pending off over the colour in flight")
+			assert.same({ on = { on = true }, dimming = { brightness = 30 }, color = { xy = { x = 0.1, y = 0.2 } } },
+				put_for("tv_bar").body)
+			assert.same({ on = { on = true }, dimming = { brightness = 100 }, color_temperature = { mirek = 250 } },
+				put_for("tv_right").body, "on at the view's own level")
+			assert.same(BEFORE.floor, put_for("floor").body, "a relative dim's end is unknown: nothing over the view")
+		end)
+
+		it("puts an answered Control4 PUT over the view until its echo, for PUT_SETTLE_S at most (PB1)", function()
+			local clock = 1000
+			e = new_e({ now = function() return clock end })
+			fetch()
+			start_tv()
+			assert.is_true(e:sent(E.rids.tv_left, { on = { on = true }, dimming = { brightness = 15 } }))
+			assert.is_true(e:sent(E.rids.tv_bar, { color = { xy = { x = 0.1, y = 0.1 } } }))
+			assert.is_true(e:sent(E.rids.floor, { dimming = { brightness = 5 } }))
+			assert.is_false(e:sent(E.rids.desk, { dimming = { brightness = 5 } }), "a lamp no sync holds")
+			assert.is_false(e:sent(E.rids.tv_left, {}), "nothing to keep")
+			event(E.events.lamp_state({ tv_bar = { brightness = "70" } }))  -- an echo: the view has the word now
+			stop_tv()
+			local body = e:body(E.rids.tv_left)
+			assert.same({ brightness = 15 }, body.dimming, "e:body: what the put-back would send now")
+			clock = clock + 2
+			fire()
+			assert.same({ brightness = 15 }, put_for("tv_left").body.dimming, "no echo within 3 s yet")
+			assert.same({ on = { on = true }, dimming = { brightness = 70 }, color = { xy = { x = 0.6, y = 0.35 } } },
+				put_for("tv_bar").body, "the echo brought the view: the record is gone")
+			puts = {}
+			start_tv()
+			e:sent(E.rids.floor, { dimming = { brightness = 5 } })
+			stop_tv()
+			clock = clock + 3
+			fire()
+			assert.same({ brightness = 45.5 }, put_for("floor").body.dimming, "older than PUT_SETTLE_S: the view")
+		end)
+
+		it("keeps a lamp shared with another area that still streams until that area stops too (PB8)", function()
 			start_tv()
 			event(E.events.area_status("office", "active"))
 			event(E.events.lamp_mode({ "desk", "shelf" }, "streaming"))
 			event(E.events.area_status("tv", "inactive"))
 			event(E.events.lamp_mode({ "tv_strip", "tv_left", "tv_right", "tv_bar" }, "normal"))
-			assert.same({ 3000 }, armed(), "the floor lamp streams for the Office: it does not hold the TV's restore")
-			event(E.events.lamp_state({ tv_left = { brightness = "100" }, floor = { brightness = "100" } }))
+			assert.same({ 12000 }, armed(), "the floor lamp streams for the Office: it does not hold the TV's restore")
+			event(E.events.lamp_state({ floor = { brightness = "100" } }))  -- asked of it during its stream
 			fire()
-			assert.same({ E.rids.tv_left }, { puts[1].rid })
-			assert.equal(1, #puts, "not the floor lamp")
-			assert.equal(45.5, e:pre_sync(E.rids.floor).brightness, "kept for the Office's restore")
+			assert.same(rids_of({ "tv_strip", "tv_left", "tv_right", "tv_bar" }), put_rids(), "not the floor lamp")
+			assert.equal(45.5, e:pre_sync(E.rids.floor).brightness, "kept for the Office's put-back")
 			event(E.events.area_status("office", "inactive"))
 			event(E.events.lamp_mode(E.office_lamps, "normal"))
-			event(E.events.lamp_state({ floor = { brightness = "100" }, desk = { on = true } }))
 			fire()
-			assert.same({ dimming = { brightness = 45.5 }, color_temperature = { mirek = 300 }, on = { on = true } },
-				put_for("floor").body)
-			assert.same({ on = { on = false } }, put_for("desk").body)
-			assert.same({ { name = "Living Room TV", count = 1 }, { name = "Office", count = 2 } }, restored)
+			assert.same({ dimming = { brightness = 100 }, color_temperature = { mirek = 300 }, on = { on = true } },
+				put_for("floor").body, "put back once, with its last word then")
+			assert.same(BEFORE.desk, put_for("desk").body)
+			assert.same({ { name = "Living Room TV", count = 4, how = "before" },
+				{ name = "Office", count = 3, how = "mixed" } }, restored)
 			assert.is_nil(e:pre_sync(E.rids.floor))
 		end)
 
-		it("drops the pre-sync states without a PUT when After A Sync Ends is As Hue decides", function()
+		it("sends a streamed lamp with no model its capture, logged, and one with neither nothing (PB4)", function()
+			start_tv()
+			stop_tv()
+			lights.models[E.rids.tv_left] = nil
+			e.pre[E.rids.tv_bar] = nil
+			lights.models[E.rids.tv_bar] = nil
+			fire()
+			assert.same(BEFORE.tv_left, put_for("tv_left").body)
+			assert.truthy(saw("has no model at the put-back: its state from before the sync goes"))
+			assert.is_nil(put_for("tv_bar"))
+			assert.equal(4, #puts)
+		end)
+
+		it("drops the captures without a PUT when After A Sync Ends is As Hue decides (PB5)", function()
 			after = "As Hue decides"
 			start_tv()
-			assert.truthy(e:pre_sync(E.rids.tv_left), "kept while the stream runs")
-			stop_tv({ tv_left = { brightness = "100" } })
+			assert.truthy(e:pre_sync(E.rids.tv_left), "held while the stream runs")
+			stop_tv()
 			assert.same({}, armed(), "no restore waits")
 			fire()
 			assert.same({}, puts)
@@ -625,7 +904,7 @@ describe("bridge.entertainment", function()
 
 		it("reads After A Sync Ends again when the timer fires", function()
 			start_tv()
-			stop_tv({ tv_left = { brightness = "100" } })
+			stop_tv()
 			after = "As Hue decides"
 			fire()
 			assert.same({}, puts)
@@ -639,85 +918,282 @@ describe("bridge.entertainment", function()
 			end })
 			fetch()
 			start_tv()
-			stop_tv({ tv_left = { brightness = "100" }, tv_bar = { brightness = "100" } })
+			stop_tv()
 			fire()
-			assert.equal(2, #puts)
-			assert.same({ { name = "Living Room TV", count = 1 } }, restored)
+			assert.equal(5, #puts)
+			assert.same({ { name = "Living Room TV", count = 4, how = "before" } }, restored)
 			put_for("tv_bar").done({ ok = false, err = "HTTP 503" })
 			assert.truthy(saw("putting " .. E.rids.tv_bar .. " back after the sync failed: HTTP 503"))
 		end)
 
-		it("survives a put_back or an on_stream that raises", function()
-			e = new_e({ put_back = function() error("boom") end, on_stream = function() error("bang") end })
+		it("survives a put_back, an on_stream or a queued that raises", function()
+			e = new_e({ put_back = function() error("boom") end, on_stream = function() error("bang") end,
+				queued = function() error("bump") end })
 			fetch()
 			start_tv()
-			stop_tv({ tv_left = { brightness = "100" } })
+			stop_tv()
 			fire()
 			assert.same({}, restored)
 			assert.truthy(saw("on_stream failed"))
 			assert.truthy(saw("put_back failed for " .. E.rids.tv_left))
+			assert.truthy(saw("queued failed"))
 		end)
 
 		it("stop() cancels the waiting restores", function()
 			start_tv()
-			stop_tv({ tv_left = { brightness = "100" } })
-			assert.same({ 3000 }, armed())
+			stop_tv()
+			assert.same({ 12000 }, armed())
 			e:stop()
 			assert.same({}, armed())
 		end)
+
+		it("holds a lamp that streams at the first fetch after a reload, and puts it back at its stop (PB10)", function()
+			for _, key in ipairs(E.tv_lamps) do
+				lights.models[E.rids[key]].streaming = true
+			end
+			lights.models[E.rids.tv_bar].streaming = false  -- reads normal at the first fetch
+			lights.models[E.rids.tv_left].brightness = 12   -- what was asked before the reload, in the view
+			e = new_e()
+			answers[CONFIG_PATH] = configuration({ tv = "active" })
+			fetch()
+			assert.same({ "first_sight", true }, { e:pre_sync(E.rids.tv_left).source, e:pre_sync(E.rids.tv_left).streamed })
+			assert.is_false(e:pre_sync(E.rids.tv_bar).streamed)
+			stop_tv()
+			fire()
+			assert.same({ brightness = 12 }, put_for("tv_left").body.dimming, "exact: the bridge kept its view")
+			assert.is_nil(put_for("tv_bar"), "a lamp that read normal at the first fetch is never put back")
+		end)
 	end)
 
-	describe("differs()", function()
-		local differs
+	-- PB3, N2: a gradient lamp's points and an effect.
+	describe("a gradient lamp or an effect (PB3, N2)", function()
+		local POINTS = { { x = 0.1, y = 0.2 }, { x = 0.5, y = 0.4 }, { x = 0.3, y = 0.3 } }
+
+		local function body_points()
+			local out = {}
+			for i, p in ipairs(POINTS) do
+				out[i] = { color = { xy = { x = p.x, y = p.y } } }
+			end
+			return out
+		end
 
 		before_each(function()
-			differs = entertainment.differs
+			local strip = lights.models[E.rids.tv_strip]
+			strip.gradient, strip.gradient_mode = copy(POINTS), "interpolated_palette"
+			lights.models[E.rids.tv_bar].effect = "candle"
+			lights.models[E.rids.tv_left].effect = "no_effect"
+			fetch()
 		end)
 
-		it("is true when on differs, and never for two off states", function()
-			assert.is_true(differs({ on = true }, { on = false }))
-			assert.is_true(differs({ on = false }, { on = true }))
-			assert.is_false(differs({ on = false, brightness = 10, color_mode = "xy", x = 0.1, y = 0.1 },
-				{ on = false, brightness = 90, color_mode = "ct", mirek = 400 }))
+		it("carries the points and the effect while nothing was asked of the lamp's colour", function()
+			start_tv()
+			event(E.events.lamp_state({ tv_strip = { brightness = "40" } }))  -- a level asked: still its own colours
+			stop_tv()
+			fire()
+			assert.same({ on = { on = true }, dimming = { brightness = 40 }, color = { xy = { x = 0.3127, y = 0.329 } },
+				gradient = { points = body_points(), mode = "interpolated_palette" } }, put_for("tv_strip").body)
+			assert.same({ on = { on = true }, dimming = { brightness = 30 }, color = { xy = { x = 0.6, y = 0.35 } },
+				effects = { effect = "candle" } }, put_for("tv_bar").body)
+			assert.is_nil(put_for("tv_left").body.effects, "no effect runs: none is sent")
+			assert.equal("mixed", restored[1].how, "the strip's level was asked, the rest is from before the sync")
 		end)
 
-		it("is true for a brightness more than 1 apart while both are on", function()
-			assert.is_false(differs({ on = true, brightness = 50 }, { on = true, brightness = 51 }))
-			assert.is_false(differs({ on = true, brightness = 50 }, { on = true, brightness = 49 }))
-			assert.is_true(differs({ on = true, brightness = 50 }, { on = true, brightness = 51.5 }))
-			assert.is_false(differs({ on = true, brightness = 50 }, { on = true }), "an unknown level is no difference")
+		it("sends a colour asked during the sync alone: no points, no effect", function()
+			start_tv()
+			event(E.events.lamp_state({ tv_strip = { x = 0.6, y = 0.3 }, tv_bar = { mirek = 300 } }))
+			stop_tv()
+			fire()
+			assert.same({ on = { on = true }, dimming = { brightness = 80 }, color = { xy = { x = 0.6, y = 0.3 } } },
+				put_for("tv_strip").body)
+			assert.same({ on = { on = true }, dimming = { brightness = 30 }, color_temperature = { mirek = 300 } },
+				put_for("tv_bar").body)
 		end)
 
-		it("is true for another colour mode, xy more than 0.002 apart, mirek more than 2 apart", function()
-			local xy = { on = true, brightness = 50, color_mode = "xy", x = 0.3, y = 0.3 }
-			local ct = { on = true, brightness = 50, color_mode = "ct", mirek = 300 }
-			assert.is_true(differs(xy, ct))
-			assert.is_true(differs(ct, xy))
-			assert.is_false(differs(xy, { on = true, brightness = 50, color_mode = "xy", x = 0.3019, y = 0.2981 }))
-			assert.is_true(differs(xy, { on = true, brightness = 50, color_mode = "xy", x = 0.3021, y = 0.3 }))
-			assert.is_true(differs(xy, { on = true, brightness = 50, color_mode = "xy", x = 0.3, y = 0.297 }))
-			assert.is_false(differs(ct, { on = true, brightness = 50, color_mode = "ct", mirek = 302 }))
-			assert.is_true(differs(ct, { on = true, brightness = 50, color_mode = "ct", mirek = 297 }))
+		it("sends a gradient or an effect asked during the sync as the view holds it", function()
+			start_tv()
+			lights.models[E.rids.tv_strip].x = 0.2  -- a gradient scene moves the colour with its points
+			lights.models[E.rids.tv_strip].gradient = { { x = 0.2, y = 0.2 }, { x = 0.7, y = 0.3 } }
+			e:lamp_changed(E.rids.tv_strip, { "x", "gradient" })
+			lights.models[E.rids.tv_left].effect = "fire"
+			lights.models[E.rids.tv_left].mirek = 200
+			stop_tv()
+			fire()
+			assert.same({ points = { { color = { xy = { x = 0.2, y = 0.2 } } }, { color = { xy = { x = 0.7, y = 0.3 } } } },
+				mode = "interpolated_palette" }, put_for("tv_strip").body.gradient)
+			assert.same({ effect = "fire" }, put_for("tv_left").body.effects)
 		end)
 
-		it("has nothing to compare without a known on state, or a colour mode, or a table", function()
-			assert.is_false(differs({ brightness = 10 }, { on = true, brightness = 90 }))
-			assert.is_false(differs({ on = true, brightness = 50 }, { on = true, brightness = 50, color_mode = "ct",
-				mirek = 400 }), "a white-only lamp's colour is not compared")
-			assert.is_false(differs(nil, { on = true }))
-			assert.is_false(differs({ on = true }, nil))
+		it("drops the points for a Control4 colour still in flight, and sends nothing of them with an off", function()
+			local q = {}
+			e = new_e({ queued = function(rid) return nil, q[rid] end })
+			fetch()
+			start_tv()
+			stop_tv()
+			q[E.rids.tv_strip] = { x = 0.4, y = 0.4 }
+			q[E.rids.tv_bar] = { on = false }
+			fire()
+			assert.is_nil(put_for("tv_strip").body.gradient)
+			assert.same({ on = { on = false } }, put_for("tv_bar").body)
 		end)
 	end)
 
-	describe("body()", function()
+	-- PB1, N1: the restore reads the view with one GET first (AM26 chooses).
+	describe("with RESTORE_FETCH", function()
+		local taken
+
+		-- The light collection as the bridge gives it, the TV Left asked for 10 % meanwhile.
+		local function light_answer(changes_by_key)
+			local body = decode(E.light)
+			for _, item in ipairs(body.data) do
+				for key, fields in pairs(changes_by_key or {}) do
+					if item.id == E.rids[key] then
+						for k, v in pairs(fields) do item[k] = v end
+					end
+				end
+			end
+			return { ok = true, code = 200, json = body }
+		end
+
+		before_each(function()
+			entertainment.RESTORE_FETCH = true
+			taken = {}
+			lights.on_container = function(_, container)
+				taken[#taken + 1] = container
+				lights_take(container)
+			end
+			fetch()
+		end)
+
+		after_each(function()
+			entertainment.RESTORE_FETCH = false
+		end)
+
+		it("GETs the lights once and sends what it reads, a Control4 PUT in flight on top", function()
+			local q = {}
+			e = new_e({ queued = function(rid) return nil, q[rid] end })
+			fetch()
+			start_tv()
+			stop_tv()
+			answers[LIGHT_PATH] = light_answer({ tv_left = { dimming = { brightness = 10 } },
+				tv_bar = { on = { on = false } } })
+			q[E.rids.floor] = { brightness = 77 }
+			requests = {}
+			fire()
+			assert.same({ "GET " .. LIGHT_PATH }, requests, "one GET for the whole area")
+			assert.same({ brightness = 10 }, put_for("tv_left").body.dimming, "a Hue-side change no event reported")
+			assert.same({ on = { on = false } }, put_for("tv_bar").body)
+			assert.same({ brightness = 77 }, put_for("floor").body.dimming)
+			assert.equal(5, #puts)
+		end)
+
+		it("hands the area's lamps of the GET to the lights module, with no PB13 on them (PB6b)", function()
+			start_tv()
+			stop_tv()
+			answers[LIGHT_PATH] = light_answer({ tv_left = { dimming = { brightness = 10 } } })
+			fire()
+			assert.equal(1, #taken)
+			assert.equal("update", taken[1].type)
+			assert.equal(5, #taken[1].data, "only the area's lamps")
+			assert.equal(10, lights.models[E.rids.tv_left].brightness, "the device hears the view")
+			assert.is_false(saw("changed after it left the sync"))
+			assert.equal(5, #puts)
+		end)
+
+		it("keeps the lamps held while its GET is out, and sends nothing for a GET answered after stop()", function()
+			local held_cb
+			e = new_e({ http = function(req, cb)
+				if req.path == LIGHT_PATH then
+					held_cb = cb
+					return
+				end
+				return http(req, cb)
+			end })
+			fetch()
+			start_tv()
+			stop_tv()
+			fire()
+			assert.truthy(held_cb, "the GET is out")
+			e:lamp_mode(E.rids.tv_left, false, nil)
+			assert.truthy(e:pre_sync(E.rids.tv_left), "covered by the restore whose GET is out")
+			held_cb(light_answer())
+			assert.equal(5, #puts)
+			puts, held_cb = {}, nil
+			start_tv()
+			stop_tv()
+			fire()
+			e:stop()
+			held_cb(light_answer())
+			assert.same({}, puts, "the driver is going away")
+		end)
+
+		it("sends what the lights module knows when the GET fails, and skips a lamp the GET shows streaming", function()
+			start_tv()
+			stop_tv()
+			answers[LIGHT_PATH] = { ok = false, err = "timeout" }
+			fire()
+			assert.truthy(saw("GET " .. LIGHT_PATH .. " before the put-back: timeout"))
+			assert.equal(5, #puts)
+			puts = {}
+			start_tv()
+			stop_tv()
+			answers[LIGHT_PATH] = light_answer({ tv_left = { mode = "streaming" } })
+			lights.on_container = nil
+			fire()
+			assert.is_nil(put_for("tv_left"), "it streams again")
+			assert.equal(4, #puts)
+			assert.truthy(e:pre_sync(E.rids.tv_left), "still held")
+		end)
+	end)
+
+	-- PB12-F (N3; AM26 chooses): the driver refuses a command at a held lamp and keeps it here.
+	describe("with KEEP_COMMANDS (PB12-F)", function()
+		before_each(function()
+			fetch()
+		end)
+
+		after_each(function()
+			entertainment.KEEP_COMMANDS = false
+		end)
+
+		it("keeps nothing while KEEP_COMMANDS is off, or for a lamp that is not held, or under As Hue decides", function()
+			start_tv()
+			assert.is_false(e:keep_command(E.rids.tv_left, { brightness = 5 }))
+			entertainment.KEEP_COMMANDS = true
+			assert.is_false(e:keep_command(E.rids.desk, { brightness = 5 }), "no sync holds it")
+			assert.is_false(e:keep_command("a/b", { brightness = 5 }))
+			assert.is_false(e:keep_command(E.rids.tv_left, nil))
+			after = "As Hue decides"
+			assert.is_false(e:keep_command(E.rids.tv_left, { brightness = 5 }))
+		end)
+
+		it("merges the kept commands over the view, field by field, the later winning", function()
+			entertainment.KEEP_COMMANDS = true
+			start_tv()
+			assert.is_true(e:keep_command(E.rids.tv_left, { brightness = 0 }))
+			assert.is_true(e:keep_command(E.rids.tv_left, { on = true }))
+			assert.is_true(e:keep_command(E.rids.tv_left, { x = 0.3, y = 0.3 }))
+			event(E.events.lamp_state({ tv_left = { brightness = "35" } }))  -- the Hue app, in the view
+			assert.is_true(e:keep_command(E.rids.tv_bar, { brightness = 0 }))
+			assert.is_true(e:keep_command(E.rids.floor, { dim = "stop", level = 12 }))
+			stop_tv()
+			fire()
+			assert.same({ on = { on = true }, dimming = { brightness = 35 }, color = { xy = { x = 0.3, y = 0.3 } } },
+				put_for("tv_left").body, "on at the view's level, the kept colour")
+			assert.same({ on = { on = false } }, put_for("tv_bar").body)
+			assert.same({ brightness = 12 }, put_for("floor").body.dimming)
+		end)
+	end)
+
+	describe("state_body()", function()
 		local body
 
 		before_each(function()
-			body = entertainment.body
+			body = entertainment.state_body
 		end)
 
-		it("is a bare off for an off state", function()
-			assert.same({ on = { on = false } }, body({ on = false, brightness = 40, color_mode = "xy", x = 0.2, y = 0.2 }))
+		it("is a bare off for an off state, whatever else it carries", function()
+			assert.same({ on = { on = false } }, body({ on = false, brightness = 40, color_mode = "xy", x = 0.2, y = 0.2 },
+				nil, { gradient = { { x = 0.1, y = 0.1 } }, effect = "candle" }))
 		end)
 
 		it("carries on, the brightness and the colour of its mode", function()
@@ -736,6 +1212,16 @@ describe("bridge.entertainment", function()
 					mirek_max = 454 }))
 			assert.same({ mirek = 301 }, body({ on = true, color_mode = "ct", mirek = 300.6 }).color_temperature)
 			assert.same({ on = { on = true } }, body({ on = true, brightness = 0 / 0, color_mode = "xy", x = 0 / 0, y = 0.3 }))
+		end)
+
+		it("carries a gradient's points and mode and an effect that runs, from extras (N2)", function()
+			local b = body({ on = true, brightness = 40 }, nil, { gradient = { { x = 0.1, y = 1.4 }, { x = 0.2, y = 0.3 } },
+				gradient_mode = "random_pixelated", effect = "candle" })
+			assert.same({ points = { { color = { xy = { x = 0.1, y = 1 } } }, { color = { xy = { x = 0.2, y = 0.3 } } } },
+				mode = "random_pixelated" }, b.gradient)
+			assert.same({ effect = "candle" }, b.effects)
+			b = body({ on = true }, nil, { gradient = { { x = 0 / 0, y = 0.1 } }, effect = "no_effect" })
+			assert.same({ on = { on = true } }, b, "a point that is no number drops the gradient; no effect runs")
 		end)
 
 		it("is nil without a known on state", function()
@@ -908,7 +1394,8 @@ describe("bridge.entertainment", function()
 				local model = item.type == "light" and lights.models[item.id] or nil
 				if model then
 					local before = copy(model)
-					hue_model.update(model, item)
+					local changed = hue_model.update(model, item)
+					e:lamp_changed(item.id, changed)
 					if model.streaming == false and before.streaming == true and e:keeps_lamp(item.id, true) then
 						model.streaming = true
 						held[item.id] = true
@@ -975,9 +1462,10 @@ describe("bridge.entertainment", function()
 			e = new_e({
 				keeping = function(id) return keeps[id] == true end,
 				now = function() return clock end,
+				-- A bound box names both areas, so their put-backs wait RESTORE_AFTER_S (PB3b).
 				label_for = function(id)
 					label_asks = label_asks + 1
-					return keeps[id] and "Living Room Sync Box" or nil
+					return (id == E.area_rids.tv or id == E.area_rids.office) and "Living Room Sync Box" or nil
 				end,
 			})
 			fetch()
@@ -1036,8 +1524,8 @@ describe("bridge.entertainment", function()
 			assert.is_nil(e:stream_label(E.rids.tv_left), "the lamp no longer streams")
 			kevent(E.events.lamp_state({ tv_left = { brightness = "100" } }))
 			fire()
-			assert.equal(1, #puts)
-			assert.same({ brightness = 60 }, put_for("tv_left").body.dimming)
+			assert.equal(4, #puts, "every lamp that streamed but the one a change reached after it (PB13)")
+			assert.is_nil(put_for("tv_left"))
 		end)
 
 		it("releases the lamps, tells on_lamps_changed and arms the put-back when the box ends keeping", function()
@@ -1056,8 +1544,8 @@ describe("bridge.entertainment", function()
 			assert.same({ 3000 }, armed(), "the cap's timer cancelled, the put-back armed RESTORE_AFTER_S later")
 			kevent(E.events.lamp_state({ tv_left = { brightness = "100" }, floor = { mirek = 303 } }))
 			fire()
-			assert.equal(2, #puts)
-			assert.same({ { name = "Living Room TV", count = 2 } }, restored)
+			assert.equal(3, #puts, "the two the changes reached after the keep are not put back (PB13)")
+			assert.same({ { name = "Living Room TV", count = 3, how = "before" } }, restored)
 		end)
 
 		it("ends at the cap whatever the box says: its timer, then the put-back", function()
@@ -1201,7 +1689,7 @@ describe("bridge.entertainment", function()
 			for _, key in ipairs(E.tv_lamps) do
 				assert.is_false(e:is_streaming(E.rids[key]), key)
 			end
-			assert.same({ 3000 }, armed(), "the put-back armed")
+			assert.same({ 12000 }, armed(), "the put-back armed; no box names the area here")
 		end)
 
 		it("does not put the lamps back for a flap, and not flip them: the stream returns within the keep", function()
@@ -1339,7 +1827,7 @@ describe("bridge.entertainment", function()
 			event(E.events.area_status("tv", "inactive"))
 			assert.is_false(e:kept(E.area_rids.tv))
 			assert.is_true(saw("keeping failed"))
-			assert.same({ 3000 }, armed(), "the put-back as today")
+			assert.same({ 12000 }, armed(), "the put-back as today; no box names the area here")
 			e = new_e()
 			fetch()
 			event(E.events.area_status("tv", "active"))
@@ -1463,8 +1951,9 @@ describe("bridge.entertainment", function()
 			assert.same({ 3000 }, armed())
 			lights_event(E.events.lamp_state({ tv_left = { brightness = "100" } }))
 			fire()
-			assert.equal(1, #puts)
-			assert.same({ brightness = 60 }, put_for("tv_left").body.dimming)
+			assert.equal(4, #puts, "every lamp that streamed but the one a change reached after it (PB13)")
+			assert.is_nil(put_for("tv_left"))
+			assert.same({ on = { on = false } }, put_for("tv_right").body)
 		end)
 
 		it("ends at the cap when the box never says false", function()
@@ -1504,6 +1993,12 @@ describe("bridge.entertainment", function()
 			assert.equal("Sync stopped: Living Room TV", entertainment.stopped_text(area))
 			assert.equal("Lights put back after the sync: Living Room TV (5 lamps)", entertainment.restored_text(area, 5))
 			assert.equal("Lights put back after the sync: Living Room TV (1 lamp)", entertainment.restored_text(area, 1))
+			assert.equal("Lights put back after the sync: Living Room TV (5 lamps, their state from before the sync)",
+				entertainment.restored_text(area, 5, "before"))
+			assert.equal("Lights put back after the sync: Living Room TV (1 lamp, what was asked during the sync)",
+				entertainment.restored_text(area, 1, "asked"))
+			assert.equal("Lights put back after the sync: Living Room TV (2 lamps, what was asked during the sync, or "
+				.. "their state from before it)", entertainment.restored_text(area, 2, "mixed"))
 		end)
 	end)
 end)

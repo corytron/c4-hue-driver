@@ -100,7 +100,8 @@ describe("bridge.hue_model", function()
 			local l = hue_model.light(light_items[F.rids.living])
 			local expected = { rid = 1, id_v1 = 1, device_rid = 1, service_id = 1, name = 1, archetype = 1, on = 1,
 				brightness = 1, min_dim = 1, has_color = 1, x = 1, y = 1, gamut = 1, has_cct = 1, mirek = 1,
-				mirek_valid = 1, mirek_min = 1, mirek_max = 1, color_mode = 1, streaming = 1 }
+				mirek_valid = 1, mirek_min = 1, mirek_max = 1, color_mode = 1, streaming = 1, gradient = 1, gradient_mode = 1,
+				effect = 1 }
 			for k in pairs(l) do
 				assert.truthy(expected[k], "unexpected field " .. k)
 			end
@@ -199,6 +200,82 @@ describe("bridge.hue_model", function()
 			local l = hue_model.light(light_items[F.rids.living])
 			assert.same({ "name" }, hue_model.update(l, { metadata = { name = "Lounge Lamp" } }))
 			assert.equal("Lounge Lamp", l.name)
+		end)
+	end)
+
+	-- #602 (docs/syncbox-awake-design.md PB3, N2): a gradient lamp's points and
+	-- its effect, read only for the put-back after a sync. The shapes are the
+	-- community models' [assumed until AM26 records the house strip]; the
+	-- fixture's lights carry `effects` as the house bridge reports it.
+	describe("gradient and effect (#602)", function()
+		local function strip(points, mode)
+			return { id = "5c6d7e8f-0000-4000-8000-0000000000aa", on = { on = true }, dimming = { brightness = 50 },
+				color = { xy = { x = 0.3, y = 0.3 } }, mode = "normal",
+				gradient = { points = points, mode = mode, points_capable = 5, pixel_count = 16 } }
+		end
+
+		local function pts(...)
+			local out = {}
+			for i, xy in ipairs({ ... }) do
+				out[i] = { color = { xy = { x = xy[1], y = xy[2] } } }
+			end
+			return out
+		end
+
+		it("reads a gradient's points as { x, y } and its mode", function()
+			local l = hue_model.light(strip(pts({ 0.1, 0.2 }, { 0.3, 0.4 }, { 0.5, 0.4 }), "interpolated_palette"))
+			assert.same({ { x = 0.1, y = 0.2 }, { x = 0.3, y = 0.4 }, { x = 0.5, y = 0.4 } }, l.gradient)
+			assert.equal("interpolated_palette", l.gradient_mode)
+			assert.equal(0.3, l.x, "the colour stays the light's own")
+		end)
+
+		it("has no gradient for a lamp without one, or with an empty list of points", function()
+			assert.is_nil(hue_model.light(light_items[F.rids.living]).gradient)
+			local l = hue_model.light(strip({}))
+			assert.is_nil(l.gradient)
+			assert.is_nil(l.gradient_mode)
+		end)
+
+		it("reports a gradient change after the gamut, clears it with an empty list, and ignores junk", function()
+			local l = hue_model.light(strip(pts({ 0.1, 0.2 }, { 0.3, 0.4 })))
+			assert.same({ "gradient" }, hue_model.update(l, { gradient = { points = pts({ 0.6, 0.3 }, { 0.2, 0.7 }) } }))
+			assert.same({ { x = 0.6, y = 0.3 }, { x = 0.2, y = 0.7 } }, l.gradient)
+			assert.same({}, hue_model.update(l, { gradient = { points = { { color = {} } } } }), "a point without xy")
+			assert.same({}, hue_model.update(l, { gradient = { points = "x" } }))
+			assert.same({}, hue_model.update(l, { gradient = { points = { a = 1 } } }), "no list")
+			local many = {}
+			for i = 1, hue_model.GRADIENT_MAX + 1 do many[i] = { color = { xy = { x = 0.1, y = 0.1 } } } end
+			assert.same({}, hue_model.update(l, { gradient = { points = many } }), "more points than any lamp has")
+			assert.equal(2, #l.gradient)
+			assert.same({ "gradient" }, hue_model.update(l, { gradient = { points = {} } }))
+			assert.is_nil(l.gradient)
+			assert.same({ "on", "gradient" }, hue_model.update(l, { on = { on = false },
+				gradient = { mode = "random_pixelated" } }))
+			assert.equal("random_pixelated", l.gradient_mode)
+			assert.same({}, hue_model.update(l, { gradient = { mode = "no spaces/please" } }), "a mode that is no word")
+		end)
+
+		it("reads the effect from effects.status, else effects_v2.status.effect, and reports it last", function()
+			local l = hue_model.light(light_items[F.rids.living])
+			assert.equal("no_effect", l.effect, "the fixture's lamp runs none")
+			assert.same({ "effect" }, hue_model.update(l, { effects = { status = "candle" } }))
+			assert.equal("candle", l.effect)
+			assert.same({ "effect" }, hue_model.update(l, { effects_v2 = { status = { effect = "fire" } } }))
+			assert.equal("fire", l.effect)
+			assert.same({ "brightness", "gamut", "gradient", "effect" }, hue_model.update(l, {
+				effects = { status = "prism" }, gradient = { points = pts({ 0.1, 0.1 }) }, dimming = { brightness = 20 },
+				color = { gamut = {} } }))
+			assert.same({}, hue_model.update(l, { effects = { status = { } } }), "junk changes nothing")
+			assert.same({}, hue_model.update(l, { effects = { status_values = { "candle" } } }))
+			assert.equal("prism", l.effect)
+		end)
+
+		it("never puts the gradient or the effect in HUE_STATE", function()
+			local l = hue_model.light(strip(pts({ 0.1, 0.2 })))
+			l.effect = "candle"
+			local p = hue_model.state_params(l, { "on", "gradient", "effect" }, "event")
+			assert.same({ rid = l.rid, reason = "event", on = "true" }, p)
+			assert.is_nil(hue_model.state_params(l, nil, "resync").gradient)
 		end)
 	end)
 

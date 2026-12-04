@@ -36,6 +36,18 @@ local function powersave()
 	return box_state({ mode = "powersave", syncActive = false, hdmiActive = false })
 end
 
+-- The changes of the box's own fields: the derived ones syncbox/state.lua adds for
+-- #602 (model.awake, model.picture, 4.1 and 16.2) are left out, so this spec reads the
+-- poller, not the model's derivations.
+local DERIVED = { awake = true, picture = true }
+local function measured(changes)
+	local out = {}
+	for _, name in ipairs(changes) do
+		if not DERIVED[name] then out[#out + 1] = name end
+	end
+	return out
+end
+
 describe("syncbox/poller.lua (#534)", function()
 	local poller, c4, client, p, seen, lines
 
@@ -177,7 +189,7 @@ describe("syncbox/poller.lua (#534)", function()
 			c4.advance(1)
 			assert.equal(2, #client.calls)
 			client:good(box_state())
-			assert.same({ "power", "mode", "syncing" }, seen[2][3])
+			assert.same({ "power", "mode", "syncing" }, measured(seen[2][3]))
 			c4.advance(5000)
 			assert.equal(3, #client.calls)
 		end)
@@ -963,6 +975,215 @@ describe("syncbox/poller.lua (#534)", function()
 			assert.is_false(p:is_running())
 			c4.advance(60000)
 			assert.equal(1, #client.calls)
+		end)
+	end)
+
+	-- p:set_idle (#602, docs/syncbox-awake-design.md 4.8, AD11, AR11): at rest the box is
+	-- read every 60 s, awake or asleep; 5 s (30 s asleep) for 30 s after any write; the
+	-- flag is ignored while hurried and while failing.
+	describe("the at-rest cadence (#602)", function()
+		-- Answers every read as it opens, for `ms`, with the box `asleep` or not.
+		local function answer_for(ms, asleep)
+			respond(ms, function() return { true, 200, asleep and powersave() or box_state() } end)
+		end
+
+		it("has the contract's constants", function()
+			assert.equal(60000, poller.IDLE_MS)
+			assert.equal(30000, poller.AFTER_WRITE_MS)
+			assert.equal(5000, poller.ON_MS)
+		end)
+
+		it("reads every 60 s at rest with the box awake", function()
+			p:set_idle(true)
+			p:start()
+			answer_for(300000)
+			for i, gap in ipairs(gaps()) do
+				assert.equal(poller.IDLE_MS, gap, "gap " .. i)
+			end
+			assert.equal(6, #client.calls) -- 0, 60, 120, 180, 240 and 300 s
+			assert.is_true(p:resting())
+		end)
+
+		it("reads every 60 s at rest with the box in power save, not 30 s", function()
+			p:set_idle(true)
+			p:start()
+			answer_for(300000, true)
+			for i, gap in ipairs(gaps()) do
+				assert.equal(poller.IDLE_MS, gap, "gap " .. i)
+			end
+		end)
+
+		it("reads 1 s after a write, then every 5 s for 30 s from the write, then 60 s again", function()
+			p:set_idle(true)
+			p:start()
+			client:good()
+			c4.advance(1000)
+			p:soon("command") -- the write's answer at 1 s
+			answer_for(100000)
+			local at = {}
+			for i = 1, 10 do at[i] = client.calls[i] and (client.calls[i].at - client.calls[1].at) end
+			-- 0 (the start), 2 s (the command's read), then 5 s apart while the window
+			-- (1 s to 31 s) lasts, then 60 s.
+			assert.same({ 0, 2000, 7000, 12000, 17000, 22000, 27000, 32000, 92000 },
+				{ at[1], at[2], at[3], at[4], at[5], at[6], at[7], at[8], at[9] })
+		end)
+
+		it("keeps 30 s in power save inside the after-write window, then 60 s", function()
+			p:set_idle(true)
+			p:start()
+			client:good(powersave())
+			c4.advance(1000)
+			p:soon("command")
+			answer_for(200000, true)
+			assert.same({ 2000, 30000, 60000 }, { gaps()[1], gaps()[2], gaps()[3] })
+		end)
+
+		it("is ignored while hurried: the hurried cadence counts", function()
+			p:set_idle(true)
+			p:hurry(2000)
+			p:start()
+			answer_for(10000)
+			assert.same({ 2000, 2000, 2000, 2000, 2000 }, gaps())
+			assert.is_false(p:resting())
+			p:hurry(nil)
+			answer_for(130000)
+			assert.equal(poller.IDLE_MS, gaps()[#gaps()])
+		end)
+
+		it("is ignored while failing: 60 s as ever, then 60 s at rest again", function()
+			p:set_idle(true)
+			p:start()
+			for _ = 1, 3 do
+				client:silent()
+				c4.advance(60000)
+			end
+			assert.is_false(p:resting())
+			assert.same({ 60000, 60000, 60000 }, gaps())
+			client:good()
+			assert.is_true(p:resting())
+		end)
+
+		it("brings a read waiting at 60 s forward when the rest ends", function()
+			p:set_idle(true)
+			p:start()
+			client:good() -- the next read waits until 60 s
+			c4.advance(3000)
+			p:set_idle(false) -- due 5 s after the answer: in 2 s
+			c4.advance(1999)
+			assert.equal(1, #client.calls)
+			c4.advance(1)
+			assert.equal(2, #client.calls)
+			client:good()
+			answer_for(10000) -- reads at 10 s and 15 s, the last one still open
+			assert.equal(4, #client.calls)
+			p:set_idle(true)
+			p:set_idle(false) -- a read in flight: nothing moves
+			c4.advance(100)
+			assert.equal(4, #client.calls)
+		end)
+
+		it("leaves a read already waiting at 5 s alone when the rest begins, then 60 s", function()
+			p:start()
+			client:good()
+			c4.advance(1000)
+			p:set_idle(true)
+			c4.advance(4000)
+			assert.equal(2, #client.calls) -- the 5 s read went
+			client:good()
+			c4.advance(59999)
+			assert.equal(2, #client.calls)
+			c4.advance(1)
+			assert.equal(3, #client.calls)
+		end)
+
+		it("takes only true: anything else clears it", function()
+			for _, v in ipairs({ false, nil, 1, "yes", {} }) do
+				client = new_client()
+				seen = {}
+				p = new_poller()
+				p:set_idle(true)
+				p:set_idle(v)
+				p:start()
+				client:good()
+				c4.advance(5000)
+				assert.equal(2, #client.calls, tostring(v))
+			end
+		end)
+
+		it("outlives stop and start, and may be set before the first start", function()
+			p:set_idle(true)
+			p:start()
+			client:good()
+			p:stop()
+			p:start()
+			client:good()
+			c4.advance(59999)
+			assert.equal(2, #client.calls)
+			c4.advance(1)
+			assert.equal(3, #client.calls)
+		end)
+
+		it("keeps a hint's read at once and its 2 s gap at rest", function()
+			p:set_idle(true)
+			p:start()
+			client:good()
+			c4.advance(10000)
+			p:soon("bridge hint")
+			assert.equal(2, #client.calls)
+			client:good()
+			c4.advance(59999) -- a hint is not a write: no after-write window
+			assert.equal(2, #client.calls)
+			c4.advance(1)
+			assert.equal(3, #client.calls)
+		end)
+	end)
+
+	-- on_failed (#602 4.4, 4.7): keep-awake counts a silence from failed reads only.
+	describe("on_failed (#602)", function()
+		local failed
+
+		before_each(function()
+			failed = {}
+			p = new_poller({ on_failed = function(silent, why) failed[#failed + 1] = { silent = silent, why = why } end })
+		end)
+
+		it("is called after every failed read, silent when the box did not answer", function()
+			p:start()
+			client:silent()
+			c4.advance(5000)
+			client:answer(false, 500, { code = 500 }, "HTTP 500")
+			c4.advance(5000)
+			client:good({ unexpected = true })
+			c4.advance(60000)
+			client:answer(false, nil, nil, "busy")
+			assert.equal(4, #failed)
+			assert.same({ true, false, false, false },
+				{ failed[1].silent, failed[2].silent, failed[3].silent, failed[4].silent })
+			assert.truthy(failed[1].why:find("timeout", 1, true))
+		end)
+
+		it("is not called for a good read, nor for a refusal (401, 403)", function()
+			p:start()
+			client:good()
+			c4.advance(5000)
+			client:answer(false, 401, nil, "HTTP 401")
+			assert.equal(0, #failed)
+		end)
+
+		it("counts a read given up after READ_GUARD_MS", function()
+			p:start()
+			c4.advance(poller.READ_GUARD_MS)
+			assert.equal(1, #failed)
+			assert.is_true(failed[1].silent)
+		end)
+
+		it("keeps polling when on_failed raises", function()
+			p = new_poller({ on_failed = function() error("driver bug") end })
+			p:start()
+			client:silent()
+			c4.advance(5000)
+			assert.equal(2, #client.calls)
+			assert.truthy(table.concat(lines, "\n"):find("on_failed failed: ", 1, true))
 		end)
 	end)
 end)

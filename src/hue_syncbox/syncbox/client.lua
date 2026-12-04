@@ -52,6 +52,19 @@
 --   timeout   seconds (default the https instance's, 6)
 --   quiet     a failure is logged at debug, not warn (pairing's code 16 every
 --             second; discovery's candidates)
+--   final     true (#602, docs/syncbox-awake-design.md 4.9, AC95): the last
+--             request before the driver goes, the blind put-back of the box's
+--             own settings from OnDriverRemovedFromProject (syncbox/own.lua).
+--             It drops the request in flight and every waiting one (none of
+--             their callbacks called, as cancel_all) and starts at once,
+--             ahead of anything; c:cancel_all() (OnDriverDestroyed, which
+--             follows) spares it. A keyed final request still waits for the
+--             trust, first in the queue. The transfer it drops may hold
+--             common/https.lua's one keyed slot until its own end (C4LuaUrl:
+--             Cancel may not end it, bridge/stream.lua rule 2), so the final
+--             one is handed over with one slot more for itself alone (the
+--             instance's MAX_KEYED, which https reads at each request, put
+--             back at once). A second final request drops the first.
 --
 -- The queue: one request in flight; the rest wait first in, first out, at
 -- most MAX_WAITING; one more is answered at once with err "busy". A keyed
@@ -491,8 +504,44 @@ local function handle_of(self, entry)
 	}
 end
 
+-- A final request (see the header's opts): every other request dropped, its
+-- own start at once with one keyed slot more for itself.
+local function start_final(self, entry)
+	for _, e in ipairs(self.waiting) do
+		e.cancelled = true
+	end
+	self.waiting = {}
+	local current = self.in_flight
+	if current then
+		current.cancelled, current.finished, current.sent = true, true, nil
+		self.in_flight = nil
+		if current.transfer then
+			pcall(function() current.transfer:Cancel() end)
+		end
+		self.log.info("Sync box: %s %s dropped for a final request", current.method, current.path)
+	end
+	cancel_watchdog(self)
+	self.waiting[1] = entry
+	local https = self.https
+	local max = type(https) == "table" and tonumber(https.MAX_KEYED) or nil
+	if max then
+		https.MAX_KEYED = max + 1
+	end
+	local ok, err = pcall(pump, self)
+	if max then
+		https.MAX_KEYED = max
+	end
+	if not ok then
+		error(err, 0)
+	end
+	return handle_of(self, entry)
+end
+
 local function enqueue(self, entry)
 	reap(self)
+	if entry.final then
+		return start_final(self, entry)
+	end
 	if #self.waiting >= client.MAX_WAITING then
 		self.log.warn("Sync box: %s %s refused: %d requests wait already", entry.method, entry.path, #self.waiting)
 		return refuse(entry.cb, client.BUSY)
@@ -532,6 +581,7 @@ function client:request(method, path, body, cb, opts)
 		address = (not keyed) and address or nil,
 		timeout = tonumber(opts.timeout),
 		quiet = opts.quiet == true or nil,
+		final = opts.final == true or nil,
 	})
 end
 
@@ -589,14 +639,20 @@ function client:tls_transport()
 end
 
 -- Drop every request: the waiting ones and the one in flight, none of their
--- callbacks called (OnDriverDestroyed).
+-- callbacks called (OnDriverDestroyed), but a final request (the header's
+-- opts), which goes on to its end.
 function client:cancel_all()
+	local kept = {}
 	for _, entry in ipairs(self.waiting) do
-		entry.cancelled = true
+		if entry.final then
+			kept[#kept + 1] = entry
+		else
+			entry.cancelled = true
+		end
 	end
-	self.waiting = {}
+	self.waiting = kept
 	local entry = self.in_flight
-	if entry then
+	if entry and not entry.final then
 		entry.cancelled = true
 		self.in_flight = nil
 		if entry.transfer then

@@ -5,9 +5,14 @@
 -- rows. Pure Lua, no C4 call, no module state.
 --
 --   state.from_api(raw, prev)  -> model, changes  |  nil, reason
---   state.describe(model)      -> { sync, inputs, model, firmware,
+--   state.describe(model[, opts]) -> { sync, inputs, model, firmware,
 --                                   bridge_link, input_switching, wiring,
---                                   refusal }
+--                                   refusal }   (opts.utc_offset_s: the
+--                                   controller's offset from UTC in seconds,
+--                                   for the Firmware row's update hour;
+--                                   default the controller's own clock)
+--   state.awake_of(model)      -> true | false | nil   (model.awake, #602 4.1)
+--   state.picture_of(model)    -> true | false | nil   (model.picture, #602 16.2)
 --
 -- What the box sends, from docs/syncbox-api-research.md (R1) §2: one GET
 -- of /api/v1 returns every resource (device, execution, hdmi, behavior,
@@ -17,7 +22,18 @@
 --              writes the camera HSC1, so anything starting HSC is the
 --              camera, R1 §1.2), uniqueId (12 hex digits), apiLevel,
 --              firmwareVersion, buildNumber, overheating (API level 10),
---              undervolt (8K, level 14) (R1 §2.5)
+--              undervolt (8K, level 14) (R1 §2.5); action (the firmware
+--              actions doSoftwareRestart, doFirmwareUpdate,
+--              checkForFirmwareUpdates, "none" at rest: R1 §2.5, the house
+--              box's "none" [verified: #602 AM1, AF15]); update
+--              { autoUpdateEnabled, autoUpdateTime } (auto-update on or off and
+--              its UTC hour, R1 §2.5: the shape of tests/fixtures/
+--              hue_syncbox.lua); updatableFirmwareVersion (the version
+--              waiting to install, empty when current: R1 §2.5 names "the
+--              version and build available to install"; the key itself is
+--              [assumed: S1 models/device.py, as docs/edge-cases-syncbox.md F2
+--              names updatableBuildNumber], so a box that spells it otherwise
+--              shows no waiting update and nothing else changes)
 --   execution  mode (powersave, passthrough, video, game, music),
 --              syncActive, hdmiActive (false only in power save),
 --              hdmiSource (input1 to input4), hueTarget (the area),
@@ -66,6 +82,14 @@
 --   id, name, model ("HSB1" | "HSB2" | "HSB3" | "HSC001" | "unknown"),
 --   device_type (the box's own deviceType text), firmware, api_level,
 --   build, overheating, undervolt
+--   action       device.action as the box writes it, capped ("none" at rest;
+--                a firmware action's name while one runs); "unknown" for a
+--                value that is not text; absent when the box sends none or ""
+--                (gate 5 of docs/syncbox-awake-design.md 4.5 reads it)
+--   update       { auto = true | false | nil, hour = 0..23 | nil } from
+--                device.update (the hour is UTC); absent with no update object
+--   update_available  the version waiting to install (text), else absent
+--                (empty, the version running, or not sent)
 --   inputs       { { n, name, type, status } }, as many as the box has
 --   output       { status } (hdmi.output.status, the same four words); absent
 --                with no hdmi.output; status absent when the output reports none
@@ -82,10 +106,22 @@
 --   video_supported, audio_supported  true | false | nil (hdmi.videoSyncSupported
 --                and hdmi.audioSyncSupported: the signal can be synced as
 --                video or game, as music; nil where the box does not say)
+--   picture      true: specs that are not "no signal" and videoSyncSupported
+--                true; false: specs "no signal" and the flag not true (AF4:
+--                `0 x 0 @ 0 - SDR` and false, #602 SB130); absent with no specs,
+--                and for the two mixed readings (a signal the box does not say
+--                it can sync, or "no signal" said syncable), which the seat
+--                module's own clauses judge (#602 6.1)
 --   power        "on" | "powersave" (execution.hdmiActive)
 --   mode         "video" | "music" | "game" | "passthrough" |
 --                "powersave" | "unknown" (mode_raw: the box's text)
 --   syncing      true | false
+--   awake        true: hdmiActive true and the mode passthrough, video, game
+--                or music; false: the mode powersave and hdmiActive false or
+--                absent; absent (unknown) for anything else: the two disagree,
+--                a mode text this file does not know, both absent (#602 4.1;
+--                SB4 holds on hardware, AF1, so a disagreement is a box or a
+--                firmware the driver does not know, and nothing is written)
 --   input        1 to 4 (execution.hdmiSource)
 --   last_sync_mode  "video" | "music" | "game"
 --   intensity    "subtle" | "moderate" | "high" | "intense" | "unknown":
@@ -124,10 +160,14 @@ state.UNKNOWN = "\226\128\148" -- an em dash: nothing known
 -- The order of `changes`, and of the model's fields in the header.
 state.FIELDS = {
 	"id", "name", "model", "device_type", "firmware", "api_level", "build", "overheating", "undervolt",
-	"inputs", "output", "specs", "video_supported", "audio_supported",
-	"power", "mode", "mode_raw", "syncing", "input", "last_sync_mode", "intensity", "brightness",
+	"action", "update", "update_available",
+	"inputs", "output", "specs", "video_supported", "audio_supported", "picture",
+	"power", "mode", "mode_raw", "syncing", "awake", "input", "last_sync_mode", "intensity", "brightness",
 	"area", "area_name", "areas", "bridge", "standalone", "behavior", "wiring",
 }
+
+-- The modes in which a box with hdmiActive true is awake (#602 4.1).
+local AWAKE_MODES = { passthrough = true, video = true, game = true, music = true }
 
 local function set(list)
 	local out = {}
@@ -239,6 +279,61 @@ local function read_device(m, d)
 	m.build = num.int(d.buildNumber, 0, 4294967295)
 	m.overheating = flag(d.overheating)
 	m.undervolt = flag(d.undervolt)
+	-- #602 4.5 gate 5 and 4.9: the firmware action, the auto-update and what
+	-- waits to install. Read only: the driver never writes action or update
+	-- (SB111).
+	if type(d.action) == "string" then
+		m.action = text(d.action, state.SHORT_MAX)
+	elseif d.action ~= nil then
+		m.action = "unknown"
+	end
+	local u = obj(d.update)
+	if u then
+		m.update = { auto = flag(u.autoUpdateEnabled), hour = num.int(u.autoUpdateTime, 0, 23) }
+		if num.finite(u.autoUpdateTime) ~= m.update.hour then
+			m.update.hour = nil -- 3.5 is not an hour, and neither is 24
+		end
+	end
+	local waiting = text(d.updatableFirmwareVersion, state.SHORT_MAX)
+	if waiting and waiting ~= m.firmware then
+		m.update_available = waiting
+	end
+end
+
+-- model.picture (see the header): nil with no specs.
+function state.picture_of(m)
+	local specs = type(m) == "table" and m.specs or nil
+	if type(specs) ~= "table" then
+		return nil
+	end
+	if specs.none then
+		if m.video_supported ~= true then
+			return false
+		end
+		return nil
+	end
+	if m.video_supported == true then
+		return true
+	end
+	return nil
+end
+
+-- model.awake (see the header): nil for anything that is not plainly one or
+-- the other.
+function state.awake_of(m)
+	if type(m) ~= "table" then
+		return nil
+	end
+	if m.mode == "powersave" then
+		if m.power == "powersave" or m.power == nil then
+			return false
+		end
+		return nil -- hdmiActive true in power save: the two disagree
+	end
+	if m.power == "on" and AWAKE_MODES[m.mode] then
+		return true
+	end
+	return nil
 end
 
 local function read_inputs(hdmi)
@@ -482,6 +577,8 @@ function state.from_api(raw, prev)
 	m.inputs = read_inputs(hdmi)
 	read_signal(m, hdmi)
 	read_execution(m, execution)
+	m.picture = state.picture_of(m)
+	m.awake = state.awake_of(m)
 	local hue = obj(raw.hue)
 	if hue then
 		read_hue(m, hue)
@@ -576,17 +673,56 @@ local function inputs_text(m)
 	return table.concat(parts, ", ")
 end
 
-local function firmware_text(m)
+-- The controller's offset from UTC in seconds, now, from its own clock
+-- (os.date and os.time, Lua 5.1's; the table os.date("!*t") gives is read
+-- by os.time as local time, so it takes the local daylight-saving flag).
+-- 0 when the clock cannot say.
+local function utc_offset_s()
+	local ok, v = pcall(function()
+		local now = os.time()
+		local utc = os.date("!*t", now)
+		utc.isdst = os.date("*t", now).isdst
+		return os.difftime(now, os.time(utc))
+	end)
+	return ok and num.within(v, -14 * 3600, 14 * 3600) or 0
+end
+
+-- A UTC hour (0..23) on the controller's clock: "03:00", "05:30".
+local function local_hour(hour, offset_s)
+	local mins = (hour * 60 + math.floor(offset_s / 60 + 0.5)) % 1440
+	return string.format("%02d:%02d", math.floor(mins / 60), mins % 60)
+end
+
+-- The Firmware row (C1.4; #602 4.9): the version and API level, then the
+-- box's auto-update ("updates at 03:00", local time) and a version waiting
+-- to install ("update 3.7.0 waiting").
+local function firmware_text(m, opts)
+	local base
 	if m.firmware and m.api_level then
-		return m.firmware .. " (API level " .. m.api_level .. ")"
+		base = m.firmware .. " (API level " .. m.api_level .. ")"
+	elseif m.firmware then
+		base = m.firmware
+	elseif m.api_level then
+		base = "API level " .. m.api_level
+	else
+		return state.UNKNOWN
 	end
-	if m.firmware then
-		return m.firmware
+	local parts = { base }
+	local u = m.update
+	if type(u) == "table" then
+		if u.auto == true and u.hour then
+			local offset = num.within(type(opts) == "table" and opts.utc_offset_s or nil, -14 * 3600, 14 * 3600)
+			parts[#parts + 1] = "updates at " .. local_hour(u.hour, offset or utc_offset_s())
+		elseif u.auto == true then
+			parts[#parts + 1] = "updates automatically"
+		elseif u.auto == false then
+			parts[#parts + 1] = "automatic updates off"
+		end
 	end
-	if m.api_level then
-		return "API level " .. m.api_level
+	if type(m.update_available) == "string" then
+		parts[#parts + 1] = "update " .. m.update_available .. " waiting"
 	end
-	return state.UNKNOWN
+	return table.concat(parts, "; ")
 end
 
 local function bridge_text(m)
@@ -650,7 +786,7 @@ end
 
 -- The texts of the box's Composer rows (§3.5). Every key but refusal is a
 -- text, the em dash where nothing is known; refusal is nil or a text.
-function state.describe(model)
+function state.describe(model, opts)
 	local m = type(model) == "table" and model or {}
 	local refusal
 	if m.standalone then
@@ -662,7 +798,7 @@ function state.describe(model)
 		sync = row(sync_text(m)),
 		inputs = row(inputs_text(m)),
 		model = row(state.MODEL_NAMES[m.model] or m.device_type or state.UNKNOWN),
-		firmware = row(firmware_text(m)),
+		firmware = row(firmware_text(m, opts)),
 		bridge_link = row(bridge_text(m)),
 		input_switching = row(switching_text(m)),
 		wiring = state.WIRING_TEXTS[m.wiring] or state.WIRING_TEXTS.in_line,

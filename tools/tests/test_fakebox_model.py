@@ -798,8 +798,229 @@ class TestResync(unittest.TestCase):
         self.assertEqual("3840 x 2160 @ 60000 - HDR10", box.get("hdmi.contentSpecs"))
 
     def test_the_events_are_listed(self):
-        for name in ("resync", "app_stop", "option"):
+        for name in ("resync", "app_stop", "option", "button_press", "app_power", "app_behavior"):
             self.assertIn(name, model.EVENTS)
+
+
+HDR10 = "3840 x 2160 @ 60000 - HDR10"
+ZEROS = "0 x 0 @ 0 - SDR"
+ONE_PUT = {"hdmiActive": True, "hdmiSource": "input1", "mode": "video", "syncActive": True}
+# The house box's own settings (AF15 of docs/syncbox-awake-design.md) on a receiver's second output.
+HOUSE = {
+    "behavior.inactivePowersave": 0,
+    "behavior.cecPowersave": 0,
+    "behavior.usbPowersave": 0,
+    "behavior.hpdInputSwitch": 0,
+    "behavior.input2.cecInputSwitch": 0,
+}
+
+
+def house(options=None):
+    """The house box, asleep on input 2 for 30 s; stuck_input on unless `options` say otherwise."""
+    box, headers = paired(
+        "HSB2_second_output", given=HOUSE, options={"stuck_input": True} if options is None else options
+    )
+    put(box, headers, "/execution", {"hdmiSource": "input2"})
+    put(box, headers, "/execution", {"mode": "powersave"})
+    box.event("advance", ms=30000)
+    return box, headers
+
+
+class TestStuckInputAndCure(unittest.TestCase):
+    """#602 (docs/syncbox-behaviour.md §11B): the stuck input, the cure, the re-seat, the link's lag, the
+    wake's auto-sync, the button and the two app events, and reset_behavior."""
+
+    def test_the_new_options_have_their_defaults_and_are_checked(self):
+        box = model.Box("HSB2", fixtures=FIXTURES)
+        self.assertEqual(
+            (False, True, False, 0, False),
+            tuple(
+                box.options[name]
+                for name in ("stuck_input", "reseat_heals", "reset_behavior", "link_lag_ms", "wake_auto_sync")
+            ),
+        )
+        for name, value in (
+            ("stuck_input", 1),
+            ("reseat_heals", "yes"),
+            ("reset_behavior", 0),
+            ("link_lag_ms", -5),
+            ("link_lag_ms", True),
+            ("wake_auto_sync", "on"),
+        ):
+            with self.subTest(name=name, value=value), self.assertRaises(ValueError):
+                box.event("option", name=name, value=value)
+
+    def test_the_stuck_input_is_stored_linked_and_read_plugged_with_the_zeros(self):
+        box, headers = house()
+        self.assertEqual("input2", box._seat["slept_on"])
+        self.assertEqual(200, put(box, headers, "/execution", ONE_PUT)[0])
+        self.assertEqual("linked", box._doc["hdmi"]["input1"]["status"], "the source still plays")
+        self.assertEqual("plugged", box.request("GET", "/hdmi/input1", headers)[1]["status"])
+        self.assertEqual(
+            (ZEROS, False, True, "video", "streaming"),
+            (
+                box.get("hdmi.contentSpecs"),
+                box.get("hdmi.videoSyncSupported"),
+                box.get("hdmi.audioSyncSupported"),
+                box.get("execution.mode"),
+                box.get("hue.connectionState"),
+            ),
+        )
+        box.event("advance", ms=720000)
+        self.assertEqual((ZEROS, "video"), (box.get("hdmi.contentSpecs"), box.get("execution.mode")))
+
+    def test_a_refused_put_leaves_the_seat_as_it_was(self):
+        box, headers = house()
+        box.event("bridge", state="disconnected")
+        status, body = put(box, headers, "/execution", ONE_PUT)
+        self.assertEqual((400, 16), (status, body["code"]))
+        self.assertEqual(
+            ("powersave", 0, "input2"), (box.get("execution.mode"), box._seat["wake"], box._seat["slept_on"])
+        )
+
+    def test_the_cure_and_the_input_at_risk_after_it(self):
+        box, headers = house()
+        put(box, headers, "/execution", ONE_PUT)
+        box.event("advance", ms=10000)
+        put(box, headers, "/execution", {"mode": "powersave"})
+        self.assertEqual("input1", box._seat["slept_on"], "slept while awake on input 1")
+        box.event("advance", ms=3000)
+        put(box, headers, "/execution", {"hdmiActive": True})
+        self.assertEqual(("linked", HDR10), (box.get("hdmi.input1.status"), box.get("hdmi.contentSpecs")))
+        box.event("advance", ms=2000)
+        put(box, headers, "/execution", {"mode": "video", "syncActive": True})
+        self.assertTrue(box.get("hdmi.videoSyncSupported"))
+        box.event("signal", input="input2", status="linked")
+        put(box, headers, "/execution", {"hdmiSource": "input2"})
+        self.assertEqual("plugged", box.get("hdmi.input2.status"), "input 2 is another input now")
+        put(box, headers, "/execution", {"hdmiSource": "input1"})
+        self.assertEqual(HDR10, box.get("hdmi.contentSpecs"), "input 1 had its picture since the wake")
+
+    def test_a_reseat_heals_after_the_settle_only_and_only_when_the_option_says(self):
+        box, headers = house()
+        put(box, headers, "/execution", ONE_PUT)
+        box.event("advance", ms=2000)
+        put(box, headers, "/execution", {"hdmiSource": "input2"})
+        self.assertEqual({"input": "input1", "stuck_ms": 2000}, box._seat["away"])
+        box.event("advance", ms=3000)
+        put(box, headers, "/execution", {"hdmiSource": "input1"})
+        self.assertEqual(ZEROS, box.get("hdmi.contentSpecs"), "AM5's at-once re-seat never heals")
+        box.event("advance", ms=model.RESEAT_SETTLE_MS)
+        put(box, headers, "/execution", {"hdmiSource": "input3"})
+        put(box, headers, "/execution", {"hdmiSource": "input4"})
+        put(box, headers, "/execution", {"hdmiSource": "input1"})
+        self.assertEqual((HDR10, "video"), (box.get("hdmi.contentSpecs"), box.get("execution.mode")))
+        no, headers = house({"stuck_input": True, "reseat_heals": False})
+        put(no, headers, "/execution", ONE_PUT)
+        no.event("advance", ms=10000)
+        put(no, headers, "/execution", {"hdmiSource": "input2"})
+        put(no, headers, "/execution", {"hdmiSource": "input1"})
+        self.assertEqual(ZEROS, no.get("hdmi.contentSpecs"))
+
+    def test_no_stuck_input_before_a_sleep_or_with_the_option_off(self):
+        box, headers = paired(options={"stuck_input": True})
+        self.assertIsNone(box._seat["slept_on"], "a box that starts awake")
+        put(box, headers, "/execution", {"hdmiSource": "input2"})
+        box.event("signal", input="input2", status="linked")
+        self.assertEqual("linked", box.get("hdmi.input2.status"))
+        off, headers = house({})
+        put(off, headers, "/execution", ONE_PUT)
+        self.assertEqual(HDR10, off.get("hdmi.contentSpecs"))
+        self.assertEqual("input1", model.Box("HSB3", fixtures=FIXTURES)._seat["slept_on"], "it starts asleep")
+
+    def test_the_link_lag_shows_in_the_view_only_and_auto_sync_hears_the_link_at_once(self):
+        box, headers = house({"link_lag_ms": 3000})
+        box.set("hdmi.input1.status", "plugged")
+        put(box, headers, "/execution", {"hdmiActive": True, "hdmiSource": "input1"})
+        box.event("signal", input="input1", status="linked")
+        self.assertEqual("video", box.get("execution.mode"), "auto-sync heard the link (SB73)")
+        self.assertEqual(("plugged", HDR10), (box.get("hdmi.input1.status"), box.get("hdmi.contentSpecs")))
+        self.assertEqual("linked", box._doc["hdmi"]["input1"]["status"])
+        box.event("advance", ms=3000)
+        self.assertEqual("linked", box.get("hdmi.input1.status"))
+
+    def test_the_wakes_auto_sync_comes_13_s_later_for_that_wake_only(self):
+        box, headers = house({"wake_auto_sync": True})
+        put(box, headers, "/execution", {"hdmiSource": "input1"})
+        put(box, headers, "/execution", {"hdmiActive": True})
+        box.event("advance", ms=model.WAKE_AUTO_SYNC_MS - 1)
+        self.assertEqual("passthrough", box.get("execution.mode"))
+        box.event("advance", ms=1)
+        self.assertEqual("video", box.get("execution.mode"))
+        put(box, headers, "/execution", {"mode": "powersave"})
+        put(box, headers, "/execution", {"hdmiActive": True})
+        box.event("advance", ms=5000)
+        put(box, headers, "/execution", {"mode": "powersave"})
+        put(box, headers, "/execution", {"hdmiActive": True})
+        put(box, headers, "/execution", {"syncActive": True})
+        put(box, headers, "/execution", {"syncActive": False})
+        box.event("advance", ms=20000)
+        self.assertEqual("passthrough", box.get("execution.mode"))
+
+    def test_app_power_turns_the_box_off_and_on_and_moves_its_last_use(self):
+        box, headers = house()
+        put(box, headers, "/execution", ONE_PUT)
+        box.event("advance", ms=4000)
+        box.event("app_power", state="off")
+        self.assertEqual("powersave", box.get("execution.mode"))
+        self.assertEqual(box.clock.now(), box.get("registrations.1.lastUsed"))
+        box.event("app_power", state="on")
+        self.assertEqual(HDR10, box.get("hdmi.contentSpecs"), "a wake on the input it slept on")
+        with self.assertRaises(ValueError):
+            box.event("app_power", state="sideways")
+        with self.assertRaises(ValueError):
+            box.event("app_power", state="off", registration="42")
+        box.event("reboot")
+        box.event("app_power", state="off")  # ignored while the box restarts
+        box.event("advance", ms=30000)
+        self.assertEqual("passthrough", box.get("execution.mode"))
+
+    def test_app_behavior_is_merged_checked_whole_and_refused_with_nothing_changed(self):
+        box, _ = paired()
+        box.event("app_behavior", body={"input1": {"linkAutoSync": 0}})
+        self.assertEqual((0, 1), (box.get("behavior.input1.linkAutoSync"), box.get("behavior.input1.cecInputSwitch")))
+        self.assertIsInstance(box.get("registrations.1.lastUsed"), int)
+        for bad in ({"input1": {"linkAutoSync": True}}, {"colour": 1, "cecPowersave": 0}, {"input9": {"x": 1}}, {}):
+            with self.subTest(body=bad), self.assertRaises(ValueError):
+                box.event("app_behavior", body=bad)
+        self.assertEqual(1, box.get("behavior.cecPowersave"))
+
+    def test_button_press_moves_to_the_next_input_and_is_ignored_asleep_restarting_or_with_one_input(self):
+        box, headers = paired()
+        box.event("button_press")
+        self.assertEqual(("input2", "video"), (box.get("execution.hdmiSource"), box.get("execution.mode")))
+        put(box, headers, "/execution", {"mode": "powersave"})
+        box.event("button_press")
+        self.assertEqual("input2", box.get("execution.hdmiSource"))
+        put(box, headers, "/execution", {"hdmiActive": True})
+        box.event("reboot")
+        box.event("button_press")
+        self.assertEqual("input2", box.get("execution.hdmiSource"))
+        one, headers = paired("HSB3")
+        put(one, headers, "/execution", {"hdmiActive": True})
+        one.event("button_press")
+        self.assertEqual("input1", one.get("execution.hdmiSource"))
+
+    def test_reset_behavior_puts_the_automations_back_on_the_keys_the_box_has(self):
+        box, headers = paired("HSB3", options={"reset_behavior": True})
+        put(
+            box,
+            headers,
+            "/behavior",
+            {"inactivePowersave": 0, "cecPowersave": 0, "input1": {"linkAutoSync": 0, "cecInputSwitch": 0}},
+        )
+        box.event("firmware", version="3.6.0", api_level=14)
+        behavior = box.state()["behavior"]
+        self.assertEqual((20, 1, 0), (behavior["inactivePowersave"], behavior["cecPowersave"], behavior["soloMode"]))
+        self.assertNotIn("usbPowersave", behavior, "HSB3 has none: not added")
+        self.assertEqual({"cecInputSwitch": 1, "linkAutoSync": 1, "hpdInputPortSwitch": 1}, behavior["input1"])
+        kept, headers = paired()
+        put(kept, headers, "/behavior", {"cecPowersave": 0})
+        kept.event("firmware", version="2.6.0")
+        self.assertEqual(0, kept.state()["behavior"]["cecPowersave"], "off by default: kept (SB121)")
+        loaded = model.Box(copy.deepcopy(FIXTURES["state"]["HSB2"]), options={"reset_behavior": True})
+        loaded.event("firmware", version="2.6.0")
+        self.assertEqual(1, loaded.state()["behavior"]["usbPowersave"], "the defaults loaded from the JSON")
 
 
 class TestSetGetStatusHistory(unittest.TestCase):

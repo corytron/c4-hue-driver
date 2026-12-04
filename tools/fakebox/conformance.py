@@ -36,15 +36,35 @@ those no one can practically test).
       repository holding a Hue application key: the read-only recorder of tools/fakebox/recorder.py then
       records the bridge's event stream beside the box (the key is never printed or written). Step 6 is
       the one step that asks for the box's button itself, once, when probe.json holds no registration.
+  measure --address A --step AMn [--wired inputB] [--away inputA] [--variant V]
+      One opt-in measurement of docs/syncbox-awake-design.md section 14 (#602), never part of `run`: AM24
+      and AM25 (the box's own settings written one key at a time: do they land, read back and change
+      nothing at once; is a partial inputN object merged), AM30 and AM32 (the cure on a box stuck with no
+      picture: SR3's short seat, the asleep read, linkAutoSync 0, the AF17 route), AM31 (auto-sync at a
+      wake, 8.4's stop, linkAutoSync 0), and with the owner AM6 (Room off and on: variants a, b, c), AM8
+      (the idle timer at 1 minute: variants off, linked) and AM13's box half (the settings across a
+      restart). `measure --list` prints them. Each reads the box once a second, writes
+      build/conformance/measure.json and measure-report.md (with the decision it settles), merges its
+      verdicts into the report and restores the box. AM2 to AM5, AM20, AM22's first half and AM23 ran on
+      2026-12-04 from one-off VM scripts and have no step.
   forget --address A [--discard-pending]
       Put the box back from a pending restore first (--discard-pending drops one that cannot be applied),
       then DELETE the probe's own registrations (each with its own token) and remove probe.json's entry.
   report
       Writes the report again from the last run and the hands-on steps.
 
-VISIBLE CHANGES. `run` and `hands` switch the box between powersave, passthrough and the three sync
-modes, change inputs, areas, brightness and intensities: the lights and the TV picture change while it
-runs. Everything it changed is put back at the end and checked.
+VISIBLE CHANGES. `run`, `hands` and `measure` switch the box between powersave, passthrough and the three
+sync modes, change inputs, areas, brightness and intensities: the lights and the TV picture change while
+it runs. Everything it changed is put back at the end and checked.
+
+THE RESTORE (#602, docs/syncbox-awake-design.md section 14): the box ends awake on its wired input (--wired,
+default the input the snapshot shows) with a picture, never asleep on another input, and every behavior
+key at its first value. A box asleep is woken by {"hdmiActive": true} alone, a snapshot in powersave comes
+back as passthrough, and where the wired input shows no picture the cure runs there (AF20): {"mode":
+"powersave"}, a read that shows it asleep, 3 s, {"hdmiActive": true} alone, a read that shows it awake, 2 s,
+the start when the box was syncing; twice at most where the snapshot had a picture there, once where it had
+none (the source off). A wired input whose first linkAutoSync is 1 is held at 0 while a box that is not to
+sync is woken (it would sync by itself, AF16) and gets its value back once the input reads linked.
 
 Identity before any token: TLS pinned to Signify's root src/hue_syncbox/certs/hsb_ca.pem (the chain is
 verified, the host name is not: a box's leaf names its id, not its address), then the unkeyed GET
@@ -219,6 +239,34 @@ RESYNC_DEFAULTS = {
     "quiet_s": 10.0,  # rung 6: a registration that had not moved this long before the stop discriminates
 }
 
+# The cure of docs/syncbox-awake-design.md 7.4 (AF20), as the restore and the measurements send it; a test
+# shrinks these through `cure=` of Run. The constants of seat.lua (16.2) in seconds.
+CURE_DEFAULTS = {
+    "sleep_s": 3.0,  # CURE_SLEEP_MS: from the read that shows the box asleep to the wake
+    "step_s": 5.0,  # CURE_STEP_MS: the wake goes this long after the sleep's answer when no read shows it asleep
+    "start_s": 2.0,  # CURE_START_MS: from the wake's answer to the start
+    "wait_s": 15.0,  # CURE_WAIT_MS: a picture within this long of the start (of the wake, with no start)
+    "picture_s": 15.0,  # how long the restore waits for a picture on the wired input before it cures
+    "tries": 2,  # REMEDY_TRIES
+}
+# The opt-in measurements of section 14 (#602), timed as the VM probe's runs of 2026-12-04 were; a test
+# shrinks them through `measure=` of Run.
+MEASURE_DEFAULTS = {
+    "every_s": 1.0,  # one read a second
+    "away_s": 4.5,  # "power save on input n": {"hdmiSource": n}, 4 to 5 s, ...
+    "asleep_s": 30.0,  # ... {"mode": "powersave"}, 30 s
+    "stuck_s": 11.0,  # AF20's stuck boxes sat 10 to 12 s on the input before the cure
+    "readback_s": 5.0,  # AM24, AM25: a setting read back once a second for 5 s
+    "autosync_s": 20.0,  # AM31: the box synced by itself 13.0 s after the wake (AF16)
+    "idle_s": 75.0,  # AM8: inactivePowersave 1 should sleep the box at about 60 s
+    "room_s": 60.0,  # AM6: after Room On, how long a picture is waited for
+    "at_risk_s": 10.0,  # AM6 (c): the cure this long after the start (NO_PICTURE_AT_RISK_MS)
+    "restart_s": 300.0,  # AM13: how long the box may stay silent after its restart
+}
+MEASURE_MODE = "video"  # the start of the night's runs: {"mode": "video", "syncActive": true}
+BOX_WIDE = ("inactivePowersave", "cecPowersave", "usbPowersave", "hpdInputSwitch")  # own.BOX_WIDE (4.9)
+PER_INPUT = ("cecInputSwitch", "hpdInputPortSwitch", "linkAutoSync")  # own.PER_INPUT (4.9)
+
 
 class ProbeError(Exception):
     """The probe cannot go on (identity, TLS, no registration, a guard): exit 1."""
@@ -243,6 +291,30 @@ def dig(node, path, default=None):
 
 def mode_of(state):
     return dig(state, "execution.mode")
+
+
+def is_awake(state):
+    return isinstance(state, dict) and mode_of(state) not in (None, "powersave")
+
+
+def is_asleep(state):
+    return mode_of(state) == "powersave"
+
+
+def picture_of(state, source=None):
+    """The picture on the selected input as the driver reads it (model.picture, docs/syncbox-awake-design.md
+    16.2): True for specs that are not "no signal" with videoSyncSupported true, False for "no signal" specs
+    without it (and for a box asleep, or on another input than `source`), None when the box does not say."""
+    if not isinstance(state, dict):
+        return None
+    if mode_of(state) == "powersave" or (source and dig(state, "execution.hdmiSource") != source):
+        return False
+    specs, video = specs_of(dig(state, "hdmi.contentSpecs")), dig(state, "hdmi.videoSyncSupported")
+    if specs is None:
+        return None
+    if specs == "none":
+        return False if video is not True else None
+    return True if video is True else None
 
 
 def inputs_of(state):
@@ -698,10 +770,35 @@ def combine(entries):
 # -- restoring ----------------------------------------------------------------------------------------
 
 
-def plan_restore(snapshot, now, inputs):
+def restore_target(snapshot, wired=None):
+    """What the restore brings back (#602): the snapshot at rest awake on its wired input. A snapshot in
+    powersave is passthrough (hdmiActive true, syncActive false); `wired`, when named, is the input (and takes
+    the sync mode's lastSyncMode, as a sync entered there does, SB5)."""
+    target = copy.deepcopy(snapshot or {})
+    e = target.get("execution")
+    if not isinstance(e, dict):
+        return target
+    if e.get("mode") == "powersave":
+        e["mode"] = "passthrough"
+        for key, value in (("hdmiActive", True), ("syncActive", False)):
+            if key in e:
+                e[key] = value
+    if wired and wired != e.get("hdmiSource"):
+        e["hdmiSource"] = wired
+        port = dig(target, "hdmi.%s" % wired)
+        if e.get("mode") in SYNC_MODES and isinstance(port, dict) and "lastSyncMode" in port:
+            port["lastSyncMode"] = e["mode"]
+    return target
+
+
+def plan_restore(snapshot, now, inputs, wired=None):
     """The PUT /execution bodies that bring back the mode, the input and every lastSyncMode of
     `snapshot` from `now`, under SB5 and SB39 (a sync entered sets the box's and the input's
-    lastSyncMode; changing the input in passthrough or powersave sets none)."""
+    lastSyncMode; changing the input in passthrough or powersave sets none), with the box at rest awake
+    (#602, restore_target): a box asleep is woken first by {"hdmiActive": true} alone (AR2), a snapshot in
+    powersave comes back as passthrough, the input is `wired` (default the snapshot's), and no body puts the
+    box in powersave."""
+    snapshot = restore_target(snapshot, wired)
     e0, e1 = snapshot.get("execution") or {}, now.get("execution") or {}
     s0, m0, l0 = e0.get("hdmiSource"), e0.get("mode"), e0.get("lastSyncMode")
     want = {k: dig(snapshot, "hdmi.%s.lastSyncMode" % k) for k in inputs}
@@ -722,6 +819,9 @@ def plan_restore(snapshot, now, inputs):
                 order = [item for item in order if item != last] + [last]
     bodies = []
     cur_input, cur_mode = e1.get("hdmiSource"), e1.get("mode")
+    if cur_mode == "powersave":
+        bodies.append({"hdmiActive": True})  # the wake alone, never with an input or a start (AR2)
+        cur_mode = "passthrough"
     for k, m in order:
         if k == cur_input and m == cur_mode:
             continue
@@ -733,11 +833,8 @@ def plan_restore(snapshot, now, inputs):
     if m0 not in SYNC_MODES:
         if cur_mode in SYNC_MODES:
             bodies.append({"mode": "passthrough"})
-            cur_mode = "passthrough"
         if s0 and cur_input != s0:
             bodies.append({"hdmiSource": s0})
-        if m0 in ("passthrough", "powersave") and cur_mode != m0:
-            bodies.append({"mode": m0})
     return bodies
 
 
@@ -754,12 +851,14 @@ def restore_paths(snapshot):
     return paths
 
 
-def restore_diff(snapshot, now):
-    """[(path, before, now)] for every restored path that differs."""
+def restore_diff(snapshot, now, wired=None, rest_awake=True):
+    """[(path, before, now)] for every restored path that differs from what the restore brings back
+    (restore_target: awake, on `wired`); `rest_awake` False compares with the snapshot as it was."""
     missing = object()
     out = []
+    want = restore_target(snapshot, wired) if rest_awake else snapshot
     for path in restore_paths(snapshot):
-        a, b = dig(snapshot, path, missing), dig(now, path, missing)
+        a, b = dig(want, path, missing), dig(now, path, missing)
         if a is missing:
             continue
         if not similar(a, b):
@@ -782,9 +881,11 @@ def _nest(root, path, value):
 def pending_snapshot(snapshot):
     """What a visit can change (restore_paths, plus what restoring reads), as a document shaped like the
     box's state: each input's linkAutoSync (all of behavior), hdmiSource, mode, lastSyncMode, the three
-    modes' intensity and background, brightness, hueTarget, names and types."""
+    modes' intensity and background, brightness, hueTarget, names and types, and whether the selected input
+    showed a picture (its specs and videoSyncSupported: the restore's cure, #602)."""
     out = {}
-    for path in restore_paths(snapshot) + ["hue.operatingMode", "device.apiLevel"]:
+    extra = ["hue.operatingMode", "device.apiLevel", "hdmi.contentSpecs", "hdmi.videoSyncSupported"]
+    for path in restore_paths(snapshot) + extra:
         value = dig(snapshot, path, _MISSING)
         if value is not _MISSING:
             _nest(out, path, copy.deepcopy(value))
@@ -860,6 +961,9 @@ class Run:
         phase="all",
         bridge=None,
         resync=None,
+        wired=None,
+        cure=None,
+        measure=None,
     ):
         self.client = client
         self.store = store
@@ -874,6 +978,9 @@ class Run:
         self.phase = phase  # step 6: no-hands, visit1, visit2 or all
         self.bridge = bridge  # step 6: {"address", "port", "key_file", "cafile", "bridge_id"} or None
         self.resync = dict(RESYNC_DEFAULTS, **(resync or {}))
+        self.wired_input = wired  # the input the restore leaves the box awake on (#602); else the snapshot's
+        self.cure_cfg = dict(CURE_DEFAULTS, **(cure or {}))
+        self.measure = dict(MEASURE_DEFAULTS, **(measure or {}))
         self.redactor = Redactor()
         self.v = Verdicts(self.redactor, log=self._log)
         self.started = client.clock()
@@ -977,8 +1084,11 @@ class Run:
             )
         _write_private(
             path,
-            {"version": 1, "box": self.box_id, "saved": iso_now(), "snapshot": pending_snapshot(self.snapshot)},
-        )
+            {
+                "version": 1, "box": self.box_id, "saved": iso_now(), "snapshot": pending_snapshot(self.snapshot),
+                "wired": self.wired,
+            },
+        )  # fmt: skip
 
     def clear_pending(self):
         path = self.pending_file
@@ -1001,10 +1111,11 @@ class Run:
             self.redactor.learn(current, address=self.address or self.client.host, box_id=self.box_id)
         self._log("a visit that did not finish left a pending restore: putting the box back first")
         self.snapshot = snapshot
+        wired, self.wired_input = self.wired_input, data.get("wired") or self.wired_input
         try:
             diffs = self.restore_all()
         finally:
-            self.snapshot = None
+            self.snapshot, self.wired_input = None, wired
         if diffs:
             raise ProbeError(
                 "the pending restore did not bring the box back (%s): look at it, then try again, or `forget "
@@ -1219,6 +1330,11 @@ class Run:
     def source0(self):
         return dig(self.snapshot, "execution.hdmiSource")
 
+    @property
+    def wired(self):
+        """The box's wired input (#602): --wired, else the input the snapshot shows."""
+        return self.wired_input or self.source0
+
     def other_input(self, than, prefer_status=None):
         others = [k for k in self.inputs if k != than]
         if prefer_status:
@@ -1250,20 +1366,25 @@ class Run:
 
     # -- restoring ---------------------------------------------------------------------------------
 
-    def restore_settings(self):
+    def restore_settings(self, hold=None):
         """The snapshot's behavior, port names and types, device name and LED, brightness, the three modes'
-        settings and the area: each PUT only for what differs."""
+        settings and the area: each PUT only for what differs. An input's behavior goes back as its whole
+        object, right whether the box merges a partial one or not (AM25). `hold` ({input: {key: value}}) puts
+        those keys at that value for now instead (the restore's linkAutoSync, #602)."""
         st = self.read()
         snap = self.snapshot
         if st is None or snap is None:
             return
-        b0, b1 = snap.get("behavior") or {}, st.get("behavior") or {}
+        b0, b1 = copy.deepcopy(snap.get("behavior") or {}), st.get("behavior") or {}
+        for key, inner in (hold or {}).items():
+            if isinstance(b0.get(key), dict):
+                b0[key].update(inner)
         body = {}
         for key, value in b0.items():
             if isinstance(value, dict):
-                inner = {k: v for k, v in value.items() if not isinstance(v, dict) and dig(b1, "%s.%s" % (key, k)) != v}
-                if inner:
-                    body[key] = inner
+                whole = {k: v for k, v in value.items() if not isinstance(v, dict)}
+                if any(dig(b1, "%s.%s" % (key, k)) != v for k, v in whole.items()):
+                    body[key] = whole
             elif b1.get(key) != value:
                 body[key] = value
         if body:
@@ -1301,21 +1422,141 @@ class Run:
             self._log("restore: %s" % error)
 
     def restore_all(self):
-        """Everything back (restore_settings, then the modes and inputs of plan_restore), then read again:
-        [(path, before, now)] for whatever still differs."""
-        self.restore_settings()
+        """Everything back, the box left awake on its wired input with a picture (#602; the module's text):
+        restore_settings, the modes and inputs of plan_restore (a box asleep woken first, alone; never a
+        power save), the picture (restore_picture: the cure there when it has none), then read again:
+        [(path, before, now)] for whatever still differs from restore_target, and a picture the snapshot
+        had there and the end has not."""
+        hold = self._autosync_hold()
+        self.restore_settings(hold)
         st = self.read()
+        missing = []
         if st is not None:
-            for body in plan_restore(self.snapshot, st, self.inputs):
+            for body in plan_restore(self.snapshot, st, self.inputs, wired=self.wired):
                 try:
-                    self.prep(body, what="restoring %s" % json.dumps(body, sort_keys=True))
+                    if body == {"hdmiActive": True}:
+                        self.prep(body, until=lambda s: mode_of(s) != "powersave", what="restoring: the wake")
+                    else:
+                        self.prep(body, what="restoring %s" % json.dumps(body, sort_keys=True))
                     if body.get("mode") in SYNC_MODES and self.bridge_mode:
                         self.wait_for(lambda s: dig(s, "hue.connectionState") == "streaming")
                 except Precondition as error:
                     self._log("restore: %s" % error)
-            self.restore_settings()
+            self.restore_settings(hold)
+            missing = self.restore_picture()
+            if hold:
+                self._release_hold(picture=picture_of(self.state, self.wired) is True)
         final = self.read()
-        return restore_diff(self.snapshot, final) if final is not None else [("everything", "read", "no answer")]
+        if final is None:
+            return [("everything", "read", "no answer")]
+        return restore_diff(self.snapshot, final, wired=self.wired) + missing
+
+    def _autosync_hold(self):
+        """{input: {"linkAutoSync": 0}} while the restore wakes a box that is not to sync on a wired input
+        whose first linkAutoSync is 1: a wake there syncs by itself once the input links (AF16); None
+        otherwise."""
+        k = self.wired
+        if not k or self.snapshot is None or mode_of(restore_target(self.snapshot, k)) in SYNC_MODES:
+            return None
+        if dig(self.snapshot, "behavior.%s.linkAutoSync" % k) == 1:
+            return {k: {"linkAutoSync": 0}}
+        return None
+
+    def _release_hold(self, picture):
+        """The held linkAutoSync back at its first value once the input reads linked (or at once with no
+        picture to wait for); a sync the box then starts by itself is stopped once (8.4's stop)."""
+        k = self.wired
+        if picture:
+            self.wait_for(lambda s: dig(s, "hdmi.%s.status" % k) == "linked", timeout=self.cure_cfg["wait_s"])
+        self.restore_settings()
+        watch = max(2 * self.steady_s, self.cure_cfg["wait_s"] / 3.0)  # AF16's sync came 4.4 s after the link
+        held, st = self.steady(lambda s: mode_of(s) not in SYNC_MODES, hold=watch)
+        if not held and mode_of(st) in SYNC_MODES:
+            self._log("restore: the box synced by itself once %s's linkAutoSync was back (AF16): stopped once" % k)
+            self._restore_put({"syncActive": False}, "/execution")
+
+    def restore_picture(self):
+        """The box awake on its wired input with a picture (#602): none within picture_s, the cure there
+        (AF20), with the start when the box is to sync; twice at most where the snapshot had a picture on that
+        input, once where it had none (the source off: the sleep and wake still leave the box having slept
+        on it, 5.3). [(path, before, now)] for a picture the snapshot had there and the end has not."""
+        k = self.wired
+        if not k or k not in self.inputs:
+            return []
+        target = mode_of(restore_target(self.snapshot, k))
+        start = target if target in SYNC_MODES else None
+        expect = picture_of(self.snapshot, k) if self.source0 == k else None
+        held, st = self.wait_for(lambda s: picture_of(s, k) is not False, timeout=self.cure_cfg["picture_s"])
+        tries = 0
+        while not held and tries < (self.cure_cfg["tries"] if expect else 1):
+            tries += 1
+            self._log("restore: no picture on %s: the cure there (try %d)" % (k, tries))
+            try:
+                seen = self.cure(k, start=start)
+            except Precondition as error:
+                self._log("restore: the cure could not run: %s" % error)
+                break
+            held = seen["picture"] is not False
+            self._log(
+                "restore: the cure on %s: %s"
+                % (k, "a picture %.1f s after its sleep" % seen["picture_at"] if seen["picture"] else "no picture")
+            )
+        st = self.read()
+        if expect and picture_of(st, k) is not True:
+            return [("picture on %s" % k, "a picture", "none")]
+        return []
+
+    def cure(self, k, start=None, wait=True, trace=None):
+        """The cure of docs/syncbox-awake-design.md 7.4 on input k (AF20, R7), each PUT alone: a box asleep
+        woken and one elsewhere put on k (a read that shows it), {"mode": "powersave"}, a read that shows it
+        asleep (else the wake goes step_s after the sleep's answer), sleep_s, {"hdmiActive": true}, a read
+        that shows it awake, start_s after the wake's answer {"mode": start, "syncActive": true} when `start`
+        is a sync mode, then (`wait`) a picture on k within wait_s. What it saw, in seconds from the sleep's
+        PUT: {"asleep", "wake", "awake", "start", "picture_at"} (None where it did not happen), "picture"
+        (True, False, or None when not waited for) and "at" (the sleep's PUT on the trace's clock). Once the
+        sleep is out its wake goes, even when a later step fails (R7)."""
+        c = self.cure_cfg
+        tr = trace or Trace(self, every_s=self.poll_s)
+        st = tr.read()
+        if st is None:
+            raise Precondition("the box did not answer GET /api/v1")
+        if mode_of(st) == "powersave":
+            tr.put({"hdmiActive": True}, what="wake")
+            _, st = tr.until(is_awake, c["step_s"])
+        if dig(st, "execution.hdmiSource") != k:
+            tr.put({"hdmiSource": k}, what="cure: input %s" % k)
+            t, st = tr.until(lambda s: is_awake(s) and dig(s, "execution.hdmiSource") == k, c["step_s"])
+            if t is None:
+                raise Precondition("the box did not read %s awake for the cure" % k)
+        sleep = tr.put({"mode": "powersave"}, what="cure: sleep")
+        try:
+            asleep, _ = tr.until(is_asleep, c["step_s"])
+            if asleep is not None and c["sleep_s"] > 0:
+                self.client.sleep(c["sleep_s"])
+            wake = tr.put({"hdmiActive": True}, what="cure: wake")
+            woke, _ = tr.until(is_awake, c["step_s"])
+        except Precondition:
+            self.put({"hdmiActive": True})  # the cure's wake goes even when its try fails (R7): never left asleep
+            raise
+        seen = {"asleep": asleep, "wake": wake, "awake": woke, "start": None, "picture_at": None, "picture": None}
+        if start in SYNC_MODES:
+            left = c["start_s"] - (tr.now() - wake)
+            if left > 0:
+                self.client.sleep(left)
+            seen["start"] = tr.put({"mode": start, "syncActive": True}, what="cure: start")
+        if wait:
+            seen["picture_at"], _ = tr.until(lambda s: picture_of(s, k) is True, c["wait_s"])
+            seen["picture"] = seen["picture_at"] is not None
+        for key in ("asleep", "wake", "awake", "start", "picture_at"):
+            if seen[key] is not None:
+                seen[key] = round(seen[key] - sleep, 2)
+        seen["at"] = sleep  # the sleep's PUT on the trace's clock
+        return seen
+
+    def seat(self, k):
+        """The box awake on k having slept there while awake on it (the cure's sleep and wake, no start, no
+        wait): what a check that slept the box elsewhere leaves for the next one (AF20, 5.3)."""
+        self.cure(k, wait=False)
 
     # -- the checks --------------------------------------------------------------------------------
 
@@ -1819,7 +2060,8 @@ class Run:
         self.v.check(
             "SB73",
             held,
-            "waking onto the linked %s with linkAutoSync 1 by a request starts no sync" % k,
+            "waking onto the linked %s with linkAutoSync 1 by a request starts no sync at once (the house box"
+            " synced by itself 13 s later, AF16: SB139, measure --step AM31)" % k,
             "mode %s" % mode_of(st),
         )
         held, st = self.wait_for(lambda s: dig(s, "hdmi.%s.status" % k) == "linked", timeout=4.0)
@@ -2152,6 +2394,9 @@ class Run:
             )
             self.prep({"mode": "passthrough"})
             self.prep({"hdmiSource": s0})
+        # Never left asleep, nor awake on s0 after a wake elsewhere (#602, AF18): the box sleeps and wakes on
+        # s0 while awake on it, so the checks after this one find it as a box at rest would be.
+        self.seat(s0)
 
     @check("standalone", "SB97")
     def c_standalone(self):
@@ -2212,6 +2457,8 @@ class Run:
         self.redactor.learn(st, address=self.address or self.client.host, box_id=self.box_id)
         self.known_ids |= {str(k) for k in st.get("registrations") or {}}
         self.sample("start", st)
+        if self.wired_input and self.wired_input not in self.inputs:
+            raise ProbeError("no input %s on this box (it has %s)" % (self.wired_input, ", ".join(self.inputs)))
         return st
 
     def run_checks(self, only=None):
@@ -2511,13 +2758,13 @@ def hands_bridge(run, given=None):
     run.v.check("SB91", held, "once connected again {syncActive: true} syncs and streams", "mode %s" % mode_of(st))
 
 
-def hands_restart(run, given=None):
-    """Step 5: a restart from the Hue Sync app: how long nothing answers, and what is kept."""
-    del given
-    before = copy.deepcopy(run.read())
+def await_restart(run, step, text, limit_s=300.0):
+    """The owner's restart of the box: the prompt, then how long nothing answers. ("back", silence in s),
+    ("kept", s) when the box kept answering for the hands' wait, or ("gone", s) when it did not answer again
+    within `limit_s`."""
     clock = run.client.clock
-    run.prompt(5, "restart", "Restart the box from the Hue Sync app now.")
-    start, down, up = clock(), None, None
+    run.prompt(step, "restart", text)
+    start, down = clock(), None
     while clock() - start < run.hands_wait_s:
         answer = run.client.request("GET", "/device")
         if answer.status is None:
@@ -2525,19 +2772,27 @@ def hands_restart(run, given=None):
             break
         run.client.sleep(run.poll_s)
     if down is None:
-        run.v.skip("SB120", "the box kept answering for %.0f s" % run.hands_wait_s)
-        return
+        return "kept", run.hands_wait_s
     run.client.close()
-    while clock() - down < 300:
+    while clock() - down < limit_s:
         answer = run.client.request("GET", "/device")
         if answer.status == 200:
-            up = clock()
-            break
+            return "back", clock() - down
         run.client.sleep(run.poll_s)
-    if up is None:
-        run.v.contra("SB120", "the box did not answer again within 300 s")
+    return "gone", limit_s
+
+
+def hands_restart(run, given=None):
+    """Step 5: a restart from the Hue Sync app: how long nothing answers, and what is kept."""
+    del given
+    before = copy.deepcopy(run.read())
+    how, silence = await_restart(run, 5, "Restart the box from the Hue Sync app now.")
+    if how == "kept":
+        run.v.skip("SB120", "the box kept answering for %.0f s" % silence)
         return
-    silence = up - down
+    if how == "gone":
+        run.v.contra("SB120", "the box did not answer again within %.0f s" % silence)
+        return
     lo, hi = run.restart_silence_s
     run.v.check(
         "SB120",
@@ -2549,7 +2804,7 @@ def hands_restart(run, given=None):
     if after is None:
         run.v.contra("SB120", "the probe's token is refused after the restart")
         return
-    diffs = restore_diff(before, after)
+    diffs = restore_diff(before, after, rest_awake=False)
     regs = sorted(before.get("registrations") or {}) == sorted(after.get("registrations") or {})
     run.v.check(
         "SB120",
@@ -4243,6 +4498,744 @@ def write_resync_report(out_dir):
 HANDS_FNS = {2: hands_source, 3: hands_hotplug, 4: hands_bridge, 5: hands_restart, 6: hands_resync}
 
 
+# -- the opt-in measurements of #602 (docs/syncbox-awake-design.md section 14) ------------------------------
+#
+# Each is one `measure --step AMn`: never part of `run`, a minute or two of the box, the owner only where
+# the step names him (AM6, AM8, AM13), one ask at a time. The sequences are the night of 2026-12-04's:
+# "power save on input n" is {"hdmiSource": n}, 4 to 5 s, {"mode": "powersave"}, 30 s; "the start" is
+# {"mode": "video", "syncActive": true}; "the one-PUT start" wakes, selects and starts in one PUT, as the
+# driver's start from power save did; a picture is model.picture (picture_of). Every PUT goes alone.
+
+
+def row_of(st, t):
+    """One read of a measurement: the time, the mode, the input, its status, the specs and the picture."""
+    if not isinstance(st, dict):
+        return {"t": t, "read": False}
+    source = dig(st, "execution.hdmiSource")
+    return {
+        "t": t, "mode": mode_of(st), "source": source, "in": dig(st, "hdmi.%s.status" % source) if source else None,
+        "specs": dig(st, "hdmi.contentSpecs"), "picture": picture_of(st),
+    }  # fmt: skip
+
+
+class Trace:
+    """One measurement on the probe's clock: a row a read, a mark a write, reads `every_s` apart (the
+    measurement's once a second, the restore's poll)."""
+
+    def __init__(self, run, every_s=None):
+        self.run = run
+        self.every_s = run.measure["every_s"] if every_s is None else every_s
+        self.t0 = run.client.clock()
+        self.rows, self.marks = [], []
+
+    def now(self):
+        return round(self.run.client.clock() - self.t0, 2)
+
+    def put(self, body, path="/execution", what=None):
+        """One write of the sequence, alone: its answer's time; Precondition when it is refused."""
+        answer = self.run.put(body, path)
+        t = self.now()
+        self.marks.append({"t": t, "what": what or "write", "path": path, "body": body, "status": answer.status})
+        if answer.status != 200:
+            raise Precondition("%s was refused: %s" % (what or describe("PUT", path, body), self.run.show(answer)))
+        return t
+
+    def read(self):
+        st = self.run.read()
+        self.rows.append(row_of(st, self.now()))
+        return st
+
+    def until(self, pred, timeout):
+        """Reads until pred(state) holds or `timeout` passes: (the time of the read it held at, else None;
+        the last state)."""
+        deadline = self.run.client.clock() + timeout
+        while True:
+            st = self.read()
+            if st is not None and pred(st):
+                return self.rows[-1]["t"], st
+            if self.run.client.clock() >= deadline:
+                return None, st
+            self.run.client.sleep(self.every_s)
+
+    def hold(self, seconds, each=None):
+        """A wait that keeps the record: reads for `seconds`, `each(state)` at every read; the last state."""
+        deadline = self.run.client.clock() + seconds
+        while True:
+            st = self.read()
+            if each is not None and st is not None:
+                each(st)
+            left = deadline - self.run.client.clock()
+            if left <= 0:
+                return st
+            self.run.client.sleep(min(self.every_s, left))
+
+    def record(self):
+        return {"rows": self.rows, "marks": self.marks}
+
+
+def _rest_of(st):
+    return (mode_of(st), dig(st, "execution.hdmiSource"), dig(st, "execution.syncActive"))
+
+
+def _on(k):
+    return lambda s: is_awake(s) and dig(s, "execution.hdmiSource") == k
+
+
+def _shows(k):
+    return lambda s: picture_of(s, k) is True
+
+
+def m_awake_on(tr, k):
+    """The box awake on k: woken alone if asleep, then {"hdmiSource": k} alone and a read that shows it."""
+    step = tr.run.cure_cfg["step_s"]
+    st = tr.read()
+    if is_asleep(st):
+        tr.put({"hdmiActive": True}, what="wake")
+        _, st = tr.until(is_awake, step)
+    if dig(st, "execution.hdmiSource") != k:
+        tr.put({"hdmiSource": k}, what="input %s" % k)
+        t, st = tr.until(_on(k), step)
+        if t is None:
+            raise Precondition("the box did not read %s awake" % k)
+    return st
+
+
+def m_power_save_on(tr, k):
+    """Power save on input k, as the night's runs did it: the box awake on k, away_s, {"mode": "powersave"},
+    a read that shows it asleep, asleep_s."""
+    cfg = tr.run.measure
+    m_awake_on(tr, k)
+    tr.hold(cfg["away_s"])
+    tr.put({"mode": "powersave"}, what="power save on %s" % k)
+    t, st = tr.until(is_asleep, tr.run.cure_cfg["step_s"])
+    if t is None:
+        raise Precondition("the box did not go to power save on %s" % k)
+    tr.hold(cfg["asleep_s"])
+
+
+def m_wake(tr):
+    """{"hdmiActive": true} alone and a read that shows the box awake: the wake's time."""
+    t = tr.put({"hdmiActive": True}, what="the wake alone")
+    woke, _ = tr.until(is_awake, tr.run.cure_cfg["step_s"])
+    if woke is None:
+        raise Precondition("the box did not wake")
+    return t
+
+
+def m_stop(tr):
+    """A box that syncs stopped: {"syncActive": false} and a read in passthrough."""
+    st = tr.read()
+    if mode_of(st) in SYNC_MODES:
+        tr.put({"syncActive": False}, what="stop")
+        t, st = tr.until(lambda s: mode_of(s) == "passthrough", tr.run.cure_cfg["step_s"])
+        if t is None:
+            raise Precondition("the box did not stop syncing")
+    return st
+
+
+def m_picture_first(tr, step, k):
+    """The steps that need the source playing: the box awake on k with a picture, else Precondition."""
+    st = tr.read()
+    if picture_of(st, k) is not True:
+        raise Precondition(
+            "%s needs a picture on %s (the receiver on and playing, the box awake on it): the box reads %s on %s, "
+            "specs %r" % (step, k, mode_of(st), dig(st, "execution.hdmiSource"), dig(st, "hdmi.contentSpecs"))
+        )
+    return st
+
+
+def m_room(tr, step, phase, k, on, always=False):
+    """The owner's room (one ask, then the probe reads): no ask when k already reads as wanted (linked or a
+    picture for on; neither for off), unless `always` (a dark input may be a stuck one, AF6, with the
+    receiver on). The box is put awake on k first: only the selected input reads linked (AF3)."""
+    run = tr.run
+    m_awake_on(tr, k)
+
+    def wanted(s):
+        linked = dig(s, "hdmi.%s.status" % k) == "linked" or picture_of(s, k) is True
+        return linked if on else not linked
+
+    st = tr.read()
+    if st is not None and wanted(st) and not always:
+        return st
+    run.prompt(
+        step,
+        phase,
+        "Turn the room %s now (the receiver %s); the probe watches %s for up to %.0f s."
+        % ("ON" if on else "OFF", "on and playing" if on else "off", k, run.hands_wait_s),
+    )
+    t, st = tr.until(wanted, run.hands_wait_s)
+    if t is None:
+        raise Precondition("%s did not read %s within %.0f s" % (k, "linked" if on else "dark", run.hands_wait_s))
+    return st
+
+
+def _secs(value):
+    return "%.1f s" % value if isinstance(value, (int, float)) else "none"
+
+
+def am24(run, opts):
+    """AM24: each box-wide key at 0 (already 0: at 1, then 0), read back once a second for 5 s with mode,
+    input and syncActive watched, inactivePowersave also at 10000, then its first value."""
+    tr, cfg = Trace(run), run.measure
+    behavior = (tr.read() or {}).get("behavior") or {}
+    result = {"absent": [key for key in BOX_WIDE if key not in behavior], "keys": {}, "runs": []}
+    for key in BOX_WIDE:  # SB62: usbPowersave and hpdInputSwitch on HSB1 and HSB2 only, the other two everywhere
+        expected = key in ("inactivePowersave", "cecPowersave") or run.model in ("HSB1", "HSB2")
+        run.v.check(
+            "SB62",
+            (key in behavior) == expected,
+            "a %s %s %s" % (run.model, "has" if expected else "lacks", key),
+            "it %s" % ("has it" if key in behavior else "lacks it"),
+        )
+    good = True
+    for key in BOX_WIDE:
+        first = behavior.get(key)
+        if not isinstance(first, int) or isinstance(first, bool):
+            continue
+        values = [0] if first != 0 else [1, 0]
+        if key == "inactivePowersave":
+            values.append(10000)  # SB61's range
+        if values[-1] != first:
+            values.append(first)
+        writes = []
+        for value in values:
+            before = _rest_of(tr.read())
+            t = tr.put({key: value}, "/behavior", what="%s %d" % (key, value))
+            seen, still = [], [True]
+
+            def each(st, key=key, value=value, seen=seen, still=still, before=before):
+                if not seen and dig(st, "behavior.%s" % key) == value:
+                    seen.append(tr.rows[-1]["t"])
+                if _rest_of(st) != before:
+                    still[0] = False
+
+            st = tr.hold(cfg["readback_s"], each)
+            back = round(seen[0] - t, 2) if seen else None
+            writes.append({"value": value, "read_back_s": back, "unchanged": still[0]})
+            rule = "SB61" if key == "inactivePowersave" else "SB60"
+            run.v.check(
+                rule,
+                back is not None,
+                "%s %d is taken and reads back" % (key, value),
+                "reads %s" % dig(st, "behavior.%s" % key),
+            )
+            run.v.check(
+                "SB63",
+                still[0],
+                "PUT /behavior {%s: %d} changes nothing at once (mode, input and syncActive for %.0f s)"
+                % (key, value, cfg["readback_s"]),
+                "they read %s, then %s" % (before, _rest_of(st)),
+            )
+            good = good and back is not None and still[0]
+        result["keys"][key] = {"first": first, "writes": writes}
+        said = [
+            "%d read back %s%s" % (w["value"], _secs(w["read_back_s"]), "" if w["unchanged"] else ", the box changed")
+            for w in writes
+        ]
+        result["runs"].append({"text": "%s (first %s): %s" % (key, first, ", ".join(said))})
+    if result["absent"]:
+        result["runs"].append({"text": "absent on this box (not sent): %s" % ", ".join(result["absent"])})
+    result["decision"] = (
+        "the box-wide writes land, read back and change nothing at once: 4.9's settings write as built"
+        if good
+        else "a box-wide write did not land or changed the box: 4.9's settings write needs another look"
+    )
+    result.update(tr.record())
+    return result
+
+
+def am25(run, opts):
+    """AM25: {"input<B>": {"linkAutoSync": 0}} alone (already 0: 1), read back; did that input's other keys
+    keep their values? The same for each key of the away input; each input then back as its whole object."""
+    tr, cfg = Trace(run), run.measure
+    k, k2 = opts["wired"], opts["away"]
+    behavior = (tr.read() or {}).get("behavior") or {}
+    plan = [(k, "linkAutoSync")] + [(k2, flag) for flag in PER_INPUT if k2]
+    result = {"writes": [], "runs": []}
+    for port, flag in plan:
+        if not isinstance(behavior.get(port), dict) or flag not in behavior[port]:
+            result["runs"].append({"text": "%s has no %s: not sent" % (port, flag)})
+            continue
+        before = copy.deepcopy((tr.read() or {}).get("behavior") or {})
+        first = before[port][flag]
+        value = 0 if first != 0 else 1
+        tr.put({port: {flag: value}}, "/behavior", what="%s.%s %d alone" % (port, flag, value))
+        t, st = tr.until(lambda s, p=port, f=flag, v=value: dig(s, "behavior.%s.%s" % (p, f)) == v, cfg["readback_s"])
+        after = (st or {}).get("behavior") or {}
+        changed = {
+            f: [v, dig(after, "%s.%s" % (port, f))]
+            for f, v in before[port].items()
+            if f != flag and dig(after, "%s.%s" % (port, f)) != v
+        }
+        others = sorted(p for p in before if p != port and not similar(before[p], after.get(p)))
+        merged = t is not None and not changed and not others
+        run.v.check(
+            "SB60",
+            merged,
+            "{%s: {%s: %d}} alone lands and the input's other keys keep their values (a partial object is merged)"
+            % (port, flag, value),
+            "landed %s, changed %s, other keys changed in %s" % (t is not None, changed or "nothing", others or "none"),
+        )
+        whole = {f: v for f, v in before[port].items() if not isinstance(v, dict)}
+        tr.put({port: whole}, "/behavior", what="%s back, its whole object" % port)
+        tr.until(lambda s, p=port, w=whole: similar(dig(s, "behavior.%s" % p), w), cfg["readback_s"])
+        entry = {"input": port, "key": flag, "value": value, "landed": t is not None, "changed": changed}
+        result["writes"].append(dict(entry, others=others, merged=merged))
+        how = "merged" if merged else "NOT merged (%s)" % (changed or others or "it did not land")
+        result["runs"].append({"text": "%s.%s %d: %s" % (port, flag, value, how)})
+    merged = [w["merged"] for w in result["writes"]]
+    result["merged"] = all(merged) if merged else None
+    result["decision"] = (
+        "nothing to write on this box"
+        if not merged
+        else "a partial inputN object is merged: own.WHOLE_INPUT stays false (4.9 as built)"
+        if all(merged)
+        else "a partial inputN object is not merged: own.WHOLE_INPUT = true (each input's whole object, as read)"
+    )
+    result.update(tr.record())
+    return result
+
+
+def am30(run, opts):
+    """AM30: receiver playing; power save on the away input; the wake alone; the wired input; a read that
+    shows it; then at once the cure (sleep, 3 s, wake, start): a picture within 15 s? Twice."""
+    tr = Trace(run)
+    k, k2 = opts["wired"], opts["away"]
+    m_picture_first(tr, "AM30", k)
+    result = {"runs": []}
+    for n in (1, 2):
+        m_power_save_on(tr, k2)
+        m_wake(tr)
+        m_awake_on(tr, k)
+        seen = run.cure(k, start=MEASURE_MODE, trace=tr)
+        after = seen["picture_at"] - seen["start"] if seen["picture"] and seen["start"] is not None else None
+        run.v.check(
+            "SB135",
+            seen["picture"],
+            "a box only a read on %s before the cure's sleep wakes there with a picture (AM30 run %d)" % (k, n),
+            "no picture within %.0f s of the start" % run.cure_cfg["wait_s"],
+        )
+        how = "no picture"
+        if seen["picture"]:
+            how = "a picture %s after the start, %s after the sleep" % (_secs(after), _secs(seen["picture_at"]))
+        result["runs"].append(dict(seen, run=n, after_start_s=after, text="run %d: %s" % (n, how)))
+    holds = all(r["picture"] for r in result["runs"])
+    result["sr3"] = holds
+    result["decision"] = (
+        "SR3 holds: seat.RECIPE may be SR3, and SR0's at-risk bound (10 s, 6.2) may be shortened"
+        if holds
+        else "SR3 does not hold: seat.RECIPE stays SR0, its at-risk bound 10 s"
+    )
+    result.update(tr.record())
+    return result
+
+
+def am32(run, opts):
+    """AM32: with linkAutoSync 0 on the wired input, a box stuck by the one-PUT start after a sleep on the
+    away input, then the cure with a read that shows it asleep before the wake: a picture? Twice; a third
+    time stuck by AF17's route (the wired input selected while asleep, the wake, the start)."""
+    tr, cfg = Trace(run), run.measure
+    k, k2 = opts["wired"], opts["away"]
+    st = m_picture_first(tr, "AM32", k)
+    if dig(st, "behavior.%s.linkAutoSync" % k) not in (None, 0):
+        tr.put({k: {"linkAutoSync": 0}}, "/behavior", what="%s linkAutoSync 0" % k)
+    result = {"runs": []}
+    for n, route in ((1, "one_put"), (2, "one_put"), (3, "asleep_select")):
+        m_power_save_on(tr, k2)
+        if route == "one_put":
+            start = tr.put(
+                {"hdmiActive": True, "hdmiSource": k, "mode": MEASURE_MODE, "syncActive": True},
+                what="the one-PUT start on %s" % k,
+            )
+        else:
+            tr.put({"hdmiSource": k}, what="%s selected while asleep" % k)
+            t, st = tr.until(lambda s: dig(s, "execution.hdmiSource") == k, run.cure_cfg["step_s"])
+            run.v.check(
+                "SB140",
+                t is not None and is_asleep(st),
+                "{hdmiSource: %s} in power save answers 200, the source reads it and the box stays asleep" % k,
+                "mode %s on %s" % (mode_of(st), dig(st, "execution.hdmiSource")),
+            )
+            m_wake(tr)
+            start = tr.put({"mode": MEASURE_MODE, "syncActive": True}, what="the start")
+        t, st = tr.until(_shows(k), cfg["stuck_s"])
+        stuck = t is None
+        entry = {"run": n, "route": route, "stuck": stuck, "syncing": mode_of(st) in SYNC_MODES, "picture": None}
+        run.v.check(
+            "SB132",
+            stuck,
+            "after a sleep on %s the start on %s (%s) syncs with no picture" % (k2, k, route.replace("_", " ")),
+            "a picture %s after the start" % _secs(None if t is None else t - start),
+        )
+        if stuck:
+            seen = run.cure(k, start=MEASURE_MODE, trace=tr)
+            entry.update(seen)
+            run.v.check(
+                "SB138",
+                seen["picture"],
+                "the cure (a read that shows it asleep before the wake) gives %s a picture (run %d, %s)"
+                % (k, n, route.replace("_", " ")),
+                "no picture within %.0f s of the start" % run.cure_cfg["wait_s"],
+            )
+        if not stuck:
+            how = "not stuck (a picture %s after the start): the cure was not tried" % _secs(t - start)
+        elif entry["picture"]:
+            how = "stuck, then the cure: a picture %s after its sleep" % _secs(entry.get("picture_at"))
+        else:
+            how = "stuck, then the cure: no picture"
+        entry["text"] = "run %d (%s): %s" % (n, route.replace("_", " "), how)
+        result["runs"].append(entry)
+    cured = [r for r in result["runs"] if r["stuck"]]
+    result["decision"] = (
+        "the box did not get stuck: the cure was not tried (SB132 does not hold here)"
+        if not cured
+        else "the cure holds under the driver's own settings (linkAutoSync 0), with the asleep read%s"
+        % (", and on the AF17 route" if any(r["route"] == "asleep_select" for r in cured) else "")
+        if all(r["picture"] for r in cured)
+        else "the cure failed in %d of %d stuck runs: section 7 needs another look"
+        % (sum(1 for r in cured if not r["picture"]), len(cured))
+    )
+    result.update(tr.record())
+    return result
+
+
+def am31(run, opts):
+    """AM31: a source linked on the wired input and its linkAutoSync 1: power save there, the wake alone,
+    does the box sync by itself (AF16)? Then {"syncActive": false} (8.4's stop): does it start again on the
+    same link? Then linkAutoSync 0, power save, the same wake: no sync?"""
+    tr, cfg = Trace(run), run.measure
+    k = opts["wired"]
+    st = m_picture_first(tr, "AM31", k)
+    if dig(st, "behavior.%s.linkAutoSync" % k) is None:
+        raise Precondition("%s has no linkAutoSync" % k)
+    if dig(st, "behavior.%s.linkAutoSync" % k) != 1:
+        tr.put({k: {"linkAutoSync": 1}}, "/behavior", what="%s linkAutoSync 1" % k)
+    m_stop(tr)
+    m_power_save_on(tr, k)
+    wake = m_wake(tr)
+    t, st = tr.until(lambda s: mode_of(s) in SYNC_MODES, cfg["autosync_s"])
+    auto = None if t is None else round(t - wake, 2)
+    run.v.check(
+        "SB139",
+        auto is not None,
+        "with %s's linkAutoSync 1 the box woken alone syncs by itself once the input links (AF16: 13.0 s)" % k,
+        "no sync within %.0f s of the wake" % cfg["autosync_s"],
+    )
+    again = None
+    if auto is not None:
+        tr.put({"syncActive": False}, what="the stop (8.4)")
+        tr.until(lambda s: mode_of(s) == "passthrough", run.cure_cfg["step_s"])
+        t2, st = tr.until(lambda s: mode_of(s) in SYNC_MODES, cfg["autosync_s"])
+        again = t2 is not None
+    tr.put({k: {"linkAutoSync": 0}}, "/behavior", what="%s linkAutoSync 0" % k)
+    m_power_save_on(tr, k)
+    wake0 = m_wake(tr)
+    t0, st = tr.until(lambda s: mode_of(s) in SYNC_MODES, cfg["autosync_s"])
+    run.v.check(
+        "SB73",
+        t0 is None,
+        "with %s's linkAutoSync 0 the same wake starts no sync" % k,
+        "a sync %s after the wake" % _secs(None if t0 is None else t0 - wake0),
+    )
+    first = "no sync within %.0f s" % cfg["autosync_s"]
+    if auto is not None:
+        first = "synced by itself %s after the wake" % _secs(auto)
+    held = "not tried" if again is None else "started again on the same link" if again else "held (no new sync)"
+    texts = (
+        "linkAutoSync 1: " + first,
+        "8.4's stop: " + held,
+        "linkAutoSync 0: " + ("a sync anyway" if t0 is not None else "no sync"),
+    )
+    result = {"auto_s": auto, "again": again, "auto_off": t0 is not None, "runs": [{"text": t} for t in texts]}
+    stop = (
+        "no auto-sync at the wake, so 8.4's stop was not tried"
+        if again is None
+        else "the box started again on the same link after 8.4's stop: R3's once per link is needed"
+        if again
+        else "8.4's stop holds: no new sync on the same link"
+    )
+    off = (
+        "with linkAutoSync 0 no sync at the wake: 8.4's backstop matters only while the setting is on (W2, N4)"
+        if t0 is None
+        else "a sync at the wake even with linkAutoSync 0: 8.4's stop is needed everywhere"
+    )
+    result["decision"] = "%s; %s" % (stop, off)
+    result.update(tr.record())
+    return result
+
+
+def am6(run, opts):
+    """AM6, with the owner (the room): Room off; power save on the away input; the wake; the wired input with
+    no signal; then (a) nothing more, (b) the cure's sleep and wake there with no start (SR4), (c) at Room On
+    the one-PUT start and the cure 10 s after it (SR0); Room On: a picture without a remedy (a, b)?"""
+    tr, cfg = Trace(run), run.measure
+    k, k2 = opts["wired"], opts["away"]
+    result = {"runs": []}
+    for v in opts.get("variant") or ("a", "b", "c"):
+        m_room(tr, "AM6", "off:%s" % v, k, on=False, always=True)
+        m_power_save_on(tr, k2)
+        m_wake(tr)
+        m_awake_on(tr, k)
+        if v == "b":
+            run.cure(k, wait=False, trace=tr)
+        run.prompt(
+            "AM6",
+            "on:%s" % v,
+            "Turn the room ON now (the receiver on, playing what %s shows); the probe watches %s for %.0f s."
+            % (k, k, cfg["room_s"]),
+        )
+        entry = {"variant": v, "cured": False}
+        if v == "c":
+            start = tr.put(
+                {"hdmiSource": k, "mode": MEASURE_MODE, "syncActive": True}, what="the one-PUT start at Room On"
+            )
+            t, _ = tr.until(_shows(k), cfg["at_risk_s"])
+            entry["picture_at"] = None if t is None else round(t - start, 2)
+            if t is None:
+                seen = run.cure(k, start=MEASURE_MODE, trace=tr)
+                entry.update(cured=True, cure=seen, picture=bool(seen["picture"]))
+                if seen["picture"]:
+                    entry["picture_at"] = round(seen["at"] + seen["picture_at"] - start, 2)
+                run.v.check(
+                    "SB138",
+                    seen["picture"],
+                    "the cure during the receiver's boot gives %s a picture" % k,
+                    "no picture within %.0f s of its start" % run.cure_cfg["wait_s"],
+                )
+            else:
+                entry["picture"] = True
+        else:
+            on = tr.now()
+            t, _ = tr.until(_shows(k), cfg["room_s"])
+            entry["picture"] = t is not None
+            entry["picture_at"] = None if t is None else round(t - on, 2)
+            rule, want, text = (
+                ("SB132", False, "a box that woke on %s and moved to %s with no signal stays dark at Room On" % (k2, k))
+                if v == "a"
+                else ("SB135", True, "a box that slept and woke on %s with no signal links when the signal comes" % k)
+            )
+            run.v.check(rule, entry["picture"] is want, text, "a picture %s" % _secs(entry["picture_at"]))
+        entry["text"] = "(%s) %s%s" % (
+            v,
+            "a picture %s after Room On" % _secs(entry["picture_at"]) if entry["picture"] else "no picture",
+            ", after the cure" if entry["cured"] else "",
+        )
+        result["runs"].append(entry)
+    by = {r["variant"]: r for r in result["runs"]}
+    lines = []
+    if "a" in by:
+        lines.append(
+            "(a) %s" % ("a box at risk links later by itself" if by["a"]["picture"] else "a box at risk stays dark")
+        )
+    if "b" in by:
+        sr4 = "works: seat.SEAT_AT_REST may be true (with AM30)"
+        lines.append("(b) SR4 %s" % (sr4 if by["b"]["picture"] else "gives no picture: seat.SEAT_AT_REST stays false"))
+    if "c" in by:
+        lines.append(
+            "(c) SR0's cure during the receiver's boot %s" % ("gives the picture" if by["c"]["picture"] else "fails")
+        )
+    result["decision"] = "; ".join(lines)
+    result.update(tr.record())
+    return result
+
+
+def am8(run, opts):
+    """AM8: inactivePowersave 1, the box in passthrough on the wired input: once with the receiver off, once
+    with the input linked; does it sleep at about 60 s (SB77, SB129)? The first value back at once."""
+    tr, cfg = Trace(run), run.measure
+    k = opts["wired"]
+    first = dig(tr.read(), "behavior.inactivePowersave")
+    if not isinstance(first, int):
+        raise Precondition("this box has no inactivePowersave")
+    result = {"runs": []}
+    for v in opts.get("variant") or ("off", "linked"):
+        m_room(tr, "AM8", v, k, on=v == "linked")
+        st = m_stop(tr)
+        solo = dig(st, "behavior.soloMode") == 1
+        any_linked = any(dig(st, "hdmi.%s.status" % p) == "linked" for p in inputs_of(st))
+        expect = not any_linked or (not solo and dig(st, "hdmi.output.status") != "linked")
+        t = tr.put({"inactivePowersave": 1}, "/behavior", what="inactivePowersave 1")
+        slept, _ = tr.until(is_asleep, cfg["idle_s"])
+        tr.put({"inactivePowersave": first}, "/behavior", what="inactivePowersave %d again" % first)
+        if slept is not None:
+            m_wake(tr)
+        after = None if slept is None else round(slept - t, 2)
+        where = "the receiver off" if v == "off" else "the input linked"
+        said = "a sleep" if expect else "no sleep"
+        for rule in ("SB77",) + (("SB129",) if solo else ()):
+            run.v.check(
+                rule,
+                (slept is not None) == expect,
+                "inactivePowersave 1 in passthrough on %s, %s: %s within %.0f s" % (k, where, said, cfg["idle_s"]),
+                "a sleep %s after the write" % _secs(after),
+            )
+        seen = "a sleep %s after the write" % _secs(after) if after is not None else "no sleep"
+        text = "%s: %s (SB77 says %s)" % (v, seen, said)
+        result["runs"].append({"variant": v, "slept_s": after, "expected": expect, "solo": solo, "text": text})
+    slept = [r for r in result["runs"] if r["slept_s"] is not None]
+    result["decision"] = (
+        "a drifted idle timer sleeps the box %s here: AC65's re-assertion at the next read covers it"
+        % ", ".join("%s after %s" % (r["variant"], _secs(r["slept_s"])) for r in slept)
+        if slept
+        else "the idle timer at 1 minute did not sleep the box: a drifted timer costs nothing before the next read"
+    )
+    result.update(tr.record())
+    return result
+
+
+def am13(run, opts):
+    """AM13's box half: the box-wide keys at 0 (the probe's own write), the owner's restart from the Hue
+    app, then mode, input and behavior: did the 0 values persist?"""
+    tr, cfg = Trace(run), run.measure
+    st = tr.read() or {}
+    keys = [key for key in BOX_WIDE if isinstance(dig(st, "behavior.%s" % key), int)]
+    if not keys:
+        raise Precondition("this box has none of the box-wide keys")
+    tr.put({key: 0 for key in keys}, "/behavior", what="the box-wide keys at 0")
+    t, st = tr.until(lambda s: all(dig(s, "behavior.%s" % key) == 0 for key in keys), cfg["readback_s"])
+    if t is None:
+        raise Precondition("the box-wide keys did not read 0")
+    before = {"mode": mode_of(st), "source": dig(st, "execution.hdmiSource")}
+    how, silence = await_restart(
+        run, "AM13", "Restart the box from the Hue Sync app now (Settings, the box, Restart).", cfg["restart_s"]
+    )
+    if how != "back":
+        raise Precondition(
+            "the box kept answering for %.0f s" % silence if how == "kept" else "no answer within %.0f s" % silence
+        )
+    t, st = tr.until(lambda s: isinstance(s, dict), cfg["readback_s"] + run.cure_cfg["step_s"])
+    if st is None:
+        raise Precondition("the probe's token is refused after the restart")
+    kept = {key: dig(st, "behavior.%s" % key) for key in keys}
+    persisted = all(value == 0 for value in kept.values())
+    after = {"mode": mode_of(st), "source": dig(st, "execution.hdmiSource")}
+    run.v.check(
+        "SB120",
+        persisted,
+        "after a restart (%.0f s of silence) the box-wide keys written at 0 still read 0" % silence,
+        "they read %s" % kept,
+    )
+    text = "the restart: %.0f s of silence; %s on %s before, %s on %s after; behavior %s" % (
+        silence, before["mode"], before["source"], after["mode"], after["source"],
+        "kept at 0" if persisted else "reset: %s" % kept,
+    )  # fmt: skip
+    result = {"silence_s": round(silence, 1), "before": before, "after": after, "kept": kept}
+    result.update(persisted=persisted, runs=[{"text": text}])
+    result["decision"] = (
+        "the box keeps its settings across a restart: AC65's re-assertion is for the Hue app, not for restarts"
+        if persisted
+        else "a restart resets %s: the first reads after every restart write them again (AC9, AC65)"
+        % ", ".join(key for key, value in kept.items() if value != 0)
+    )
+    result.update(tr.record())
+    return result
+
+
+# step -> (what, who, the rules its verdicts go to, the variants it takes, the function)
+MEASURE_STEPS = {
+    "AM6": (
+        "Room off and on around a wake elsewhere: (a) nothing, (b) the sleep and wake on the wired input (SR4), "
+        "(c) the start at Room On and the cure 10 s after it (SR0)",
+        "the owner (the room) and the probe",
+        ("SB132", "SB135", "SB138"),
+        ("a", "b", "c"),
+        am6,
+    ),
+    "AM8": (
+        "inactivePowersave at 1 minute on the wired input: with the receiver off, and with the input linked",
+        "the probe (the owner for the receiver)",
+        ("SB77", "SB129"),
+        ("off", "linked"),
+        am8,
+    ),
+    "AM13": (
+        "the box-wide keys at 0 across the owner's restart from the Hue app (AM13's box half)",
+        "the owner (the restart) and the probe",
+        ("SB120",),
+        (),
+        am13,
+    ),
+    "AM24": (
+        "each box-wide key written, read back for 5 s with mode and input watched, then back",
+        "the probe",
+        ("SB60", "SB61", "SB62", "SB63"),
+        (),
+        am24,
+    ),
+    "AM25": ("each per-input key alone: is a partial inputN object merged?", "the probe", ("SB60",), (), am25),
+    "AM30": (
+        "SR3: a wake elsewhere, the wired input for one read, then at once the cure; a picture? Twice",
+        "the probe (the receiver playing)",
+        ("SB135",),
+        (),
+        am30,
+    ),
+    "AM31": (
+        "auto-sync at a wake with linkAutoSync 1, 8.4's stop, then linkAutoSync 0",
+        "the probe (the source playing)",
+        ("SB73", "SB139"),
+        (),
+        am31,
+    ),
+    "AM32": (
+        "the cure under linkAutoSync 0 with the asleep read, twice after the one-PUT start, once on AF17's route",
+        "the probe (the receiver playing)",
+        ("SB132", "SB138", "SB140"),
+        (),
+        am32,
+    ),
+}
+
+
+def normalise_step(value):
+    """--step's AM<n>: "am24", "24" and "AM24" alike; ProbeError for a step that is not one of MEASURE_STEPS."""
+    digits = re.sub(r"^(?i:am)", "", str(value or "").strip())
+    step = "AM%d" % int(digits) if digits.isdigit() else str(value)
+    if step not in MEASURE_STEPS:
+        raise ProbeError("no measurement %s (have %s)" % (value, ", ".join(MEASURE_STEPS)))
+    return step
+
+
+def save_measure(out_dir, step, result, redactor):
+    """measure.json: {"version": 1, "steps": {AMn: the step's result, redacted, with its time}}."""
+    path = os.path.join(out_dir, "measure.json")
+    data = _read_json(path, {"version": 1, "steps": {}})
+    data.setdefault("steps", {})[step] = redactor.json(dict(result or {}, time=iso_now()))
+    _write_json(path, data)
+    return path
+
+
+def write_measure_report(out_dir):
+    """measure-report.md from measure.json: per step what ran, each run's line and the decision. Its path
+    and the decision lines to print."""
+    steps = _read_json(os.path.join(out_dir, "measure.json"), {}).get("steps") or {}
+    lines = [
+        "# Sync box measurements (#602)",
+        "",
+        "The opt-in steps of `docs/syncbox-awake-design.md` section 14, run by `tools/fakebox/conformance.py "
+        "measure`. Every address, id, name and token is replaced by a placeholder.",
+        "",
+    ]
+    printout = []
+    for step in sorted(steps, key=lambda s: int(s[2:]) if s[2:].isdigit() else 0):
+        r = steps[step]
+        what = MEASURE_STEPS.get(step, ("",))[0]
+        lines += ["## %s: %s" % (step, what), "", "- Run: %s" % r.get("time")]
+        if r.get("skipped"):
+            lines.append("- Not done: %s" % r["skipped"])
+        lines += ["- %s" % run_.get("text") for run_ in r.get("runs") or () if run_.get("text")]
+        if r.get("decision"):
+            lines.append("- **Decides:** %s" % r["decision"])
+            printout.append("%s: %s" % (step, r["decision"]))
+        lines.append("")
+    path = os.path.join(out_dir, "measure-report.md")
+    os.makedirs(out_dir, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines))
+    return path, printout
+
+
 # -- the report ---------------------------------------------------------------------------------------
 
 
@@ -4296,6 +5289,11 @@ def write_report(out_dir, report_path=None):
     for rule, items in hands.items():
         entries.setdefault(rule, []).extend(items)
     rules = behaviour_rules() or [(r, False) for r in sorted(entries, key=lambda r: int(r[2:]))]
+    steps = {}
+    for step, (_, _, step_rules, _, _) in MEASURE_STEPS.items():
+        for rule in step_rules:
+            steps.setdefault(rule, []).append(step)
+    measured = {r: "an opt-in measurement (#602): measure --step %s" % " or ".join(s) for r, s in steps.items()}
     final = {}
     lines = [
         "# Sync box conformance (#547)",
@@ -4324,7 +5322,7 @@ def write_report(out_dir, report_path=None):
         items = entries.get(rule, [])
         verdict = combine(items)
         if verdict == "not checked" and not items:
-            why = HANDS.get(rule) or NOT_PROBED.get(rule) or "no check (shown by its sources)"
+            why = HANDS.get(rule) or NOT_PROBED.get(rule) or measured.get(rule) or "no check (shown by its sources)"
             items = [{"verdict": "not checked", "detail": why, "source": "-"}]
         final[rule] = verdict
         counts[verdict] = counts.get(verdict, 0) + 1
@@ -4559,6 +5557,63 @@ def hands_probe(
     return code, run.v.items, run
 
 
+def measure_probe(
+    client, store, step, *, wired=None, away=None, variant=None, out_dir=DEFAULT_OUT, log=print, **options
+):
+    """`measure --step AMn`: one opt-in measurement of #602 (MEASURE_STEPS). Identity, the pending restore, the
+    snapshot, the step, then the restore (the box awake on its wired input with a picture). Returns (exit
+    code, the step's result, Run)."""
+    step = normalise_step(step)
+    what, who, _, variants, fn = MEASURE_STEPS[step]
+    if variant is not None and variant not in variants:
+        raise ProbeError(
+            "%s takes %s" % (step, "the variants %s" % ", ".join(variants) if variants else "no --variant")
+        )
+    run = Run(client, store, out_dir=out_dir, log=log, wired=wired, **options)
+    run.v.source = "measure %s" % step
+    run.identify()
+    run.apply_pending()
+    run.begin()
+    k = run.wired
+    if k not in run.inputs:
+        raise ProbeError("no wired input %s on this box (it has %s)" % (k, ", ".join(run.inputs)))
+    if away is not None and (away not in run.inputs or away == k):
+        raise ProbeError("--away names another input of this box than %s (it has %s)" % (k, ", ".join(run.inputs)))
+    opts = {"wired": k, "away": away or run.other_input(k), "variant": (variant,) if variant else None}
+    if opts["away"] is None and step in ("AM6", "AM25", "AM30", "AM32"):
+        raise ProbeError("%s needs a second input: this box has one" % step)
+    run.save_pending()
+    run._log("measurement %s (%s): %s; the wired input %s, the other %s" % (step, who, what, k, opts["away"]))
+    code, result = 0, None
+    with orderly_signals():
+        try:
+            result = fn(run, opts)
+            run._log("%s: %s" % (step, result.get("decision")))
+        except Precondition as error:
+            run._log("%s could not be done: %s" % (step, error))
+            result, code = {"skipped": str(error)}, 1
+        except KeyboardInterrupt:
+            code = 130
+            client.close()
+            run._log("interrupted: restoring")
+            result = {"skipped": "interrupted"}
+        finally:
+            diffs = run.restore_all()
+            if diffs:
+                run._log("restore INCOMPLETE: %s" % run.redactor.text("; ".join("%s %s → %s" % d for d in diffs)))
+                code = code or 1
+            else:
+                run._log("restore checked: the box reads as before, awake on %s" % k)
+                run.clear_pending()
+            if result is not None:
+                save_measure(out_dir, step, result, run.redactor)
+            merge_hands(out_dir, run.v.items, run.v.source)
+            write_report(out_dir)
+            path, _ = write_measure_report(out_dir)
+            run._log("report: %s" % path)
+    return code, result, run
+
+
 def normalise_only(values):
     """--only's rules as SB<n>: "sb42", "42" and "SB42" alike; None when not given."""
     if not values:
@@ -4600,16 +5655,19 @@ def build_parser():
     p.add_argument("--twice", action="store_true", help="then wait for a second press (SB85, SB86)")
     p.add_argument("--wait", type=float, default=REGISTER_WAIT_S, help="seconds to wait for each press")
     common(p)
+    wired_help = "the box's wired input, where the restore leaves it awake (default the one it is on at the start)"
     p = sub.add_parser("run", help="every check that needs no hands (the lights change while it runs)")
     p.add_argument("--only", nargs="+", metavar="SB", help="only the checks of these rules")
     p.add_argument("--report", help="the report's path (default <out>/report.md)")
     p.add_argument("--budget", type=float, default=BUDGET_S, help="seconds after which no check starts")
+    p.add_argument("--wired", metavar="inputN", help=wired_help)
     common(p)
     p = sub.add_parser("hands", help="one hands-on step (2 to 6): set up, say what to do, read the box")
     p.add_argument("--step", type=int, help="the step")
     p.add_argument("--list", action="store_true", help="list the steps")
     p.add_argument("--input", help="the input of the source for steps 2, 3 and 6 (default the one that reads linked)")
     p.add_argument("--wait", type=float, default=HANDS_WAIT_S, help="seconds to wait for each action")
+    p.add_argument("--wired", metavar="inputN", help=wired_help)
     p.add_argument("--address", help="the box's address (host or host:port)")
     p.add_argument("--port", type=int, default=None, help="the box's port (default 443)")
     six = p.add_argument_group("step 6, the resync probe (docs/syncbox-resync-design.md 13)")
@@ -4620,6 +5678,18 @@ def build_parser():
     six.add_argument("--bridge-port", type=int, default=None, help="the bridge's port (default 443)")
     six.add_argument("--bridge-id", help="pin the bridge's id (the certificate's common name)")
     six.add_argument("--bridge-cafile", help="the root to trust for the bridge (a test option; default its bundle)")
+    common(p, address=False)
+    p = sub.add_parser(
+        "measure", help="one opt-in measurement of #602 (docs/syncbox-awake-design.md 14): set up, read, restore"
+    )
+    p.add_argument("--step", help="the measurement (AM6, AM8, AM13, AM24, AM25, AM30, AM31, AM32)")
+    p.add_argument("--list", action="store_true", help="list the measurements")
+    p.add_argument("--wired", metavar="inputN", help="the wired input, B (default the one the box is on)")
+    p.add_argument("--away", metavar="inputN", help="the other input, A ('input 2' of the runs; default the next)")
+    p.add_argument("--variant", help="AM6: a, b or c; AM8: off or linked (default every variant)")
+    p.add_argument("--wait", type=float, default=HANDS_WAIT_S, help="seconds to wait for each of the owner's actions")
+    p.add_argument("--address", help="the box's address (host or host:port)")
+    p.add_argument("--port", type=int, default=None, help="the box's port (default 443)")
     common(p, address=False)
     p = sub.add_parser("forget", help="put the box back from a pending restore, then delete the probe's registrations")
     p.add_argument("--discard-pending", action="store_true", help="drop a pending restore that cannot be applied")
@@ -4645,10 +5715,20 @@ def main(argv=None):
         _, printout = write_resync_report(args.out)
         for line in printout:
             log(line)
+        if os.path.exists(os.path.join(args.out, "measure.json")):
+            for line in write_measure_report(args.out)[1]:
+                log(line)
         return 0
     if args.cmd == "hands" and (args.list or not args.step):
         for n, (action, command, rules) in sorted(HANDS_STEPS.items()):
             log("%d. %s  [%s; settles %s]" % (n, action, command, " ".join(rules)))
+        return 0 if args.list else 2
+    if args.cmd == "measure" and (args.list or not args.step):
+        for step, (what, who, rules, variants, _) in MEASURE_STEPS.items():
+            log(
+                "%s. %s  [%s; %s%s]"
+                % (step, what, who, " ".join(rules), "; --variant %s" % "|".join(variants) if variants else "")
+            )
         return 0 if args.list else 2
     if not getattr(args, "address", None):
         log("conformance.py: --address is needed")
@@ -4672,11 +5752,18 @@ def main(argv=None):
                 log=log,
                 budget_s=args.budget,
                 address=host,
+                wired=args.wired,
             )
             counts = {}
             for verdict in final.values():
                 counts[verdict] = counts.get(verdict, 0) + 1
             log("verdicts: %s" % ", ".join("%d %s" % (n, k) for k, n in sorted(counts.items())))
+            return code
+        if args.cmd == "measure":
+            code, _, _ = measure_probe(
+                client, store, args.step, wired=args.wired, away=args.away, variant=args.variant, out_dir=args.out,
+                log=log, hands_wait_s=args.wait, address=host,
+            )  # fmt: skip
             return code
         options = {}
         if args.step == 6:
@@ -4690,7 +5777,7 @@ def main(argv=None):
             }  # fmt: skip
         code, _, _ = hands_probe(
             client, store, args.step, given=args.input, out_dir=args.out, log=log, hands_wait_s=args.wait,
-            address=host, **options,
+            address=host, wired=args.wired, **options,
         )  # fmt: skip
         return code
     except ProbeError as error:

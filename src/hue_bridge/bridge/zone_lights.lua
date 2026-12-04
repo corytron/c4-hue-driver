@@ -52,6 +52,20 @@
 -- while all stream, the group shows what Hue reports, as a light does (T2:
 -- Hue keeps reporting the state from before the stream).
 -- streaming_changed(rids) re-sends the state when lamps start or stop.
+--
+-- The last word (#602, docs/syncbox-awake-design.md PB1, PB6, PB12): a PUT to
+-- a streaming lamp changes only the bridge's view, which the put-back sends
+-- when the sync ends. While every lamp of the group streams, `streaming`
+-- "true" goes with `stream_keeps` ("true" while After A Sync Ends is "Put the
+-- lights back", the entertainment module's keeps(); "false" for "As Hue
+-- decides"; left out without that call), so the light driver knows whether to
+-- send a command and which Last Action to write. A group command to a zone
+-- light whose lamps all stream goes out while they are kept (set, dim): a
+-- ramp's time is dropped and a hold goes as its end level in one state PUT
+-- at its stop, until AM26 (e) and (f) measure what a relative dim and a
+-- transition do to a streaming lamp's view; with the entertainment module's
+-- KEEP_COMMANDS (PB12-F) the command is kept for each lamp instead, nothing
+-- goes to Hue, and the device hears the state the bridge knows.
 
 local num = require("common.num")
 local hue_model = require("bridge.hue_model")
@@ -156,7 +170,9 @@ zone_lights.REFRESH_CLEARS = { "id_v1" }
 --                            (docs/keypad-design.md); `level` (number or nil) is the device's estimate sent
 --                            with a stop, for the queue's fallback should the bridge refuse it; true when queued
 --   entertainment            the bridge.entertainment instance, or a function returning it (optional): its
---                            stream_label(light_rid) names who streams (#514); STREAM_LABEL without it
+--                            stream_label(light_rid) names who streams (#514); STREAM_LABEL without it;
+--                            since #602 its keeps() gives `stream_keeps`, and its keep_command(light_rid,
+--                            fields) keeps a group command for each lamp under PB12-F
 function zone_lights.new(ctx)
 	ctx = ctx or {}
 	assert(type(ctx.http) == "function", "zone_lights.new: ctx.http is required")
@@ -504,23 +520,48 @@ end
 
 -- The change detection's signature of the streaming fields (the strings
 -- HUE_STATE carries): "0" while no lamp streams, whatever the count of lamps.
-local function stream_signature(lamps, streaming_lamps, stream_label)
+local function stream_signature(lamps, streaming_lamps, stream_label, stream_keeps)
 	if streaming_lamps == "0" then
 		return "0"
 	end
-	return tostring(lamps) .. ":" .. tostring(streaming_lamps) .. ":" .. tostring(stream_label or "")
+	return tostring(lamps) .. ":" .. tostring(streaming_lamps) .. ":" .. tostring(stream_label or "") .. ":"
+		.. tostring(stream_keeps or "")
+end
+
+-- Every lamp of the group streams (the zone light reads `streaming` "true").
+local function all_stream(view)
+	return view.lamps > 0 and view.streaming == view.lamps
 end
 
 -- HUE_STATE's streaming fields for a stream_view: lamps, streaming_lamps,
--- and streaming "true" with stream_label while every lamp streams, else
--- streaming "false". The second value is their signature (stream_signature).
-local function stream_fields(view)
+-- and streaming "true" with stream_label and (#602) stream_keeps, when
+-- known, while every lamp streams, else streaming "false". The second value
+-- is their signature (stream_signature).
+local function stream_fields(view, stream_keeps)
 	local fields = { lamps = tostring(view.lamps), streaming_lamps = tostring(view.streaming), streaming = "false" }
-	if view.lamps > 0 and view.streaming == view.lamps then
+	if all_stream(view) then
 		fields.streaming = "true"
 		fields.stream_label = view.label or zone_lights.STREAM_LABEL
+		fields.stream_keeps = stream_keeps
 	end
-	return fields, stream_signature(fields.lamps, fields.streaming_lamps, fields.stream_label)
+	return fields, stream_signature(fields.lamps, fields.streaming_lamps, fields.stream_label, fields.stream_keeps)
+end
+
+-- #602 (PB12): "true" while a command to a zone light whose lamps all stream
+-- is sent and kept for the sync's end (the entertainment module's keeps()),
+-- "false" while it is refused; nil without the module or the call, or when
+-- it raises.
+function zone_lights:stream_keeps()
+	local e = self:entertainment()
+	if not e or type(e.keeps) ~= "function" then
+		return nil
+	end
+	local ok, keeps = pcall(e.keeps, e)
+	if not ok then
+		self.ctx.log.warn("zone_lights: entertainment keeps failed: %s", tostring(keeps))
+		return nil
+	end
+	return keeps == true and "true" or "false"
 end
 
 -- Whether the group of registered entry `rid` holds one of the lamps in
@@ -737,7 +778,7 @@ function zone_lights:state_params(rid, reason)
 			params[k] = tostring(v)
 		end
 	end
-	for k, v in pairs((stream_fields(view))) do
+	for k, v in pairs((stream_fields(view, self:stream_keeps()))) do
 		params[k] = v
 	end
 	return params, sig
@@ -751,7 +792,7 @@ function zone_lights:note_stream(rid, params)
 	if params.streaming_lamps == nil then
 		return
 	end
-	local sig = stream_signature(params.lamps, params.streaming_lamps, params.stream_label)
+	local sig = stream_signature(params.lamps, params.streaming_lamps, params.stream_label, params.stream_keeps)
 	self.stream_sent[rid] = sig
 	if sig ~= "0" and params.streaming == "false" then
 		self.still_sent[rid] = still_signature(params.on, params.brightness)
@@ -849,6 +890,21 @@ function zone_lights:streaming_changed(rids)
 	local sent = 0
 	for _, rid in ipairs(self.reg:rids()) do
 		if self.registry[rid].state == "linked" and self:holds_any(rid, set) and self:state_known(rid)
+			and self:send_state(rid, "event") then
+			sent = sent + 1
+		end
+	end
+	return sent
+end
+
+-- #602: After A Sync Ends changed (the driver's property handler): every
+-- linked zone light whose lamps all stream, and whose state is known, hears
+-- its full state again, with the new `stream_keeps`. Returns the number of
+-- devices told.
+function zone_lights:tell_stream_keeps()
+	local sent = 0
+	for _, rid in ipairs(self.reg:rids()) do
+		if self.registry[rid].state == "linked" and self:state_known(rid) and all_stream(self:stream_view(rid))
 			and self:send_state(rid, "event") then
 			sent = sent + 1
 		end
@@ -1161,7 +1217,7 @@ function zone_lights:event_fields(rid, carried)
 			end
 		end
 	end
-	local streaming, stream_sig = stream_fields(view)
+	local streaming, stream_sig = stream_fields(view, self:stream_keeps())
 	if stream_sig ~= (self.stream_sent[rid] or "0") then
 		self.stream_sent[rid] = stream_sig
 		for k, v in pairs(streaming) do
@@ -1397,6 +1453,71 @@ function zone_lights:entry_for_command(params, what)
 	return rid, entry, grouped
 end
 
+-- #602 (PB12): the member lamps of registered group `rid` while every one of
+-- them streams and keeps what is asked for the sync's end (stream_keeps
+-- "true"), else nil: a command then goes as before.
+function zone_lights:kept_lamps(rid)
+	if not all_stream(self:stream_view(rid)) or self:stream_keeps() ~= "true" then
+		return nil
+	end
+	local group = self:group_of(rid)
+	return group and self:member_lights(group) or {}
+end
+
+-- PB12-F: `fields` (the group queue's: on, brightness, x, y, mirek) kept for
+-- each of `lamps` by the entertainment module's keep_command, which keeps
+-- them only under its KEEP_COMMANDS. True when one lamp kept them: nothing
+-- goes to Hue, and the device hears the state the bridge knows.
+function zone_lights:keep_for_lamps(lamps, fields)
+	local e = self:entertainment()
+	if not e or type(e.keep_command) ~= "function" then
+		return false
+	end
+	local kept = false
+	for _, light_rid in ipairs(lamps) do
+		local ok, did = pcall(e.keep_command, e, light_rid, fields)
+		if not ok then
+			self.ctx.log.warn("zone_lights: entertainment keep_command failed: %s", tostring(did))
+		elseif did == true then
+			kept = true
+		end
+	end
+	return kept
+end
+
+-- PB12: a hold on a zone light whose lamps all stream and keep what is asked
+-- goes as its end state, until AM26 (e) measures what a relative dim does to
+-- a streaming lamp's view: up and down send nothing (the device ramps its
+-- own level), the stop sends its level as one state PUT (or, under PB12-F,
+-- keeps it for each lamp). A stop without a level changes nothing. True when
+-- handled.
+function zone_lights:kept_hold(rid, entry, grouped, lamps, direction, level)
+	if direction ~= "stop" then
+		self.ctx.log.info("zone_lights: HUE_DIM %s %s (device %d): its lamps sync with the TV; the hold goes as its end "
+			.. "level at its stop", self:entry_label(rid, entry), direction, entry.device_id)
+		return true
+	end
+	level = num.clamp(level, 0, 100)
+	if level == nil then
+		self.ctx.log.info("zone_lights: HUE_DIM %s stop (device %d): its lamps sync with the TV and the stop has no "
+			.. "level; nothing to keep", self:entry_label(rid, entry), entry.device_id)
+		return false
+	end
+	local fields = { brightness = level, urgent = true }
+	if self:keep_for_lamps(lamps, fields) then
+		self:send_state(rid, "streaming")
+		return true
+	end
+	self.ctx.log.info("zone_lights: HUE_DIM %s stop (device %d): its lamps sync with the TV; %s %% kept for after the "
+		.. "sync", self:entry_label(rid, entry), entry.device_id, tostring(level))
+	if self.ctx.group_set(grouped, fields) ~= true then
+		self.ctx.log.warn("zone_lights: HUE_DIM for %s (device %d): nothing queued", self:entry_label(rid, entry),
+			entry.device_id)
+		return false
+	end
+	return true
+end
+
 -- HUE_SET { rid, on?, brightness?, x?, y?, mirek?, rate?, urgent? } (strings):
 -- the absolute body of Decision 5 on the group's grouped_light through
 -- ctx.group_set (coalesced per group by the driver's group queue, which
@@ -1443,6 +1564,17 @@ function zone_lights:set(params)
 			tostring(fields.brightness), tostring(fields.x), tostring(fields.y), tostring(fields.mirek),
 			tostring(fields.rate), fields.urgent and " urgent" or "")
 	end
+	local lamps = self:kept_lamps(rid)
+	if lamps then
+		-- #602 (PB12): its lamps all sync with the TV and keep what is asked.
+		if self:keep_for_lamps(lamps, fields) then
+			self.ctx.log.info("zone_lights: HUE_SET %s (device %d): its lamps sync with the TV; kept for after the sync",
+				self:entry_label(rid, entry), entry.device_id)
+			self:send_state(rid, "streaming")
+			return true
+		end
+		fields.rate = nil  -- no dynamics.duration to a streaming lamp until AM26 (f)
+	end
 	if self.ctx.group_set(grouped, fields) ~= true then
 		self.ctx.log.warn("zone_lights: HUE_SET for %s (device %d): nothing queued", self:entry_label(rid, entry),
 			entry.device_id)
@@ -1472,6 +1604,10 @@ function zone_lights:dim(params)
 		self.ctx.log.warn("zone_lights: HUE_DIM for %s (device %d) ignored: unknown direction %s",
 			self:entry_label(rid, entry), entry.device_id, util.echo(direction, util.LOG_MAX))
 		return false
+	end
+	local lamps = self:kept_lamps(rid)
+	if lamps then
+		return self:kept_hold(rid, entry, grouped, lamps, direction, params.level)
 	end
 	local body, level
 	if direction == "stop" then

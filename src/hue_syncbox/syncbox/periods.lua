@@ -9,7 +9,12 @@
 -- settings when sync starts and at each boundary while syncing. A manual
 -- change (a Watch-menu button, a remote, a keypad, a programmed command) is
 -- never overridden by a boundary: it holds until the source changes or sync
--- stops (design 5.3, contracts C1.9).
+-- stops (design 5.3, contracts C1.9). The seat module's cure is no sync
+-- stop (#602, docs/syncbox-awake-design.md 7.4 and 7.6): it stops the sync
+-- for a few seconds inside its window, which this module never sees,
+-- because the driver's view holds the sync on there; no hold is released,
+-- the cure's start carries the levels the box had, and a boundary that falls
+-- inside the window is applied by the driver at its close.
 --
 --   local p = periods.new{ timer, now, settings, sunset, log, on_boundary,
 --                          zone, persist_get, persist_set }
@@ -37,13 +42,16 @@
 --                        second value the list of the held fields left out.
 --                        `period` defaults to the current one; `mode` (the
 --                        state model's mode) other than video, game or music
---                        (passthrough, powersave) gives nothing to apply
+--                        (passthrough, powersave: a read inside a cure's
+--                        window shows the driver's view, #602 7.6) gives
+--                        nothing to apply
 --   p:hold(field)        "intensity" | "brightness" set by hand: boundaries
 --                        and settings_for leave it out until p:release.
 --                        Persisted, so a Director restart during a film
 --                        keeps it. true, or false for an unknown field
 --   p:release(reason)    every hold ends ("source": the source changed;
---                        "stop": sync stopped); returns the fields released
+--                        "stop": sync stopped, never a cure's few seconds,
+--                        #602 2.6); returns the fields released
 --   p:held(field), p:holds()  one hold; the held fields, sorted
 --   p:period()           the period last noted (start, boundary, refresh)
 --   p:describe([now])    "Evening until 22:00; brightness set by hand"
@@ -52,7 +60,8 @@
 -- Callbacks: on_boundary(period, prev, why) under pcall, when the period
 -- changes while running: why "boundary" (the timer) or "settings"
 -- (p:refresh). The driver applies p:settings_for(period, model.mode) when
--- the box syncs, and ignores it otherwise.
+-- the box syncs, and ignores it otherwise (inside a cure's window it waits
+-- for the window's close, #602 7.6).
 --
 -- Settings: `settings` is a table, or a function returning one (read at
 -- every use, so a property change is seen at once), in the form

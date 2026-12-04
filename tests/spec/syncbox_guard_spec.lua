@@ -79,9 +79,14 @@ describe("syncbox/guard.lua (#586)", function()
 			target = function() return hs.tgt end,
 			takeover = function() return hs.takeover_now end,
 			hurry = function(ms, through) hs.hurries[#hs.hurries + 1] = { ms = ms, through = through } end,
-			notify = function(what, a, b)
+			notify = function(what, a, b, c)
 				if hs.notify_error then error("notify broke") end
-				hs.notes[#hs.notes + 1] = { what = what, a = a, b = b, at = c4.now_ms }
+				hs.notes[#hs.notes + 1] = { what = what, a = a, b = b, c = c, at = c4.now_ms }
+			end,
+			-- #602 7.6: the seat module's window, as the spec sets it.
+			seat_window = function()
+				if hs.window_error then error("seat_window broke") end
+				return hs.window
 			end,
 		}
 		-- The queue's answer to a guard write: ok, or why it did not land.
@@ -208,6 +213,10 @@ describe("syncbox/guard.lua (#586)", function()
 			assert.equals(6, c.BUDGET_TRIES)
 			assert.equals(600000, c.BUDGET_WINDOW_MS)
 			assert.equals(1000, c.HURRY_MIN_MS)
+			-- #602 (section 9, 7.6, 16.2): the seat module's values, passed by the driver at build.
+			assert.equals(20000, c.LINK_GRACE_MS)
+			assert.equals(15000, c.CURE_WAIT_MS)
+			assert.equals(20000, c.CURE_WINDOW_MS)
 		end)
 
 		it("takes overrides for a spec and ignores a value of the wrong type", function()
@@ -1658,27 +1667,41 @@ describe("syncbox/guard.lua (#586)", function()
 			return waited
 		end
 
-		it("doubles the stable window from the third stop, then releases budget on the 7th try, with Attention", function()
-			local waited = {}
-			for i = 1, 6 do
-				waited[i] = flap_cycle()
-				assert.equals(i, #h.sent)
-				assert.equals("ARMED", g:status().state, "cycle " .. i)
-				assert.is_false(g:status().confirming, "cycle " .. i)
-			end
-			assert.same({ 3000, 3000, 6000, 6000, 6000, 6000 }, waited)
-			assert.equals(6, h.count("interruption", "interrupted"), "one interrupted per episode")
-			assert.equals(6, h.count("interruption", "resumed"))
-			read({}, 2000)
-			read(stopped({ link = "plugged" }), 2000)
-			for _ = 1, 12 do
+		-- #602 section 9 (AC89): with the box's auto-sync off every resync is a guard try, so a
+		-- resume that holds is taken off the budget; only failed tries count toward it.
+		it("doubles the stable window from the third stop; seven resyncs, each resumed and confirmed, all resumed",
+			function()
+				local waited = {}
+				for i = 1, 7 do
+					waited[i] = flap_cycle()
+					assert.equals(i, #h.sent)
+					assert.equals("ARMED", g:status().state, "cycle " .. i)
+					assert.is_false(g:status().confirming, "cycle " .. i)
+				end
+				assert.same({ 3000, 3000, 6000, 6000, 6000, 6000, 6000 }, waited)
+				assert.equals(7, h.count("interruption", "interrupted"), "one interrupted per episode")
+				assert.equals(7, h.count("interruption", "resumed"))
+				assert.equals(0, #g.try_times, "every confirmed resume is off the budget")
+				assert.is_nil(g:status().counts.releases.budget)
+				assert.equals(0, h.count("interruption", "given_up"))
+			end)
+
+		it("seven failed tries in ten minutes release budget, with Attention (K5 for failures)", function()
+			arm()
+			resync_stop({ specs = DV })
+			for _ = 1, 400 do
 				if g:status().state == "IDLE" then break end
-				read(stopped(), 1000)
+				local before = #h.sent
+				read(stopped({ specs = DV }), 1000)
+				if #h.sent > before then
+					h.ack(#h.sent, false, "not landed")
+				end
 			end
 			local s = g:status()
 			assert.equals("IDLE", s.state)
 			assert.equals("budget", s.reason)
 			assert.equals(6, #h.sent, "the 7th try is never sent")
+			assert.is_true(h.sent[6].at - h.sent[1].at < guard.CONSTANTS.BUDGET_WINDOW_MS)
 			assert.truthy(s.attention:find("keeps losing its picture on HDMI 1", 1, true))
 			assert.truthy(s.attention:find("Match Dynamic Range and Match Frame Rate", 1, true))
 			assert.truthy(h.last_say():find("Sync keeps dropping on HDMI 1; stopped resuming", 1, true))
@@ -1686,6 +1709,26 @@ describe("syncbox/guard.lua (#586)", function()
 			assert.equals(1, h.count("interruption", "given_up"))
 			assert.equals(1, s.counts.releases.budget)
 		end)
+
+		it("a resume that lands and then drops inside CONFIRM_MS stays on the budget; a confirmed one comes off",
+			function()
+				new_guard({ STABLE_MS = 1000 })
+				arm()
+				resync_stop({ link = "plugged" })
+				read_until_sent(stopped(), 1)
+				h.ack(1, true)
+				read({}, 1000)
+				read(stopped({ link = "plugged" }), 1000) -- evidence inside CONFIRM_MS: a failed try (R15)
+				assert.equals(1, #g.try_times)
+				read_until_sent(stopped(), 2, 30)
+				assert.equals(2, #h.sent)
+				h.ack(2, true)
+				read({}, 1000)
+				read({}, 2000)
+				read({}, 2000)
+				assert.is_false(g:status().confirming)
+				assert.equals(1, #g.try_times, "the confirmed second try came off; the failed first stays")
+			end)
 
 		it("tries older than the budget window do not count", function()
 			for _ = 1, 3 do flap_cycle() end
@@ -3055,6 +3098,593 @@ describe("syncbox/guard.lua (#586)", function()
 	end)
 
 	-- The dependencies that default -------------------------------------------------------------------
+
+	-- #602 (docs/syncbox-awake-design.md section 9, 7.5, 7.6, 16.2, 16.3 D) ----------------------------
+
+	-- A dark sync (AF4, AF6): the box syncs and streams, the selected input reads plugged, the specs
+	-- read "no signal" and videoSyncSupported is false.
+	local DARK = { link = "plugged", specs = NO_SIGNAL, video_supported = false }
+	local ASLEEP = { power = "powersave", mode = "powersave", syncing = false }
+
+	local function with(base, over)
+		local m = {}
+		for k, v in pairs(base) do m[k] = v end
+		for k, v in pairs(over or {}) do m[k] = v end
+		return m
+	end
+
+	-- Control4 starts video sync on HDMI 1 and the box shows it dark: ARMED with no picture.
+	local function arm_dark()
+		local fields, tag = { mode = "video", syncActive = true }, { kind = "sync", input = 1 }
+		g:written(fields, tag)
+		g:landed(fields, tag, true)
+		read(DARK)
+	end
+
+	-- The seat module opens a cure window with its sleep write (7.4 step 4).
+	local function open_cure(len)
+		h.window = { kind = "cure", input = 1, since = c4.now_ms, until_ms = c4.now_ms + (len or 20000) }
+		return h.window
+	end
+
+	describe("#602 section 9: a sync that never had a picture", function()
+		it("a Hue-app stop after 30 s dark is released unexplained and offered, with no interruption", function()
+			arm_dark()
+			assert.is_false(g:status().picture_seen)
+			for _ = 1, 15 do read(DARK, 2000) end -- 30 s dark
+			read(stopped(DARK), 2000)
+			local s = g:status()
+			assert.equals("HOLDING", s.state)
+			assert.is_true(s.provisional, "the missing link is no evidence: a provisional hold")
+			read(stopped(DARK), 1000)
+			s = g:status()
+			assert.equals("IDLE", s.state)
+			assert.equals("unexplained", s.reason)
+			assert.truthy(s.offer)
+			assert.equals(0, h.count("interruption"))
+			assert.equals(0, #h.sent)
+			assert.equals(0, s.counts.rung4)
+		end)
+
+		it("a stop inside the grace is still link: a start sent while the source still wakes keeps its evidence",
+			function()
+				arm_dark()
+				read(DARK, 2000)
+				read(stopped(DARK), 8000) -- 10 s after the start
+				local s = g:status()
+				assert.equals("HOLDING", s.state)
+				assert.is_false(s.provisional)
+				assert.equals("link", s.cause)
+				assert.equals(1, h.count("interruption", "interrupted"))
+				assert.equals(1, s.counts.rung4)
+			end)
+
+		it("the grace is LINK_GRACE_MS from the start: just before, evidence; at it, none", function()
+			new_guard({ LINK_GRACE_MS = 5000 })
+			arm_dark()
+			read(stopped(DARK), 4999)
+			assert.equals("link", g:status().cause)
+			new_guard({ LINK_GRACE_MS = 5000 })
+			arm_dark()
+			read(stopped(DARK), 5000)
+			assert.is_true(g:status().provisional)
+		end)
+
+		it("a picture seen and then lost is evidence at any age", function()
+			arm()
+			assert.is_true(g:status().picture_seen)
+			for _ = 1, 30 do read({}, 2000) end -- 60 s with a picture
+			read(DARK, 2000)                       -- the picture goes while it still syncs
+			for _ = 1, 15 do read(DARK, 2000) end
+			read(stopped(DARK), 2000)              -- 90 s in
+			local s = g:status()
+			assert.is_false(s.provisional)
+			assert.equals("link", s.cause)
+		end)
+
+		it("the picture's fields alone set it, before the input reads linked (AF5)", function()
+			local fields, tag = { mode = "video", syncActive = true }, { kind = "sync", input = 1 }
+			g:written(fields, tag)
+			g:landed(fields, tag, true)
+			read({ link = "plugged" }) -- specs SDR and videoSyncSupported true, the input not linked yet
+			assert.is_true(g:status().picture_seen)
+			for _ = 1, 15 do read({ link = "plugged" }, 2000) end
+			read(stopped({ link = "plugged" }), 2000)
+			assert.equals("link", g:status().cause)
+		end)
+
+		it("reads model.picture when state.lua set it, and the link alone counts too", function()
+			local fields, tag = { mode = "video", syncActive = true }, { kind = "sync", input = 1 }
+			g:written(fields, tag)
+			g:landed(fields, tag, true)
+			read({ link = "plugged", picture = false }) -- specs SDR, but state.lua says no picture
+			assert.is_false(g:status().picture_seen)
+			read({ link = "linked", specs = NO_SIGNAL, video_supported = false }, 2000)
+			assert.is_true(g:status().picture_seen, "the input read linked")
+		end)
+
+		it("a dark heal does not inherit picture_seen", function()
+			arm()
+			resync_stop({ specs = DV })
+			read_until_sent(stopped({ specs = DV }), 1)
+			h.ack(1, true)
+			read(DARK, 1000) -- the resume landed on a dark input
+			local s = g:status()
+			assert.equals("ARMED", s.state)
+			assert.is_false(s.picture_seen)
+			assert.equals(c4.now_ms, s.synced_at)
+			for _ = 1, 40 do read(DARK, 2000) end -- past the probation and the grace
+			read(stopped(DARK), 2000)
+			assert.is_true(g:status().provisional, "no evidence: the sync never had a picture since the heal")
+			read(stopped(DARK), 1000)
+			assert.equals("unexplained", g:status().reason)
+		end)
+
+		it("a heal with a picture sets it again", function()
+			arm_dark()
+			read(DARK, 2000)
+			read(stopped(DARK), 2000) -- within the grace: link
+			read(stopped(DARK), 1000)
+			read({}, 1000) -- the box synced again by itself, with a picture
+			assert.equals("ARMED", g:status().state)
+			assert.is_true(g:status().picture_seen)
+		end)
+	end)
+
+	describe("#602 the box's auto-sync off, and Leave it", function()
+		it("a resync with linkAutoSync 0 is resumed by the guard: the box never heals it itself", function()
+			arm()
+			resync_stop({ specs = DV })
+			read_until_sent(stopped({ specs = DV }), 1)
+			assert.equals(1, #h.sent)
+			assert.same({ mode = "video", syncActive = true }, h.sent[1].fields)
+			h.ack(1, true)
+			read({ specs = DV }, 1000)
+			read({ specs = DV }, 2000)
+			read({ specs = DV }, 2000)
+			local s = g:status()
+			assert.equals("ARMED", s.state)
+			assert.is_false(s.confirming)
+			assert.equals(1, s.counts.resumed)
+			assert.equals(0, s.counts.healed)
+			assert.equals(1, h.count("interruption", "resumed"))
+		end)
+
+		it("under Leave it a resync ends the sync: no intent, no resume", function()
+			h.pol = "off"
+			arm()
+			assert.equals("IDLE", g:status().state)
+			read({}, 2000)
+			read(stopped({ specs = DV }), 2000)
+			for _ = 1, 30 do read(stopped({ specs = DV }), 1000) end
+			assert.equals(0, #h.sent)
+			assert.equals("IDLE", g:status().state)
+			assert.equals(0, h.count("interruption"))
+		end)
+	end)
+
+	describe("#602 7.5: the driver's own writes", function()
+		local KINDS = {
+			{ "keep_awake", { hdmiActive = true } },
+			{ "cure", { mode = "powersave" } },
+			{ "cure", { mode = "video", syncActive = true } },
+			{ "reseat", { hdmiSource = "input3" } },
+			{ "input_fix", { hdmiSource = "input1" } },
+			{ "plan_stop", { syncActive = false } },
+		}
+
+		it("ignores the five tag kinds in written, landed and refused, from ARMED and from a hold", function()
+			for _, k in ipairs(KINDS) do
+				new_guard()
+				arm()
+				local tag = { kind = k[1], step = "x" }
+				g:written(k[2], tag)
+				g:landed(k[2], tag, true)
+				g:refused(k[2], tag)
+				assert.equals("ARMED", g:status().state, k[1])
+				assert.is_false(g:status().pending, k[1])
+				resync_stop({ specs = DV })
+				g:written(k[2], tag)
+				g:landed(k[2], tag, false, "not landed")
+				assert.equals("HOLDING", g:status().state, k[1])
+			end
+		end)
+
+		it("records no pending start for a driver write that starts a sync (the cure's own start)", function()
+			g:written({ mode = "video", syncActive = true }, { kind = "cure", step = "start" })
+			assert.is_false(g:status().pending)
+			read({})
+			assert.equals("IDLE", g:status().state)
+		end)
+
+		it("names their origin driver", function()
+			for kind in pairs(guard.DRIVER_KINDS) do
+				assert.equals("driver", guard.origin_of({ kind = kind }), kind)
+			end
+			assert.equals("av", guard.origin_of({ kind = "sync" }))
+			assert.equals("manual", guard.origin_of({ kind = "programming" }))
+			assert.equals("follow", guard.origin_of("follow:start:video"))
+		end)
+
+		it("g:adopt('input_fix') arms in every wiring on a box that syncs, and refuses one that no longer does",
+			function()
+				for _, wiring in ipairs({ "in_line", "behind_receiver", "second_output" }) do
+					new_guard()
+					h.wiring_now = wiring
+					assert.is_false(g:adopt("input_fix", model(stopped())), wiring)
+					assert.equals("IDLE", g:status().state, wiring)
+					assert.is_true(g:adopt("input_fix", model({})), wiring)
+					local s = g:status()
+					assert.equals("ARMED", s.state, wiring)
+					assert.equals(1, s.intent.input, wiring)
+					assert.is_true(s.picture_seen, wiring)
+				end
+				new_guard()
+				h.kind, h.key = "none", nil
+				assert.is_false(g:adopt("input_fix", model({})), "no plan names the source")
+			end)
+
+		it("adopts on the model it is given, the put-back's landing read, not the guard's last read", function()
+			arm()
+			read(stopped({ input = 2, link = "plugged" }), 2000) -- the button moved it: released
+			assert.equals("input_changed", g:status().reason)
+			assert.is_true(g:adopt("input_fix", model({})))
+			assert.equals(1, g:status().intent.input)
+			read({}, 2000)
+			assert.equals("ARMED", g:status().state)
+		end)
+
+		it("says a release with its reason third, so the driver can leave the input_changed line out (8.2)", function()
+			arm()
+			read({ input = 2 }, 2000)
+			local say
+			for _, n in ipairs(h.notes) do
+				if n.what == "say" then say = n end
+			end
+			assert.truthy(say.a:find("switched to another input", 1, true))
+			assert.equals("input_changed", say.c)
+		end)
+	end)
+
+	describe("#602 7.6: a cure's window", function()
+		it("holds the cure's stop silently: no power release, no event, keeping true, the view held, no count",
+			function()
+				arm_dark()
+				read(DARK, 2000)
+				local before = #h.notes
+				open_cure()
+				local m = read(stopped(with(DARK, ASLEEP)), 1000) -- the sleep
+				local s = g:status()
+				assert.equals("HOLDING", s.state)
+				assert.is_true(s.provisional)
+				assert.is_false(s.interrupted)
+				assert.is_true(s.keeping)
+				assert.equals("open", s.cure)
+				assert.is_nil(s.sync_text)
+				assert.is_nil(s.status_text)
+				assert.is_true(g:view(m).syncing, "the view holds the sync")
+				assert.equals("video", g:view(m).mode)
+				for _ = 1, 4 do read(stopped(with(DARK, ASLEEP)), 1000) end -- asleep 4 s and more
+				read(stopped(DARK), 1000) -- awake in passthrough after the wake
+				read(stopped(DARK), 1000)
+				s = g:status()
+				assert.equals("HOLDING", s.state)
+				assert.equals(0, #h.sent, "no resume: the cure's own start is the resume")
+				assert.equals(0, h.count("interruption"))
+				assert.equals(0, h.count("say"))
+				assert.equals(0, h.count("keeping", false))
+				assert.equals(0, s.counts.stops)
+				assert.equals(0, #g.stops, "nothing for the storm")
+				assert.equals(0, #g.try_times, "nothing for the budget")
+				assert.is_nil(s.counts.releases.power)
+				-- The cure's start lands: a heal that is not counted.
+				read({}, 1000)
+				s = g:status()
+				assert.equals("ARMED", s.state)
+				assert.is_nil(s.cure)
+				assert.equals(0, s.counts.healed)
+				assert.equals(1, s.counts.cure_back)
+				assert.is_true(s.picture_seen)
+				assert.equals(c4.now_ms, s.synced_at, "synced_at restarts with that read")
+				read({}, 2000)
+				read({}, 2000)
+				assert.is_false(g:status().confirming)
+				assert.equals(0, h.count("interruption"), "no Sync Interrupted, no Sync Resumed")
+				for i = before + 1, #h.notes do
+					assert.is_true(h.notes[i].what ~= "say" and h.notes[i].what ~= "interruption")
+				end
+			end)
+
+		it("a box that syncs again on its own inside the window is the same uncounted heal (W2's auto-sync, AF16)",
+			function()
+				arm_dark()
+				open_cure()
+				read(stopped(with(DARK, ASLEEP)), 1000)
+				read(DARK, 6000) -- syncing again, still dark
+				local s = g:status()
+				assert.equals("ARMED", s.state)
+				assert.is_false(s.picture_seen)
+				assert.equals(0, s.counts.healed)
+				assert.equals(0, s.counts.resumed)
+			end)
+
+		it("changes nothing while the box still syncs inside the window, or while the guard is IDLE", function()
+			arm_dark()
+			open_cure()
+			read(DARK, 500) -- the sleep not taken yet
+			assert.equals("ARMED", g:status().state)
+			assert.is_nil(g:status().cure)
+			h = new_harness()
+			new_guard()
+			open_cure()
+			read(stopped(ASLEEP), 1000)
+			assert.equals("IDLE", g:status().state)
+			assert.equals(0, #h.notes)
+		end)
+
+		it("closing with no sync: a stop with evidence cure, Sync Interrupted, one resume at once", function()
+			arm_dark()
+			open_cure()
+			read(stopped(with(DARK, ASLEEP)), 1000)
+			for _ = 1, 10 do read(stopped(with(DARK, ASLEEP)), 1000) end
+			for _ = 1, 8 do read(stopped(DARK), 1000) end -- awake, the start lost (AF11)
+			assert.equals(0, #h.sent)
+			assert.equals("open", g:status().cure)
+			h.window = nil -- the seat module's window closed at 20 s
+			read(stopped(DARK), 1000)
+			local s = g:status()
+			assert.equals("HOLDING", s.state)
+			assert.is_false(s.provisional)
+			assert.equals("cure", s.cause)
+			assert.is_true(s.interrupted)
+			assert.equals(1, h.count("interruption", "interrupted"))
+			assert.equals(1, #h.sent, "the resume goes at once: no stable window, no picture gate")
+			assert.same({ mode = "video", syncActive = true }, h.sent[1].fields)
+			assert.equals(1, #g.try_times, "a try in its budget")
+			assert.equals(0, #g.stops, "not a storm's stop")
+			assert.equals(1, s.counts.cure_closed)
+			assert.truthy(s.sync_text:find("picture repair", 1, true))
+			assert.equals("closed", s.cure)
+		end)
+
+		it("closing with no sync, the resume not landing: SUSPENDED and keeping false (the hold ran out)", function()
+			arm_dark()
+			open_cure()
+			read(stopped(with(DARK, ASLEEP)), 1000)
+			for _ = 1, 19 do read(stopped(DARK), 1000) end
+			h.window = nil
+			read(stopped(DARK), 1000)
+			assert.equals(1, #h.sent)
+			h.ack(1, false, "not landed")
+			local s = g:status()
+			assert.equals("SUSPENDED", s.state)
+			assert.is_false(s.keeping)
+			assert.equals(1, h.count("keeping", false))
+			assert.is_nil(s.cure)
+		end)
+
+		it("closing with no sync, the resume landing: ARMED again and Sync Resumed", function()
+			arm_dark()
+			open_cure()
+			read(stopped(with(DARK, ASLEEP)), 1000)
+			for _ = 1, 19 do read(stopped(DARK), 1000) end
+			h.window = nil
+			read(stopped(DARK), 1000)
+			h.ack(1, true)
+			read(DARK, 1000)
+			read(DARK, 2000)
+			read(DARK, 2000)
+			local s = g:status()
+			assert.equals("ARMED", s.state)
+			assert.is_false(s.interrupted)
+			assert.equals(1, h.count("interruption", "resumed"))
+			assert.equals(1, s.counts.resumed)
+			assert.equals(0, #g.try_times, "a confirmed resume is off the budget")
+			assert.is_nil(s.cure)
+		end)
+
+		it("a box still asleep at the close keeps rung 0 off until it wakes, then the resume goes at once", function()
+			arm_dark()
+			open_cure()
+			for _ = 1, 20 do read(stopped(with(DARK, ASLEEP)), 1000) end -- the cure's wake lost
+			h.window = nil
+			read(stopped(with(DARK, ASLEEP)), 1000)
+			local s = g:status()
+			assert.equals("HOLDING", s.state)
+			assert.equals("power", s.blocking_id)
+			assert.equals(0, #h.sent)
+			for _ = 1, 5 do read(stopped(with(DARK, ASLEEP)), 1000) end
+			assert.equals("HOLDING", g:status().state, "no power release inside CURE_WAIT_MS")
+			read(stopped(DARK), 1000) -- keep-awake's cure wake landed
+			assert.equals(1, #h.sent)
+		end)
+
+		it("rung 0 applies again CURE_WAIT_MS after the close: a box that stays asleep releases power", function()
+			arm_dark()
+			open_cure()
+			for _ = 1, 20 do read(stopped(with(DARK, ASLEEP)), 1000) end -- the window closes at 20 s
+			assert.equals("closed", g:status().cure)
+			for _ = 1, 14 do read(stopped(with(DARK, ASLEEP)), 1000) end
+			assert.equals("HOLDING", g:status().state)
+			c4.advance(1000) -- CURE_WAIT_MS after the close, no read
+			assert.equals("SUSPENDED", g:status().state, "the hold ran out with the wait")
+			assert.is_false(g:status().keeping)
+			assert.is_nil(g:status().cure)
+			read(stopped(with(DARK, ASLEEP)), 1000)
+			local s = g:status()
+			assert.equals("IDLE", s.state)
+			assert.equals("power", s.reason)
+			assert.equals(0, #h.sent)
+		end)
+
+		it("a window that closes early leaves the rest of HOLD_MS, counted from the cure's sleep", function()
+			arm_dark()
+			open_cure()
+			read(stopped(with(DARK, ASLEEP)), 1000)
+			for _ = 1, 6 do read(stopped(DARK), 1000) end
+			h.window = nil -- the seat module ended the try at 7 s
+			read(stopped(DARK), 1000)
+			assert.equals(1, #h.sent)
+			h.ack(1, false, "not landed")
+			assert.equals("HOLDING", g:status().state, "12 s of the hold are left")
+			c4.advance(11000)
+			assert.equals("HOLDING", g:status().state)
+			c4.advance(1000)
+			assert.equals("SUSPENDED", g:status().state, "HOLD_MS from the cure's sleep")
+		end)
+
+		it("a window whose until_ms passes with no read closes by the timer", function()
+			arm_dark()
+			open_cure(20000)
+			read(stopped(with(DARK, ASLEEP)), 1000)
+			c4.advance(19000) -- the box silent
+			local s = g:status()
+			assert.equals("closed", s.cure)
+			assert.is_true(s.interrupted)
+			assert.equals(1, h.count("interruption", "interrupted"))
+			assert.equals(0, #h.sent)
+			read(stopped(DARK), 1000)
+			assert.equals(1, #h.sent, "the resume at the first read that shows the box awake")
+		end)
+
+		it("takes CURE_WINDOW_MS from the first sight for a window that names no until_ms", function()
+			arm_dark()
+			h.window = { kind = "cure", input = 1 }
+			read(stopped(with(DARK, ASLEEP)), 1000)
+			assert.equals("open", g:status().cure)
+			c4.advance(19999)
+			assert.equals("open", g:status().cure)
+			c4.advance(1)
+			assert.equals("closed", g:status().cure)
+		end)
+
+		it("a Control4 stop or Room Off inside the window releases quietly, as from ARMED", function()
+			arm_dark()
+			open_cure()
+			read(stopped(with(DARK, ASLEEP)), 1000)
+			g:written({ syncActive = false }, { kind = "off" })
+			local s = g:status()
+			assert.equals("IDLE", s.state)
+			assert.equals("stop", s.reason)
+			assert.equals(0, h.count("say"))
+			assert.equals(0, h.count("interruption"))
+			assert.is_nil(s.cure)
+			new_guard()
+			arm_dark()
+			open_cure()
+			read(stopped(with(DARK, ASLEEP)), 1000)
+			h.kind, h.key = "off", nil
+			read(stopped(with(DARK, ASLEEP)), 1000)
+			assert.equals("room_off", g:status().reason)
+			assert.equals(0, h.count("say"))
+		end)
+
+		it("another input as the window closes is rung 2's: released input_changed, no Sync Interrupted", function()
+			arm_dark()
+			open_cure()
+			read(stopped(with(DARK, ASLEEP)), 1000)
+			read(stopped(DARK), 3000)
+			h.window = nil
+			read(stopped(with(DARK, { input = 2 })), 1000) -- an input switching setting came back on
+			assert.equals("input_changed", g:status().reason)
+			assert.equals(0, h.count("interruption"))
+			assert.equals(0, #h.sent)
+		end)
+
+		it("from SUSPENDED (the offered click): nothing resumes inside the window, SUSPENDED goes on after", function()
+			arm()
+			resync_stop({ specs = DV })
+			read(stopped(DARK), 1000)
+			c4.advance(guard.CONSTANTS.HOLD_MS) -- the hold ran out: SUSPENDED
+			assert.equals("SUSPENDED", g:status().state)
+			local sent = #h.sent
+			open_cure()
+			read(stopped(with(DARK, ASLEEP)), 1000)
+			assert.equals("SUSPENDED", g:status().state)
+			assert.equals("open", g:status().cure)
+			for _ = 1, 6 do read(stopped(DARK), 1000) end
+			assert.equals(sent, #h.sent, "the cure's own start is the resume")
+			assert.is_nil(g:status().counts.releases.power, "no power release inside the window")
+			read(DARK, 1000) -- the click's cure brought it back
+			assert.equals("ARMED", g:status().state)
+		end)
+
+		it("a seat_window that raises is no window, and is logged", function()
+			arm_dark()
+			h.window_error = true
+			read(stopped(with(DARK, ASLEEP)), 2000)
+			assert.equals("power", g:status().reason, "rung 0 as before #602")
+			assert.truthy(table.concat(lines, "\n"):find("seat_window() failed", 1, true))
+		end)
+
+		it("without a seat_window dependency nothing changes", function()
+			h.deps.seat_window = nil
+			new_guard()
+			arm()
+			read({}, 2000)
+			read(stopped({ power = "powersave", mode = "powersave" }), 2000)
+			assert.equals("power", g:status().reason)
+		end)
+
+		it("Diagnostics count the cures", function()
+			arm_dark()
+			open_cure()
+			read(stopped(with(DARK, ASLEEP)), 1000)
+			read(DARK, 5000)
+			assert.truthy(table.concat(g:describe(), "\n"):find("cures held 1 (back 1, closed with no sync 0)", 1, true))
+		end)
+	end)
+
+	describe("#602 7.6: a re-seat's window", function()
+		local function open_reseat()
+			h.window = { kind = "reseat", input = 1, away = 3, back = 1, until_ms = c4.now_ms + 15000 }
+		end
+
+		it("rung 2 accepts the away and back inputs; any other input still releases", function()
+			arm()
+			open_reseat()
+			read({ input = 3, link = "unplugged" }, 2000) -- the box keeps syncing on the away input (SB39)
+			assert.equals("ARMED", g:status().state)
+			read({ input = 1 }, 2000)
+			assert.equals("ARMED", g:status().state)
+			assert.equals(1, g:status().intent.input, "the intent's input never follows the away input")
+			read({ input = 2 }, 2000)
+			assert.equals("input_changed", g:status().reason)
+		end)
+
+		it("without the window the away input releases input_changed, as before", function()
+			arm()
+			read({ input = 3 }, 2000)
+			assert.equals("input_changed", g:status().reason)
+		end)
+
+		it("a stop inside it is evidence reseat: classified, not a storm's stop, gate 4 waits for the back input",
+			function()
+				arm()
+				open_reseat()
+				read({}, 2000)
+				read(stopped({ input = 3, link = "unplugged" }), 1000)
+				local s = g:status()
+				assert.equals("HOLDING", s.state)
+				assert.equals("reseat", s.cause)
+				assert.equals(0, #g.stops)
+				assert.equals(1, s.counts.reseat)
+				read(stopped({ input = 3, link = "unplugged" }), 1000)
+				assert.equals(4, g:status().blocking_gate)
+				read_until_sent(stopped({ input = 1 }), 1)
+				assert.equals(1, #h.sent)
+				assert.equals(0, #g.try_times, "its resume is no try of the budget's")
+			end)
+	end)
+
+	describe("#602 7.6: an input fix's window changes nothing in the guard", function()
+		it("rung 2 still releases a move, the put-back's adopt arms it again", function()
+			arm()
+			h.window = { kind = "input_fix", input = 1, until_ms = c4.now_ms + 5000 }
+			read({ input = 2 }, 2000)
+			assert.equals("input_changed", g:status().reason)
+		end)
+	end)
 
 	describe("defaults", function()
 		it("takes the time and the timers from C4 when not given", function()

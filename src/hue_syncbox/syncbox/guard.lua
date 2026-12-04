@@ -30,6 +30,37 @@
 --   g:policy_changed()            optional: apply a change of the property at once
 --   g:describe() -> { lines }     Diagnostics (13.4): the state, counts, last transitions
 --
+-- #602 (docs/syncbox-awake-design.md section 9, 7.5, 7.6, 16.2) adds:
+--   - The tags of the driver's execution writes, kinds keep_awake, cure, reseat, input_fix and
+--     plan_stop, are ignored by written, landed and refused, as the guard's own are; their
+--     origin is "driver" (7.5).
+--   - picture_seen and synced_at (section 9): rung 4's input-link clause counts only once the
+--     sync has had a picture (the selected input read linked, or the picture's fields: specs
+--     that are not "no signal" with videoSyncSupported true, AF5), or while the sync is younger
+--     than LINK_GRACE_MS (the seat module's NO_PICTURE_MS, 6.2). A sync that never had a
+--     picture is a condition, not a change (AF12).
+--   - The budget (section 9): a resume that is confirmed (it held through CONFIRM_MS) is taken
+--     off the list of tries; one that does not land, or ends with evidence inside CONFIRM_MS,
+--     stays. With the box's auto-sync off every resync is a guard try (AF9 was the auto-sync).
+--   - deps.seat_window() -> { kind = "cure" | "reseat" | "input_fix", input, away, back,
+--     until_ms, since } | nil, read on every read (7.6). A window whose until_ms has passed is
+--     closed. Kind "cure" (from the cure's sleep write until the sync's return or 20 s): a
+--     read that shows the box asleep or not syncing is the driver's own step, so rung 0 does
+--     not release power, nothing is classified, resumed, fired or counted; the stop is held
+--     silently as a provisional hold is (the view holds, keeping true, no row text), and the
+--     sync's return is a heal that is not counted (ARMED on the same intent, picture_seen and
+--     synced_at restarted). A cure window that closes with no sync is a stop with evidence
+--     "cure" (Sync Interrupted), HOLD_MS counted from the cure's sleep (`since`, else the first
+--     read that saw the window): one resume at once at the first read that shows the box
+--     awake, the picture's gates (3, 10) and the stable window skipped; rung 0 stays off for a
+--     box still asleep until it wakes or CURE_WAIT_MS after the close; if that resume does not
+--     land and the hold has run out, SUSPENDED (keeping false). Kind "reseat": rung 2 accepts
+--     the away and back inputs, a stop inside it is evidence "reseat" (classified, not counted
+--     for the storm or the budget), and gate 4 waits for the back input. Kind "input_fix"
+--     changes nothing here (the put-back follows the guard's input_changed release, 8.2).
+--   - notify("say", text, attention, reason): a release line carries its reason third, so the
+--     driver can leave out the input_changed line of a move the seat module puts back (8.2).
+--
 -- The four states (3.3): IDLE (no intent), ARMED (an intent and the box shown
 -- syncing on its input), HOLDING (a stop classified as a resync, or held
 -- provisionally for one fast read, or unexplained under the opt-in policy),
@@ -107,7 +138,16 @@ guard.CONSTANTS = {
 	EPISODES_KEEP_MS = 86400000, -- the Sync Interruptions row counts a day
 	EPISODES_MAX = 50,
 	TRANSITIONS_KEEP = 10,
+	-- #602 (docs/syncbox-awake-design.md section 9, 7.6): the driver passes the seat module's
+	-- values (seat.C.NO_PICTURE_MS, CURE_WAIT_MS, CURE_WINDOW_MS) at build.
+	LINK_GRACE_MS = 20000,       -- how long a sync may take to get its picture (= NO_PICTURE_MS, 6.2)
+	CURE_WAIT_MS = 15000,        -- after a cure window closed with no sync: rung 0 off this long at most
+	CURE_WINDOW_MS = 20000,      -- a cure window that names no until_ms lasts this long from its first sight
 }
+
+-- The driver's own execution writes (#602 7.5): ignored by written, landed and refused, as the
+-- guard's own are.
+local DRIVER_KINDS = { keep_awake = true, cure = true, reseat = true, input_fix = true, plan_stop = true }
 
 local SYNC_MODES = { video = true, game = true, music = true }
 
@@ -156,12 +196,13 @@ local function input_number(v)
 	return nil
 end
 
+-- The guard's own write, or one of the driver's (#602 7.5): neither clears nor arms.
 local function is_guard_tag(tag)
-	return type(tag) == "table" and tag.kind == "guard"
+	return type(tag) == "table" and (tag.kind == "guard" or DRIVER_KINDS[tag.kind] == true)
 end
 
 -- av's tags are tables, programming's `{ kind = "programming" }`, follow's strings
--- "follow:<what>[:<mode>]" (follow.TAG).
+-- "follow:<what>[:<mode>]" (follow.TAG), the driver's own the kinds of DRIVER_KINDS (#602).
 local function origin_of(tag)
 	if type(tag) == "string" and tag:sub(1, 7) == "follow:" then
 		return "follow"
@@ -169,8 +210,14 @@ local function origin_of(tag)
 	if type(tag) == "table" and tag.kind == "programming" then
 		return "manual"
 	end
+	if type(tag) == "table" and DRIVER_KINDS[tag.kind] then
+		return "driver"
+	end
 	return "av"
 end
+
+guard.origin_of = origin_of
+guard.DRIVER_KINDS = DRIVER_KINDS
 
 local function input_status(model, n)
 	if type(model.inputs) ~= "table" then
@@ -206,6 +253,16 @@ end
 
 local function bridge_state(model)
 	return type(model) == "table" and type(model.bridge) == "table" and model.bridge.state or nil
+end
+
+-- The picture's fields (#602 section 9, AF5: they come before `linked`): model.picture when
+-- syncbox/state.lua set it, else specs that are not "no signal" with videoSyncSupported true.
+local function has_picture(model)
+	if model.picture ~= nil then
+		return model.picture == true
+	end
+	local s = model.specs
+	return type(s) == "table" and not s.none and model.video_supported == true
 end
 
 local function lcfirst(text)
@@ -302,9 +359,19 @@ function guard.new(deps)
 	g.depth = 0
 	g.keeping_sent = false
 	g.hurry_sig = "nil"
+	-- #602: section 9's two fields, the try a confirm takes off the budget, the seat module's
+	-- window as this read saw it, and the cure's hold (7.6).
+	g.picture_seen = false
+	g.synced_at = nil
+	g.try_at = nil
+	g.confirm_try = nil
+	g.win_now = nil
+	g.win_seen = nil
+	g.cure = nil
 	g.counts = {
 		armed = 0, stops = 0, rung4 = 0, rung5 = 0, provisional = 0, held_unexplained = 0, tries = 0,
 		resumed = 0, healed = 0, confirmed = 0, adopted = 0, transitions = 0, releases = {},
+		cure = 0, cure_back = 0, cure_closed = 0, reseat = 0,
 	}
 	g.view_sig = g:_sig()
 	return g
@@ -360,12 +427,14 @@ function G:_wanted()
 	return "unknown", nil
 end
 
-function G:_emit(what, a, b)
-	self.outbox[#self.outbox + 1] = { what, a, b }
+function G:_emit(what, a, b, c)
+	self.outbox[#self.outbox + 1] = { what, a, b, c }
 end
 
-function G:_say(text, attention)
-	self:_emit("say", text, attention)
+-- `reason`: a release's (#602 8.2: the driver may leave out the input_changed line of a move the
+-- seat module puts back); nil for the other lines.
+function G:_say(text, attention, reason)
+	self:_emit("say", text, attention, reason)
 end
 
 -- Timers ---------------------------------------------------------------------------------------
@@ -506,7 +575,7 @@ function G:_finish(quiet)
 		if n[1] == "view" then
 			want_view = true
 		else
-			local ok, err = pcall(self.deps.notify, n[1], n[2], n[3])
+			local ok, err = pcall(self.deps.notify, n[1], n[2], n[3], n[4])
 			if not ok then
 				self.log.warn("guard: notify %s failed: %s", tostring(n[1]), tostring(err))
 			end
@@ -581,6 +650,11 @@ function G:_clear_runtime()
 	self.fast_active = false
 	self.sync_sig = nil
 	self.confirm_first, self.confirm_reads = nil, 0
+	self.picture_seen, self.synced_at = false, nil -- section 9 (#602)
+	self.try_at, self.confirm_try = nil, nil
+	self.cure = nil
+	self:_cancel("cure")
+	self:_cancel("cure_wait")
 	self:_cancel_write()
 end
 
@@ -670,6 +744,7 @@ function G:_release(reason, detail)
 	if from == guard.IDLE then
 		return true
 	end
+	local silent_cure = self.cure ~= nil and self.cure.phase == "open" and self.cure.from == guard.ARMED
 	local was_interrupted = self.interrupted
 	self.interrupted = false
 	self.log.info("guard: released (%s) from %s%s", reason, from, detail and (": " .. tostring(detail)) or "")
@@ -690,12 +765,14 @@ function G:_release(reason, detail)
 	if was_interrupted then
 		self:_emit("interruption", GIVEN_UP[reason] and "given_up" or "released")
 	end
-	if not NEVER_SAID[reason] and not (from == guard.ARMED and QUIET_WHEN_ARMED[reason]) then
+	-- #602 7.6: a cure's silent hold looked ARMED to everyone, so it releases as ARMED does.
+	local quiet_from = from == guard.ARMED or silent_cure
+	if not NEVER_SAID[reason] and not (quiet_from and QUIET_WHEN_ARMED[reason]) then
 		local text = release_line(self, reason, from, intent, detail, blocking)
 		if text then
 			local attention = release_attention(self, reason, intent, detail)
 			self.attention = attention
-			self:_say(text, attention)
+			self:_say(text, attention, reason)
 		end
 	end
 	return true
@@ -722,6 +799,10 @@ function G:_arm_intent(origin, input, mode, key, how)
 	self.blocking = nil
 	self.busy_since = nil
 	self.sync_sig = self.model and specs_sig(self.model.specs) or nil
+	-- Section 9 (#602): both reset when an intent is armed; synced_at is this arming.
+	self.picture_seen, self.synced_at = false, now
+	self.try_at, self.confirm_try = nil, nil
+	self.cure = nil
 	self:_end_offer()
 	self.counts.armed = self.counts.armed + 1
 	self:_set_state(guard.ARMED, how)
@@ -873,6 +954,7 @@ function G:_suspend_start(p)
 	self.provisional, self.confirming, self.interrupted = false, false, false
 	self.probation_until = nil
 	self.landed_ok = false
+	self.picture_seen, self.synced_at = false, nil -- an intent, never synced yet (#602 section 9)
 	self:_end_offer()
 	self:_set_state(guard.SUSPENDED, "start did not land")
 	self.log.info("guard: the %s start did not land; waiting for a stable link to start it again", p.origin)
@@ -925,6 +1007,8 @@ function G:_observe(model, trace)
 		self:_end_offer()
 		return
 	end
+	local w = self:_window()
+	self.win_now = w
 	if self.state == guard.IDLE then
 		return self:_observe_idle(model)
 	end
@@ -935,14 +1019,193 @@ function G:_observe(model, trace)
 	if self:_check_wanted() then
 		return
 	end
+	-- #602 7.6: the seat module's cure stops the sync on purpose for a few seconds.
+	local cure = self.cure
+	if cure and cure.phase == "open" then
+		if w and w.kind == "cure" then
+			return self:_cure_read(model)
+		end
+		if self:_cure_close(model) then
+			return
+		end
+	elseif w and w.kind == "cure" and model.syncing ~= true and self:_cure_enter(w) then
+		return self:_cure_read(model)
+	end
 	local intent = self.intent
-	if intent.input and model.input and model.input ~= intent.input then
+	if intent.input and model.input and model.input ~= intent.input and not self:_reseat_accepts(model.input) then
 		return self:_release("input_changed") -- rung 2, S12: the intent's input never follows the box
 	end
 	if model.syncing == true then
 		return self:_on_syncing(model)
 	end
 	return self:_on_stop(model, others_changed)
+end
+
+-- The seat module's window (#602 7.6, 16.2) as this moment sees it: the table, or nil when there
+-- is none, it raised, or its until_ms has passed. A cure window that names no until_ms lasts
+-- CURE_WINDOW_MS from the first time the guard saw it.
+function G:_window()
+	if type(self.deps.seat_window) ~= "function" then
+		return nil
+	end
+	local ok, w = pcall(self.deps.seat_window)
+	if not ok then
+		self.log.warn("guard: seat_window() failed: %s", tostring(w))
+		return nil
+	end
+	if type(w) ~= "table" or (w.kind ~= "cure" and w.kind ~= "reseat" and w.kind ~= "input_fix") then
+		self.win_seen = nil
+		return nil
+	end
+	local now = self.now()
+	if not (self.win_seen and self.win_seen.kind == w.kind) then
+		local since = type(w.since) == "number" and w.since == w.since and w.since <= now and w.since or now
+		self.win_seen = { kind = w.kind, at = since }
+	end
+	local until_ms = type(w.until_ms) == "number" and w.until_ms == w.until_ms and w.until_ms or nil
+	if until_ms == nil and w.kind == "cure" then
+		until_ms = self.win_seen.at + self.c.CURE_WINDOW_MS
+	end
+	if until_ms and now >= until_ms then
+		return nil
+	end
+	return w
+end
+
+-- Rung 2 inside a re-seat window (7.6): the away and back inputs are the driver's own steps.
+function G:_reseat_accepts(n)
+	local w = self.win_now
+	return w ~= nil and w.kind == "reseat" and n ~= nil and (n == w.away or n == w.back)
+end
+
+-- The cure (#602 7.6, section 9) -------------------------------------------------------------------
+
+-- A read inside a cure window shows the box asleep or not syncing: from ARMED the stop is held
+-- silently, as a provisional hold is; a hold or SUSPENDED stays what it is. Nothing is counted.
+function G:_cure_enter(w)
+	if self.state == guard.IDLE then
+		return false
+	end
+	local now = self.now()
+	local from = self.state
+	self.cure = {
+		phase = "open", from = from, since = self.win_seen and self.win_seen.at or now,
+		until_ms = type(w.until_ms) == "number" and w.until_ms or nil,
+	}
+	self.counts.cure = self.counts.cure + 1
+	if from == guard.ARMED then
+		self.confirming = false
+		self.confirm_first, self.confirm_reads = nil, 0
+		self.landed_ok = false
+		self.win, self.blocking = nil, nil
+		self.provisional_since = now
+		self.evidenced, self.cause = false, nil
+		self.fast_active = false
+		self:_cancel("fast")
+		self:_set_state(guard.HOLDING, "cure")
+		self.provisional = true -- silent: no variable, no event, no row text, keeping 1 (3.2)
+	end
+	local left = (self.cure.until_ms or (self.cure.since + self.c.CURE_WINDOW_MS)) - now
+	self:_arm("cure", math.max(1, left), self._on_cure_timer)
+	self.log.info("guard: the seat module's cure stops the sync for a few seconds; held silently (from %s)", from)
+	return true
+end
+
+-- Inside the window: the sync's return is a heal that is not counted; anything else is the cure's
+-- own step (the sleep, the wake, passthrough before the start), on which the guard does nothing.
+function G:_cure_read(model)
+	local intent = self.intent
+	if model.syncing == true and not (intent.input and model.input and model.input ~= intent.input) then
+		self.cure = nil
+		self:_cancel("cure")
+		self:_cancel("cure_wait")
+		self.counts.cure_back = self.counts.cure_back + 1
+		return self:_on_syncing(model, true)
+	end
+	self.busy_since = nil
+	self:_cancel("busy")
+end
+
+-- The window's end without the read that shows the sync back. Returns true when it handled the
+-- read (`model`, nil from the timer) itself.
+function G:_cure_close(model)
+	local c = self.cure
+	local now = self.now()
+	c.phase, c.closed_at = "closed", now
+	self:_cancel("cure")
+	local intent = self.intent
+	local moved = model ~= nil and intent.input ~= nil and model.input ~= nil and model.input ~= intent.input
+	if model and model.syncing == true and not moved then
+		self.cure = nil -- back as the window closed: the cure's own heal, not counted
+		self.counts.cure_back = self.counts.cure_back + 1
+		self:_on_syncing(model, true)
+		return true
+	end
+	if moved or self.state == guard.SUSPENDED then
+		-- Another input (rung 2 releases it next, and the seat module puts it back, 7.4 step 7), or
+		-- SUSPENDED, which goes on by its own clocks.
+		self.cure = nil
+		return false
+	end
+	-- A real interruption: the stop is classified with evidence "cure" now, its hold counted from
+	-- the cure's sleep, and one resume goes at once from the first read that shows the box awake.
+	self.counts.cure_closed = self.counts.cure_closed + 1
+	if self.state ~= guard.HOLDING then
+		self:_set_state(guard.HOLDING, "cure")
+	end
+	self.provisional = false
+	self.win, self.blocking = nil, nil
+	if self.cause == nil or self.cause == "unexplained" then
+		self:_classify("cure", false)
+	end
+	c.resume, c.wait_until = "due", now + self.c.CURE_WAIT_MS
+	self:_cancel("hold")
+	local left = self.c.HOLD_MS - (now - c.since)
+	if c.expired or left <= 0 then
+		c.expired = true
+	else
+		self:_arm("hold", left, self._on_hold)
+	end
+	self:_arm("cure_wait", self.c.CURE_WAIT_MS, self._on_cure_wait)
+	self.log.info("guard: the cure's window closed with no sync; one resume at once")
+	return false
+end
+
+-- The window's until_ms passed with no read (the box silent, AF11): the close, from the timer.
+function G:_on_cure_timer()
+	local c = self.cure
+	if not (c and c.phase == "open") then
+		return
+	end
+	local w = self:_window()
+	if w and w.kind == "cure" then
+		local left = (type(w.until_ms) == "number" and w.until_ms or (c.since + self.c.CURE_WINDOW_MS)) - self.now()
+		return self:_arm("cure", math.max(1, left), self._on_cure_timer)
+	end
+	self:_cure_close(nil)
+end
+
+-- CURE_WAIT_MS after the close, the one resume not sent (the box still asleep, or silent): rung 0
+-- applies again, and a hold that ran out goes SUSPENDED.
+function G:_on_cure_wait()
+	local c = self.cure
+	if not (c and c.resume == "due") then
+		return
+	end
+	self.cure = nil
+	if c.expired and self.state == guard.HOLDING then
+		self:_suspend_hold("the cure's wait ran out")
+	end
+end
+
+-- The cure's one resume did not land (#602 7.6): SUSPENDED once the hold has run out.
+function G:_cure_resume_failed()
+	local c = self.cure
+	self.cure = nil
+	self:_cancel("cure_wait")
+	if c and c.expired and self.state == guard.HOLDING then
+		self:_suspend_hold("the cure's resume did not land")
+	end
 end
 
 -- A read in IDLE: a pending start the read shows (K44), adoption of the first read (3.8), and
@@ -963,7 +1226,8 @@ function G:_observe_idle(model)
 		p = nil
 	end
 	if p and shows_start(p.fields, model) then
-		return self:_arm_intent(p.origin, model.input, model.mode, self:_key_now(), "seen")
+		self:_arm_intent(p.origin, model.input, model.mode, self:_key_now(), "seen")
+		return self:_note_picture(model)
 	end
 	if not self.adoptable then
 		return
@@ -977,6 +1241,7 @@ function G:_observe_idle(model)
 		and model.power ~= "powersave" and bridge_state(model) ~= "busy" then
 		self.counts.adopted = self.counts.adopted + 1
 		self:_arm_intent("adopted", model.input, model.mode, key, "adopted at the first read")
+		self:_note_picture(model)
 	end
 end
 
@@ -1018,19 +1283,32 @@ end
 
 -- A read that shows the box syncing ------------------------------------------------------------------------
 
-function G:_on_syncing(model)
+-- Section 9 (#602): an armed read with a picture, by the link or by the picture's fields.
+function G:_note_picture(model)
+	local n = model.input or (self.intent and self.intent.input)
+	if (n and input_status(model, n) == "linked") or has_picture(model) then
+		self.picture_seen = true
+	end
+end
+
+-- `uncounted` (#602 7.6): the cure's own return, a heal that counts nowhere.
+function G:_on_syncing(model, uncounted)
 	local intent = self.intent
 	local now = self.now()
+	local reseat = self.win_now ~= nil and self.win_now.kind == "reseat"
 	if is_sync_mode(model.mode) then
 		intent.mode = model.mode -- the mode follows the box while it syncs (D2); a guard write never corrects it
 	end
-	if not intent.input and model.input then
+	if not intent.input and model.input and not reseat then
 		intent.input = model.input
 	end
 	self.busy_since = nil
 	self:_cancel("busy")
 	if self.state == guard.ARMED then
-		self.sync_sig = specs_sig(model.specs) or self.sync_sig
+		if not reseat then
+			self.sync_sig = specs_sig(model.specs) or self.sync_sig -- the away input's picture is not the sync's
+		end
+		self:_note_picture(model)
 		if self.confirming then
 			self:_confirm_step(now)
 		end
@@ -1040,7 +1318,19 @@ function G:_on_syncing(model)
 	local by_guard = self.landed_ok or self.resuming
 	local was = self.state
 	local count = by_guard and "resumed" or "healed"
-	self.counts[count] = self.counts[count] + 1
+	if not uncounted then
+		self.counts[count] = self.counts[count] + 1
+	end
+	if self.cure then
+		self.cure = nil -- the cure's one resume landed (7.6)
+		self:_cancel("cure")
+		self:_cancel("cure_wait")
+	end
+	-- Section 9: synced_at is this read; picture_seen starts again from it (a dark heal does not
+	-- inherit the picture of the sync before it).
+	self.synced_at, self.picture_seen = now, false
+	self:_note_picture(model)
+	self.confirm_try = by_guard and self.try_at or nil
 	self.provisional = false
 	self.confirming = true
 	self.confirm_first, self.confirm_reads = now, 1
@@ -1053,9 +1343,11 @@ function G:_on_syncing(model)
 	self:_cancel("hold")
 	self:_cancel("wait")
 	self:_cancel("fast")
-	self:_set_state(guard.ARMED, by_guard and "resume landed" or "healed")
+	local how = uncounted and "the cure's sync is back" or (by_guard and "resume landed" or "healed")
+	self:_set_state(guard.ARMED, how)
 	self.sync_sig = specs_sig(model.specs) or self.sync_sig
-	self.log.info("guard: the box syncs again (%s, from %s)", by_guard and "our start" or "its own", was)
+	self.log.info("guard: the box syncs again (%s, from %s)",
+		uncounted and "the seat module's cure" or (by_guard and "our start" or "its own"), was)
 end
 
 function G:_confirm_step(now)
@@ -1079,6 +1371,17 @@ function G:_confirm(now)
 		self:_emit("interruption", "resumed")
 	end
 	self.counts.confirmed = self.counts.confirmed + 1
+	-- #602 section 9: a resume that held is taken off the budget; failed tries stay on it.
+	local try = self.confirm_try
+	self.confirm_try = nil
+	if try then
+		for i, t in ipairs(self.try_times) do
+			if t == try then
+				table.remove(self.try_times, i)
+				break
+			end
+		end
+	end
 	self:_end_episode("resumed")
 	self.tries, self.next_try_at, self.transient16 = 0, nil, 0
 	self.landed_ok = false
@@ -1135,11 +1438,33 @@ function G:_link_absent(model)
 	return false
 end
 
--- The ladder (3.2). Returns { release = reason } or { evidence = "link" | "specs" | "bridge" } or {}
--- for an unexplained stop. Rung 2 ran before it; rung 1's busy clock was updated by the caller.
+-- Section 9 (#602): rung 4's link clause. The selected input not linked is evidence of an HDMI
+-- change only once this sync has had a picture, or while it is younger than LINK_GRACE_MS (a
+-- start sent while the source still wakes keeps its evidence); for a sync that never had a
+-- picture it is a condition, not a change (AF12). The output's clause is unchanged.
+function G:_link_evidence(model)
+	local n = model.input or (self.intent and self.intent.input)
+	if n and not_linked(input_status(model, n)) then
+		local young = self.synced_at ~= nil and self.now() - self.synced_at < self.c.LINK_GRACE_MS
+		if self.picture_seen or young then
+			return true
+		end
+	end
+	if self:_wiring() ~= "second_output" and type(model.output) == "table" and not_linked(model.output.status) then
+		return true
+	end
+	return false
+end
+
+-- The ladder (3.2). Returns { release = reason } or { evidence = "link" | "specs" | "bridge" | "reseat" }
+-- or {} for an unexplained stop. Rung 2 ran before it; rung 1's busy clock was updated by the caller.
 function G:_ladder(model, others_changed)
 	local bs = bridge_state(model)
 	if model.power == "powersave" or model.mode == "powersave" then
+		local c = self.cure
+		if c and c.resume == "due" and self.now() < (c.wait_until or 0) then
+			return {} -- #602 7.6: the cure's sleep, its wake not landed yet; gate 2 waits for it
+		end
 		return { release = "power" } -- rung 0: never wake blind (S7)
 	end
 	if self.busy_since and self.now() - self.busy_since >= self.c.BUSY_RELEASE_MS then
@@ -1148,7 +1473,10 @@ function G:_ladder(model, others_changed)
 	if bs == "unauthorized" or bs == "uninitialized" or bs == "invalidgroup" then
 		return { release = "bridge_lost" } -- rung 3
 	end
-	if self:_link_absent(model) then
+	if self.win_now and self.win_now.kind == "reseat" then
+		return { evidence = "reseat" } -- #602 7.6: the driver's own re-seat stopped it
+	end
+	if self:_link_evidence(model) then
 		return { evidence = "link" } -- rung 4
 	end
 	if bs == "disconnected" or bs == "connecting" then
@@ -1231,6 +1559,12 @@ function G:_classify(cause, from_confirming)
 	self:_start_episode(true)
 	if cause == "unexplained" then
 		self.counts.held_unexplained = self.counts.held_unexplained + 1
+	elseif cause == "cure" or cause == "reseat" then
+		-- #602 7.6: the driver's own remedy stopped it; never counted for the storm.
+		self.evidenced = true
+		if cause == "reseat" then
+			self.counts.reseat = self.counts.reseat + 1
+		end
 	else
 		self.evidenced = true
 		local rung = cause == "specs" and "rung5" or "rung4"
@@ -1260,13 +1594,22 @@ function G:_on_hold()
 	if self.state ~= guard.HOLDING then
 		return
 	end
+	local c = self.cure
+	if c and (c.phase == "open" or c.resume) then
+		c.expired = true -- #602 7.6: the cure's window, or its one resume, decides
+		return
+	end
 	if self.provisional then
 		if self:_policy() ~= "unless_stopped" then
 			return self:_release("unexplained")
 		end
 		self:_classify("unexplained", false)
 	end
-	self:_set_state(guard.SUSPENDED, "hold expired")
+	self:_suspend_hold("hold expired")
+end
+
+function G:_suspend_hold(why)
+	self:_set_state(guard.SUSPENDED, why)
 	self.fast_active = true
 	self:_arm("fast", self.c.SUSPENDED_FAST_MS, self._on_fast_end)
 	self.confirming = false
@@ -1326,18 +1669,24 @@ local function gate(n, id, words)
 end
 
 -- The first gate that does not hold on this read, or nil. Gates 8 and 9 and the queue's are
--- checked by the caller at the moment of the write.
-function G:_gates(model)
+-- checked by the caller at the moment of the write. `at_once` (#602 7.6, the one resume after a
+-- cure window that closed with no sync): the picture's gates 3 and 10 are skipped, since the sync
+-- had none to wait for.
+function G:_gates(model, at_once)
 	local intent = self.intent
 	local hdmi = hdmi_text(intent, model)
 	if model.power ~= nil and model.power ~= "on" then
 		return gate(2, "power", "Waiting for the box to wake")
 	end
-	if self:_link_absent(model) or (type(model.specs) == "table" and model.specs.none) then
+	if not at_once and (self:_link_absent(model) or (type(model.specs) == "table" and model.specs.none)) then
 		return gate(3, "link", "Waiting for the signal on " .. hdmi)
 	end
 	if intent.input and model.input and model.input ~= intent.input then
 		return gate(4, "input", "Waiting for " .. hdmi)
+	end
+	local w = self.win_now
+	if w and w.kind == "reseat" and w.back and model.input ~= w.back then
+		return gate(4, "input", "Waiting for HDMI " .. tostring(w.back)) -- #602 7.6: the re-seat's back input
 	end
 	local bs = bridge_state(model)
 	if bs == "busy" then
@@ -1353,8 +1702,8 @@ function G:_gates(model)
 		end
 	end
 	local mode = intent.mode
-	if (mode == "music" and model.audio_supported == false)
-		or ((mode == "video" or mode == "game") and model.video_supported == false) then
+	if not at_once and ((mode == "music" and model.audio_supported == false)
+		or ((mode == "video" or mode == "game") and model.video_supported == false)) then
 		return gate(10, "unsupported", "Waiting for a signal the box can sync (" .. hdmi .. ")")
 	end
 	return nil
@@ -1387,7 +1736,9 @@ function G:_try_resume(model)
 	end
 	local now = self.now()
 	local intent = self.intent
-	local blocked = self:_gates(model)
+	local c = self.cure
+	local at_once = c ~= nil and c.resume == "due" -- #602 7.6: one resume at once after the cure
+	local blocked = self:_gates(model, at_once)
 	if blocked then
 		self.win = nil
 		self:_set_blocking(blocked)
@@ -1404,7 +1755,7 @@ function G:_try_resume(model)
 	else
 		self.win.reads = self.win.reads + 1
 	end
-	if self.win.reads < 2 or now - self.win.since < self:_stable_ms() then
+	if not at_once and (self.win.reads < 2 or now - self.win.since < self:_stable_ms()) then
 		return self:_set_blocking(gate(3, "settle", "Waiting for the picture to settle on " .. hdmi))
 	end
 	-- The moment of the write: gates 8, 7 and 9.
@@ -1430,6 +1781,9 @@ function G:_try_resume(model)
 		return self:_release("budget")
 	end
 	self:_set_blocking(nil)
+	if at_once then
+		c.resume = "sent"
+	end
 	return self:_send_resume(model)
 end
 
@@ -1442,7 +1796,13 @@ function G:_send_resume(model)
 	self.resuming = true
 	self.wrote = true
 	self.tries = self.tries + 1
-	self.try_times[#self.try_times + 1] = self.now()
+	-- #602 7.6: a resume after the driver's own re-seat is no try of the budget's.
+	if self.cause == "reseat" then
+		self.try_at = nil
+	else
+		self.try_at = self.now()
+		self.try_times[#self.try_times + 1] = self.try_at
+	end
 	self.counts.tries = self.counts.tries + 1
 	self.attempt = self.attempt + 1
 	local attempt = self.attempt
@@ -1473,9 +1833,18 @@ function G:_on_answer(attempt, ok, model, why, detail)
 	end
 	self.resuming = false
 	local now = self.now()
+	local cure = self.cure ~= nil and self.cure.resume == "sent" -- #602 7.6: the one resume after a cure
 	if ok == true then
 		self.landed_ok = true
 		self.next_try_at = now + delay_for(self, self.tries)
+		if cure then
+			local expired = self.cure.expired
+			self.cure = nil
+			self:_cancel("cure_wait")
+			if expired and self.state == guard.HOLDING then
+				self:_arm("hold", self.c.CONFIRM_MS, self._on_hold) -- the read that shows it comes at once
+			end
+		end
 		return -- the read that shows syncing moves the guard to ARMED
 	end
 	if self.state ~= guard.HOLDING and self.state ~= guard.SUSPENDED then
@@ -1484,7 +1853,10 @@ function G:_on_answer(attempt, ok, model, why, detail)
 	if why == "busy" then
 		-- Code 16 is never taken over from a guard write (section 10); it is not a try of ours.
 		self.tries = math.max(0, self.tries - 1)
-		self.try_times[#self.try_times] = nil
+		if self.try_at and self.try_times[#self.try_times] == self.try_at then
+			self.try_times[#self.try_times] = nil
+		end
+		self.try_at = nil
 		local bs = bridge_state(model) or bridge_state(self.model)
 		if bs == "connected" or bs == "streaming" or bs == nil then
 			self.transient16 = self.transient16 + 1
@@ -1492,6 +1864,9 @@ function G:_on_answer(attempt, ok, model, why, detail)
 				return self:_release("backoff", "the box said another app is syncing (16)")
 			end
 			self.next_try_at = now + self.c.TRANSIENT_16_MS
+		end
+		if cure then
+			self:_cure_resume_failed()
 		end
 		return
 	end
@@ -1502,6 +1877,9 @@ function G:_on_answer(attempt, ok, model, why, detail)
 		return
 	end
 	self.next_try_at = now + delay_for(self, self.tries) -- "not landed", "not sent": the backoff step
+	if cure then
+		self:_cure_resume_failed()
+	end
 end
 
 -- Views, status, offers ----------------------------------------------------------------------------
@@ -1546,6 +1924,9 @@ function G:status()
 		if self.cause == "unexplained" then
 			sync_text = "Paused: sync ended on " .. hdmi .. ", resuming"
 			status_text = "Sync paused; resuming"
+		elseif self.cause == "cure" then
+			sync_text = "Paused: sync did not come back after the picture repair on " .. hdmi .. ", resuming"
+			status_text = "Sync paused after the picture repair; resuming"
 		else
 			sync_text = "Paused: HDMI changed on " .. hdmi .. ", resuming"
 			status_text = "Sync paused by an HDMI change; resuming"
@@ -1582,6 +1963,11 @@ function G:status()
 		kept = self.intent ~= nil,
 		sync_text = sync_text,
 		status_text = status_text,
+		-- #602: "open" while a cure's stop is held silently, "closed" while the one resume after a
+		-- cure window that closed with no sync is due or out; picture_seen and synced_at (section 9).
+		cure = self.cure and self.cure.phase or nil,
+		picture_seen = self.picture_seen,
+		synced_at = self.synced_at,
 	}
 end
 
@@ -1626,6 +2012,7 @@ function G:_adopt(origin, model)
 	end
 	self.counts.adopted = self.counts.adopted + 1
 	self:_arm_intent("adopted", model.input, model.mode, key, "adopted for " .. tostring(origin))
+	self:_note_picture(model)
 	return true
 end
 
@@ -1647,6 +2034,7 @@ function G:_reset(why)
 	self.resuming = false
 	self.adoptable = true -- the new path starts clean (3.8 rule 1)
 	self.others_prev = nil
+	self.cure, self.win_seen, self.win_now = nil, nil, nil
 end
 
 function G:policy_changed()
@@ -1677,6 +2065,8 @@ function G:describe()
 		"guard: stops %d (rung 4: %d, rung 5: %d, provisional: %d, held unexplained: %d), tries %d, resumed %d "
 			.. "(confirmed %d), healed %d, adopted %d, armed %d", c.stops, c.rung4, c.rung5, c.provisional,
 		c.held_unexplained, c.tries, c.resumed, c.confirmed, c.healed, c.adopted, c.armed)
+	lines[#lines + 1] = string.format("guard: cures held %d (back %d, closed with no sync %d), re-seat stops %d%s",
+		c.cure, c.cure_back, c.cure_closed, c.reseat, s.cure and (", a cure " .. s.cure .. " now") or "")
 	local names = {}
 	for reason in pairs(c.releases) do
 		names[#names + 1] = reason

@@ -7,10 +7,12 @@
 -- hears that its write is done only when a read of the box shows it.
 --
 --   local q = queue.new{ client, poller, timer, now, log, on_done }
---   q:set(fields, tag[, cb])  merges `fields` (execution fields by the box's
---                    names, below) into the pending write, the latest value
---                    winning, and sends it COALESCE_MS later; true, or false
---                    and why for a field the queue does not take
+--   q:set(fields, tag[, cb[, opts]])  merges `fields` (execution fields by the
+--                    box's names, below) into the pending write, the latest
+--                    value winning, and sends it COALESCE_MS later; true, or
+--                    false and why for a field the queue does not take.
+--                    opts.alone (#602, below): sent in a PUT of its own
+--   q:held()         true while an `alone` write holds the others back
 --   q:flush()        sends the pending write now (one PUT /execution); while
 --                    a PUT is in flight the next goes after its answer
 --   q:observe(model) every good read (syncbox/state.lua's model): each write
@@ -21,6 +23,9 @@
 --   q:stop()         drops everything, no callback called, no timer left
 --                    (OnDriverDestroyed); q:start() takes writes again
 --   q:pending()      the writes not done yet; q:idle() none and no PUT out
+--   q:cancel_kind(kind[, why[, opts]])  ends the waiting writes whose tag is a
+--                    table of that kind; opts.not_out: not those the PUT in
+--                    flight carries (a keep-awake wake not yet out, #602 4.3)
 --   queue.body_of(fields)  the PUT body and its "key=value" texts in the
 --                    box's order (for the log, and for specs)
 --
@@ -89,6 +94,25 @@
 -- one PUT that the box applies mode first, then syncActive (SB55), and so
 -- wakes and syncs (SB32) after a Room Off. syncActive false and power off
 -- do not oppose each other: both leave the box not syncing (SB33).
+--
+-- A write on its own (#602, docs/syncbox-awake-design.md AR2 and 16.2: the
+-- keep-awake wake and the cure's wake, `{"hdmiActive": true}`). An `alone`
+-- write never shares a PUT: it goes in one of its own, and from the moment
+-- it is set until the first read after its PUT's answer (whatever that read
+-- shows) nothing else is sent, so a write waiting then, or set meanwhile,
+-- goes after that read, merged as usual. That keeps a wake out of a PUT with
+-- Control4's input or start (a wake merged with an input and a start on a
+-- box that slept elsewhere is the measured stuck PUT, AF18), and lets the
+-- box show the wake before Control4's write reaches it. The latest-wins rule
+-- above still applies to it (a wake supersedes a waiting power off). Its
+-- retries go alone too, one per check, between the others' PUTs. The hold
+-- ends at once when the alone write ends before any PUT carried it
+-- (superseded, cancelled), and at its PUT's answer when that answer ended it
+-- (refused, busy, not sent: the box did nothing to show) or it ended while
+-- out; a read is waited for only after a PUT the box took for a write still
+-- waiting. A check that counts its miss ends the hold too (no read came).
+-- Bounded as every write is: TRIES checks, then "not landed", and the hold
+-- goes with it.
 --
 -- Confirmation and retries (contracts C4). After a 2xx the poller is asked
 -- for a read in 1 s (p:soon("command"), syncbox/poller.lua); a read that
@@ -308,7 +332,26 @@ function queue.new(deps)
 	q.timers = {}        -- coalesce, retry, wait
 	q.model = nil        -- the last read seen
 	q.stopped = false
+	q.hold = nil         -- #602: { entry, round, answered } while an alone write holds the others
 	return q
+end
+
+-- The others may go again (#602): the alone write's read came, or it ended
+-- before it went out, or its answer ended it.
+function Q:_release_hold()
+	self.hold = nil
+	if #self.entries == 0 then
+		return
+	end
+	if self.flight then
+		self.dirty = true
+	elseif not self.timers.coalesce then
+		self:_arm("coalesce", queue.COALESCE_MS, function() self:flush() end)
+	end
+end
+
+function Q:held()
+	return self.hold ~= nil
 end
 
 function Q:_disarm(name)
@@ -359,6 +402,10 @@ function Q:_end(e, ended, ok, why, detail)
 		end
 	end
 	ended[#ended + 1] = { entry = e, ok = ok, why = why, detail = detail }
+	local h = self.hold
+	if h and h.entry == e and not h.round then
+		self:_release_hold() -- it ended before any PUT carried it: nothing to wait for
+	end
 end
 
 function Q:pending()
@@ -380,7 +427,7 @@ function Q:target()
 	return out
 end
 
-function Q:set(fields, tag, cb)
+function Q:set(fields, tag, cb, opts)
 	if self.stopped then
 		return false, "the queue is stopped"
 	end
@@ -399,7 +446,11 @@ function Q:set(fields, tag, cb)
 	if n == 0 then
 		return false, "no fields"
 	end
+	local alone = type(opts) == "table" and opts.alone == true
 	local entry = { fields = clean, tag = tag, cb = cb, misses = 0 }
+	if alone then
+		entry.alone, entry.due = true, true -- due: it has to go (set, or a check missed it)
+	end
 	local ended = {}
 	for _, e in ipairs({ unpack(self.entries) }) do
 		if conflict(e.fields, clean) then
@@ -407,6 +458,9 @@ function Q:set(fields, tag, cb)
 		end
 	end
 	self.entries[#self.entries + 1] = entry
+	if alone and not self.hold then
+		self.hold = { entry = entry } -- from now on nothing else goes before it (#602, AR2)
+	end
 	if self.flight then
 		self.dirty = true
 	elseif not self.timers.coalesce then
@@ -414,6 +468,36 @@ function Q:set(fields, tag, cb)
 	end
 	self:_report(ended)
 	return true
+end
+
+-- The writes the next PUT carries (#602): an alone write that has to go, in
+-- a PUT of its own; nothing while one is out or waits for the first read
+-- after its answer; else every other waiting write, merged. Returns the list
+-- and whether it is an alone write's, or nil.
+function Q:_batch()
+	local h = self.hold
+	if h then
+		if h.round then
+			return nil -- out, or answered: the others wait for the first read after its answer
+		end
+		return { h.entry }, true
+	end
+	for _, e in ipairs(self.entries) do
+		if e.alone and e.due then
+			self.hold = { entry = e }
+			return { e }, true
+		end
+	end
+	local out = {}
+	for _, e in ipairs(self.entries) do
+		if not e.alone then
+			out[#out + 1] = e
+		end
+	end
+	if #out == 0 then
+		return nil
+	end
+	return out, false
 end
 
 function Q:flush()
@@ -428,19 +512,32 @@ function Q:flush()
 	if #self.entries == 0 then
 		return false
 	end
-	local body, parts = queue.body_of(self:target())
+	local batch, alone = self:_batch()
+	if not batch then
+		return false
+	end
+	local fields = {}
+	for _, e in ipairs(batch) do
+		for k, v in pairs(e.fields) do
+			fields[k] = v
+		end
+	end
+	local body, parts = queue.body_of(fields)
 	self.round = self.round + 1
 	self:_disarm("retry")
 	self:_disarm("wait")
 	self.dirty = false
-	local flight = { round = self.round, entries = {} }
-	for _, e in ipairs(self.entries) do
-		e.round, e.ended = flight.round, false
+	local flight = { round = self.round, entries = {}, alone = alone }
+	for _, e in ipairs(batch) do
+		e.round, e.ended, e.due = flight.round, false, nil
 		flight.entries[#flight.entries + 1] = e
 	end
-	flight.sync = starts_sync(self:target())
+	if alone then
+		self.hold.round = flight.round
+	end
+	flight.sync = starts_sync(fields)
 	self.flight = flight
-	self.log.debug("Sync box queue: PUT %s %s", queue.PATH, table.concat(parts, ", "))
+	self.log.debug("Sync box queue: PUT %s %s%s", queue.PATH, table.concat(parts, ", "), alone and " (alone)" or "")
 	flight.guard = self.timer(queue.PUT_GUARD_MS, function()
 		if not flight.done then
 			cancel(flight.handle)
@@ -529,6 +626,20 @@ function Q:_answered(flight, ok, status, decoded, err)
 			self:_arm("retry", queue.RETRY_MS, function() self:_check() end)
 		end
 	end
+	local h = self.hold
+	if flight.alone and h and h.round == flight.round then
+		local waiting = false
+		for _, e in ipairs(self.entries) do
+			waiting = waiting or e == h.entry
+		end
+		if waiting then
+			h.answered = true -- the others go after the first read from now on
+		else
+			-- Refused, busy or not sent (the box did nothing to show), or ended while it was out:
+			-- nothing to wait for.
+			self:_release_hold()
+		end
+	end
 	if self.dirty and #self.entries > 0 then
 		self:_arm("coalesce", queue.COALESCE_MS, function() self:flush() end)
 	end
@@ -557,11 +668,20 @@ function Q:_miss()
 		return
 	end
 	local ended = {}
+	-- An alone write's check is over with this miss, its read come or not:
+	-- it goes again (alone) or ends, and the hold goes with this check.
+	if self.hold and self.hold.answered then
+		self.hold = nil
+	end
 	for _, e in ipairs({ unpack(self.entries) }) do
-		if e.ended and e.round == self.round then
+		-- Every write the last PUT carried; an alone write whenever its own PUT
+		-- was answered (the others' PUTs may have come since).
+		if e.ended and (e.alone or e.round == self.round) then
 			e.misses = e.misses + 1
 			if e.misses >= queue.TRIES then
 				self:_end(e, ended, false, queue.NOT_LANDED, self.last_ok == false and self.last_err or nil)
+			elseif e.alone then
+				e.due = true
 			end
 		end
 	end
@@ -588,12 +708,22 @@ function Q:observe(model)
 			self:_end(e, ended, true)
 		end
 	end
+	-- #602: the first read after an alone write's answer, whatever it shows,
+	-- lets the others go.
+	local released = false
+	if self.hold and self.hold.answered and not self.flight then
+		self.hold = nil
+		released = true
+	end
 	if #self.entries == 0 then
 		self:_disarm("retry")
 		self:_disarm("wait")
 	elseif self.timers.wait then
 		-- The read the queue waited for came, and did not show everything.
 		self:_miss()
+	end
+	if released and #self.entries > 0 and not self.flight and not self.timers.coalesce then
+		self:_arm("coalesce", queue.COALESCE_MS, function() self:flush() end)
 	end
 	self:_report(ended)
 end
@@ -612,10 +742,17 @@ end
 
 -- Drops only the waiting writes whose tag is a table with `kind` (the Resume Guard's own write,
 -- #586); an answer in flight is left to finish, and nothing else is touched. Returns how many.
-function Q:cancel_kind(kind, why)
+-- opts.not_out (#602 4.3, 7.5: tko.set's cancel of a keep-awake wake for a Control4 write): the
+-- writes the PUT in flight carries are left to finish, and the hold an alone write set stands
+-- until the first read after its answer (an alone write already answered is ended, its hold
+-- kept likewise); without it every waiting write of that kind ends.
+function Q:cancel_kind(kind, why, opts)
+	local not_out = type(opts) == "table" and opts.not_out == true
+	local flight = self.flight
 	local ended, n = {}, 0
 	for _, e in ipairs({ unpack(self.entries) }) do
-		if type(e.tag) == "table" and e.tag.kind == kind then
+		local out = flight ~= nil and e.round == flight.round and not e.ended
+		if type(e.tag) == "table" and e.tag.kind == kind and not (not_out and out) then
 			self:_end(e, ended, false, why or queue.CANCELLED)
 			n = n + 1
 		end
@@ -633,6 +770,7 @@ end
 function Q:stop()
 	self.stopped = true
 	self.entries = {}
+	self.hold = nil
 	for name in pairs(self.timers) do
 		self:_disarm(name)
 	end

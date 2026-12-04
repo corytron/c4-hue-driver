@@ -1,11 +1,12 @@
 -- syncbox/offers.lua (2.0 beta stage 4, #568; docs/hdmi-sync-stage4-design.md
--- §1.4 and §5, design §5.4 and §5.8, contracts C1.4, C1.5 and C2, owner's
--- answers O4 and O18; edge cases B24, I1): the box's own input switching and
--- CEC power save, shown, on Attention while Control4 routes through the box,
--- and turned off or put back only by a click that records what it changed.
--- The writes go through the real client to the Lua fake box
--- (tests/helpers/fake_syncbox.lua), whose PUT /behavior applies them
--- (docs/syncbox-behaviour.md SB60 to SB63). Placeholders only: box
+-- §5, design §5.8, contracts C1.5 and C2, owner's answer O17; #602,
+-- docs/syncbox-awake-design.md 4.9, 7.2, 4.6 and 16.2): the Sync Box Settings
+-- clicks. The box's wiring, changed only by a click that records what it
+-- changed; Resume Sync Now (#586); the driver's repairs (#602). Since #602 the
+-- box's own automations are no click (syncbox/own.lua keeps them off), so the
+-- input switching pair is gone. The writes go through the real client to the
+-- Lua fake box (tests/helpers/fake_syncbox.lua), whose PUT /behavior applies
+-- them (docs/syncbox-behaviour.md SB60 to SB64). Placeholders only: box
 -- 10.0.2.150, id 0A1B2C3D4E5F, token TEST-TOKEN-NOT-REAL.
 
 if not package.path:find("src/hue_syncbox/?.lua", 1, true) then
@@ -74,7 +75,7 @@ describe("syncbox/offers.lua (#568)", function()
 	local function stored_sets()
 		local out = {}
 		for _, args in ipairs(c4.calls_to("PersistSetValue")) do
-			if args[1] == offers.KEY then out[#out + 1] = args end
+			if args[1] == offers.KEY or args[1] == offers.WIRING_KEY then out[#out + 1] = args end
 		end
 		return out
 	end
@@ -94,301 +95,164 @@ describe("syncbox/offers.lua (#568)", function()
 		log.sink = print
 	end)
 
-	describe("what the box does by itself (contracts C1.4, B24)", function()
-		it("names each setting that is on in the Input Switching row, by input", function()
+	describe("what Sync Box Settings lists (contracts C1.5, as #602 amends it)", function()
+		it("no longer lists the input switching pair: the driver keeps the box's automations off (4.9)", function()
 			rig("HSB2")
-			assert.equal("By the box: HDMI CEC switching on HDMI 1, 2; auto-sync on HDMI 1; power save when the TV "
-				.. "turns off", o:row())
-			rig("HSB1")
-			assert.equal("By the box: HDMI CEC switching on HDMI 1, 2; hot-plug switching; power save when the TV "
-				.. "turns off", o:row(), "usbPowersave is no CEC behaviour and is not named")
-			rig("HSB3")
-			assert.equal("By the box: HDMI CEC switching on HDMI 1; hot-plug switching on HDMI 1; auto-sync on HDMI 1; "
-				.. "power save when the TV turns off", o:row())
+			assert.is_nil(offers.OFFER_LET)
+			assert.is_nil(offers.OFFER_RESTORE)
+			assert.is_nil(offers.LABEL_LET)
+			assert.is_nil(offers.LABEL_RESTORE)
+			assert.is_nil(o.row, "the Input Switching row is syncbox/own.lua's")
+			assert.is_nil(o.attention)
+			assert.same({
+				{ text = "Set the box to Behind a receiver (ARC bypass on, solo mode off)",
+					value = "wiring:behind_receiver" },
+				{ text = "Set the box to From a receiver's second output (solo mode on, ARC bypass off)",
+					value = "wiring:second_output" },
+			}, o:choices())
+			assert.is_false(o:choose("inputs:control4", function() error("not ours") end))
+			assert.is_false(o:choose("inputs:restore", function() error("not ours") end))
 		end)
 
-		it("shows a dash before any read, and None when nothing is on", function()
+		it("never reads or writes the old input switching record: own.lua migrates it", function()
 			rig("HSB2")
-			o = new_offers()
-			assert.equal(offers.UNKNOWN, o:row())
-			assert.equal(offers.LABEL_LET .. " (once the box has been read)", o:choices()[1].text)
-			local s = F.copy(F.state.HSB2)
-			s.behavior.cecPowersave = 0
-			for n = 1, 4 do
-				s.behavior["input" .. n] = { cecInputSwitch = 0, linkAutoSync = 0, hpdInputPortSwitch = 0 }
+			c4.persist[offers.KEY] = { v = 1, box_id = F.BOX_ID, values = { cecPowersave = 1 } }
+			click("wiring:behind_receiver")
+			read()
+			o:choices()
+			for _, name in ipairs({ "PersistGetValue", "PersistSetValue", "PersistDeleteValue" }) do
+				for _, args in ipairs(c4.calls_to(name)) do
+					assert.not_equal(offers.KEY, args[1], name)
+				end
 			end
-			o:observe(assert(state.from_api(s)))
-			assert.equal("None: the box neither switches inputs nor starts syncing by itself", o:row())
-			assert.equal(offers.LABEL_LET .. " (nothing to turn off)", o:choices()[1].text)
+			assert.is_table(c4.persist[offers.KEY])
 		end)
 
-		it("I1: Attention while the box switches inputs and Control4 routes through it; never otherwise", function()
-			rig("HSB2")
-			assert.equal("The box switches inputs by itself (HDMI CEC switching on HDMI 1, 2) while Control4 routes "
-				.. "through it: Control4 may show the wrong source (Sync Box Settings: Let Control4 choose inputs)",
-				o:attention(true))
-			assert.is_nil(o:attention(false), "the box is in no path Control4 routes")
-			-- B24: auto-sync and power save alone stay on the row.
-			h.state.behavior.input1.cecInputSwitch = 0
-			h.state.behavior.input2.cecInputSwitch = 0
-			read()
-			assert.is_nil(o:attention(true))
-			assert.truthy(o:row():find("auto-sync on HDMI 1", 1, true))
-			-- Hot-plug counts as switching too, box-wide or per input.
-			h.state.behavior.input3.hpdInputPortSwitch = 1
-			read()
-			assert.truthy(o:attention(true):find("hot-plug switching on HDMI 3", 1, true))
-		end)
-
-		it("lists the input pair always, then the wirings the box is not in, each saying what it would change",
-			function()
-				rig("HSB2")
-				assert.same({
-					{ text = "Let Control4 choose inputs (turns off HDMI CEC switching on HDMI 1, 2; auto-sync on HDMI 1; "
-						.. "power save when the TV turns off)", value = offers.OFFER_LET },
-					{ text = "Restore the box's input switching (nothing recorded to put back)", value = offers.OFFER_RESTORE },
-					{ text = "Set the box to Behind a receiver (ARC bypass on, solo mode off)",
-						value = "wiring:behind_receiver" },
-					{ text = "Set the box to From a receiver's second output (solo mode on, ARC bypass off)",
-						value = "wiring:second_output" },
-				}, o:choices())
-			end)
-
-		it("never writes by itself: reads, rows, choices and Attention send nothing", function()
+		it("never writes by itself: reads, choices and the hint send nothing", function()
 			rig("HSB2")
 			for i = 1, 6 do
 				-- The Hue Sync app moves the wiring around meanwhile (W22).
 				h.state.behavior.arcBypassMode = i % 2
 				h.state.behavior.soloMode = i % 3 == 0 and 1 or 0
 				read()
-				o:row()
 				o:choices()
-				o:attention(true)
+				o:hint()
 			end
 			assert.equal(0, #puts())
 			assert.equal(0, #stored_sets())
 			assert.is_false(o:choose("something else", function() error("not ours") end))
 		end)
-	end)
 
-	describe("Let Control4 choose inputs (O4, O18)", function()
-		it("turns off exactly what is on, in one PUT, and records the values first", function()
+		it("hints at what is offered for a run with no What picked", function()
 			rig("HSB2")
-			local a = click(offers.OFFER_LET)
-			assert.is_true(a.ok)
-			assert.equal("Sent: the box no longer does HDMI CEC switching on HDMI 1, 2; auto-sync on HDMI 1; power "
-				.. "save when the TV turns off by itself; Control4 chooses its inputs (Sync Box Settings: Restore the "
-				.. "box's input switching puts it back)", a.text)
-			assert.equal(1, #puts())
-			assert.same({ cecPowersave = 0, input1 = { cecInputSwitch = 0, linkAutoSync = 0 },
-				input2 = { cecInputSwitch = 0 } }, puts()[1].json)
-			local b = behavior()
-			assert.equal(0, b.cecPowersave)
-			assert.same({ cecInputSwitch = 0, linkAutoSync = 0, hpdInputPortSwitch = 0 }, b.input1)
-			assert.equal(20, b.inactivePowersave, "left alone")
-			assert.same({ "command" }, soons, "a read follows")
-			local sets = stored_sets()
-			assert.equal(1, #sets)
-			assert.is_false(sets[1][3], "plain: no encrypted flag")
-			assert.same({ cecPowersave = 1, ["input1.cecInputSwitch"] = 1, ["input1.linkAutoSync"] = 1,
-				["input2.cecInputSwitch"] = 1 }, sets[1][2].values)
-			assert.equal(F.BOX_ID, sets[1][2].box_id)
-			read()
-			assert.equal("None: turned off from Control4 (Sync Box Settings can restore the box's own)", o:row())
-			assert.is_nil(o:attention(true))
-			assert.equal("Restore the box's input switching (puts back HDMI CEC switching on HDMI 1, 2; auto-sync on "
-				.. "HDMI 1; power save when the TV turns off)", o:choices()[2].text)
-		end)
-
-		it("HSB1: turns off the box-wide hot-plug switch and leaves usbPowersave; sends no level-10 key", function()
-			rig("HSB1")
-			assert.is_true(click(offers.OFFER_LET).ok)
-			assert.same({ cecPowersave = 0, hpdInputSwitch = 0, input1 = { cecInputSwitch = 0 },
-				input2 = { cecInputSwitch = 0 } }, puts()[1].json)
-			assert.equal(1, behavior().usbPowersave)
-		end)
-
-		it("HSB3: one input with its hot-plug port switch; no box-wide hot-plug key", function()
-			rig("HSB3")
-			assert.is_true(click(offers.OFFER_LET).ok)
-			assert.same({ cecPowersave = 0, input1 = { cecInputSwitch = 0, hpdInputPortSwitch = 0, linkAutoSync = 0 } },
-				puts()[1].json)
-			assert.is_nil(behavior().hpdInputSwitch)
-		end)
-
-		it("with nothing on, sends nothing and keeps any record", function()
-			rig("HSB2")
-			click(offers.OFFER_LET)
-			read()
-			local a = click(offers.OFFER_LET)
-			assert.is_true(a.ok)
-			assert.truthy(a.text:find("^Nothing to change"))
-			assert.equal(1, #puts())
-			assert.same({ cecPowersave = 1, ["input1.cecInputSwitch"] = 1, ["input1.linkAutoSync"] = 1,
-				["input2.cecInputSwitch"] = 1 }, o:record().values)
-		end)
-
-		it("a second click adds only what is on again and keeps the values recorded first", function()
-			rig("HSB2")
-			click(offers.OFFER_LET)
-			-- The Hue Sync app turns CEC on HDMI 2 on again.
-			h.state.behavior.input2.cecInputSwitch = 1
-			read()
-			assert.truthy(o:attention(true))
-			assert.is_true(click(offers.OFFER_LET).ok)
-			assert.same({ input2 = { cecInputSwitch = 0 } }, puts()[2].json)
-			assert.same({ cecPowersave = 1, ["input1.cecInputSwitch"] = 1, ["input1.linkAutoSync"] = 1,
-				["input2.cecInputSwitch"] = 1 }, o:record().values)
-		end)
-
-		it("refuses a click before the box was read", function()
-			rig("HSB2")
+			assert.equal("Sync Box Settings: pick one under What (Set the box to Behind a receiver (ARC bypass on, solo "
+				.. "mode off); Set the box to From a receiver's second output (solo mode on, ARC bypass off))", o:hint())
 			o = new_offers()
-			local a = click(offers.OFFER_LET)
-			assert.is_false(a.ok)
-			assert.truthy(a.text:find("not been read yet", 1, true))
-			assert.equal(0, #puts())
-		end)
-
-		it("a refused PUT changed nothing (SB20): the record is rolled back", function()
-			rig("HSB2")
-			h:fault("5xx", { status = 400, body = { code = 15, message = "Invalid Value" }, method = "PUT",
-				path = "/behavior", count = 1 })
-			local a = click(offers.OFFER_LET)
-			assert.is_false(a.ok)
-			assert.equal("Not changed: the box refused the change (Invalid Value)", a.text)
-			assert.is_nil(o:record())
-			assert.equal(1, behavior().cecPowersave)
-			assert.same({ offers.KEY }, c4.calls_to("PersistDeleteValue")[1])
-		end)
-
-		it("a PUT with no answer may have landed: the record stays, Restore stays offered", function()
-			rig("HSB2")
-			h:silence(true)
-			local a
-			o:choose(offers.OFFER_LET, function(ok, text) a = { ok = ok, text = text } end)
-			assert.is_nil(a)
-			c4.advance(20000)
-			assert.is_false(a.ok)
-			assert.truthy(a.text:find("^Not confirmed: the box did not answer"))
-			assert.is_not_nil(o:record())
-			-- It did not land here: nothing differs, and Restore says so.
-			h:silence(false)
-			read()
-			assert.equal(offers.LABEL_RESTORE .. " (the box has its own settings back)", o:choices()[2].text)
-			assert.equal(1, behavior().cecPowersave)
-		end)
-
-		it("answers a click while its PUT is out without sending a second", function()
-			rig("HSB2")
-			h:defer(true)
-			local first
-			o:choose(offers.OFFER_LET, function(ok, text) first = { ok = ok, text = text } end)
-			local a = click(offers.OFFER_RESTORE)
-			assert.is_false(a.ok)
-			assert.equal("Not changed: the last Sync Box Settings change is still on its way to the box", a.text)
-			h:answer()
-			assert.is_true(first.ok)
-			assert.equal(1, #puts())
-		end)
-
-		it("stop() forgets a PUT still out: its late answer changes nothing", function()
-			rig("HSB2")
-			h:defer(true)
-			local called = false
-			o:choose(offers.OFFER_LET, function() called = true end)
-			o:stop()
-			h:answer()
-			assert.is_false(called)
+			assert.equal("Sync Box Settings: nothing is offered now", o:hint())
 		end)
 	end)
 
-	describe("Restore the box's input switching", function()
-		it("puts back exactly the recorded values and drops the record", function()
+	-- #602 (design 6.4, 7.2, 4.6): the driver's repairs, each listed while the
+	-- driver offers it and each a pick that asks the driver.
+	describe("the driver's repairs (#602)", function()
+		local offer, watch, sink, asked
+
+		local function with_repairs(extra)
 			rig("HSB2")
-			local original = F.copy(behavior())
-			click(offers.OFFER_LET)
+			offer, watch, sink, asked = nil, false, false, {}
+			local deps = {
+				remedy_offer = function() return offer end,
+				remedy = function(n)
+					asked[#asked + 1] = "remedy " .. n
+					return true, "Waking the box again on HDMI " .. n .. " (no picture for 20 s)"
+				end,
+				cure_watch_offer = function() return watch end,
+				cure_watch_clear = function() asked[#asked + 1] = "cure watch"; return true end,
+				sink_offer = function() return sink end,
+				sink_clear = function() asked[#asked + 1] = "sink"; return true, "The driver wakes the box again" end,
+			}
+			for k, v in pairs(extra or {}) do deps[k] = v end
+			o = new_offers(deps)
 			read()
-			local a = click(offers.OFFER_RESTORE)
-			assert.is_true(a.ok)
-			assert.equal("Restored the box's own HDMI CEC switching on HDMI 1, 2; auto-sync on HDMI 1; power save "
-				.. "when the TV turns off", a.text)
-			assert.same({ cecPowersave = 1, input1 = { cecInputSwitch = 1, linkAutoSync = 1 },
-				input2 = { cecInputSwitch = 1 } }, puts()[2].json)
-			assert.same(original, behavior())
-			assert.is_nil(o:record())
-			read()
-			assert.equal(offers.LABEL_RESTORE .. " (nothing recorded to put back)", o:choices()[2].text)
+		end
+
+		local function values_of(list)
+			local out = {}
+			for _, item in ipairs(list) do out[#out + 1] = item.value end
+			return out
+		end
+
+		it("lists each only while the driver offers it, after Resume Sync Now and before the wirings", function()
+			with_repairs({ resume_offer = function() return "sync ended with no sign of an HDMI change" end })
+			assert.same({ offers.OFFER_RESUME, "wiring:behind_receiver", "wiring:second_output" }, values_of(o:choices()))
+			offer, watch, sink = { input = 1, remedy = "cure" }, true, true
+			assert.same({ offers.OFFER_RESUME, "remedy:1", offers.OFFER_CURE_WATCH, offers.OFFER_SINK,
+				"wiring:behind_receiver", "wiring:second_output" }, values_of(o:choices()))
+			local items = o:choices()
+			assert.equal("Wake the box again on HDMI 1 now", items[2].text)
+			assert.equal("Repair a sync with no picture by itself again", items[3].text)
+			assert.equal("Wake the box while the room is off again", items[4].text)
+			offer = { input = 2, remedy = "reseat", why = "re-seated twice; is the source on?" }
+			assert.same({ text = "Re-seat HDMI 2 now (re-seated twice; is the source on?)", value = "remedy:2" },
+				o:choices()[2])
+			for _, bad in ipairs({ { input = 9 }, { input = 1.5 }, { input = "x" }, "remedy" }) do
+				offer = bad
+				assert.is_nil(o:choices()[2].value:find("^remedy:"), "not an input: not offered")
+			end
 		end)
 
-		it("puts back only what differs; nothing differing sends nothing", function()
-			rig("HSB2")
-			click(offers.OFFER_LET)
-			h.state.behavior.cecPowersave = 1  -- turned on again in the Hue Sync app
-			read()
-			assert.is_true(click(offers.OFFER_RESTORE).ok)
-			assert.same({ input1 = { cecInputSwitch = 1, linkAutoSync = 1 }, input2 = { cecInputSwitch = 1 } },
-				puts()[2].json)
-			-- Everything back by hand: nothing to send, the record goes.
-			rig("HSB2")
-			click(offers.OFFER_LET)
-			for k, v in pairs(F.state.HSB2.behavior) do h.state.behavior[k] = F.copy(v) end
-			read()
-			local a = click(offers.OFFER_RESTORE)
-			assert.is_true(a.ok)
-			assert.equal("Nothing to put back: the box already has its own input switching", a.text)
-			assert.equal(1, #puts())
-			assert.is_nil(o:record())
-		end)
-
-		it("skips a recorded setting the box no longer has, and says so", function()
-			rig("HSB2")
-			click(offers.OFFER_LET)
-			h.state.behavior.input1.linkAutoSync = nil   -- a firmware that dropped it
-			read()
-			local a = click(offers.OFFER_RESTORE)
-			assert.is_true(a.ok)
-			assert.equal("Restored the box's own HDMI CEC switching on HDMI 1, 2; power save when the TV turns off "
-				.. "(not on the box any more: auto-sync on HDMI 1)", a.text)
-			assert.same({ cecPowersave = 1, input1 = { cecInputSwitch = 1 }, input2 = { cecInputSwitch = 1 } },
-				puts()[2].json)
-		end)
-
-		it("with nothing recorded, says so and sends nothing", function()
-			rig("HSB2")
-			local a = click(offers.OFFER_RESTORE)
-			assert.is_false(a.ok)
-			assert.equal("Nothing to restore: Let Control4 choose inputs has not changed this box", a.text)
+		it("asks the driver on a pick and says its answer; none sends anything here", function()
+			with_repairs()
+			offer, watch, sink = { input = 1, remedy = "cure" }, true, true
+			assert.same({ ok = true, text = "Waking the box again on HDMI 1 (no picture for 20 s)" }, click("remedy:1"))
+			assert.same({ ok = true, text = "The driver repairs a sync with no picture by itself again on this box" },
+				click(offers.OFFER_CURE_WATCH), "the driver's words, else the plain ones")
+			assert.same({ ok = true, text = "The driver wakes the box again" }, click(offers.OFFER_SINK))
+			assert.same({ "remedy 1", "cure watch", "sink" }, asked)
 			assert.equal(0, #puts())
+			-- A wiring PUT on its way holds none of them up.
+			h:defer(true)
+			o:choose("wiring:behind_receiver", function() end)
+			assert.is_true(click("remedy:1").ok)
+			assert.equal(4, #asked)
+			h:answer()
 		end)
 
-		it("B7: never puts another box's values on this one", function()
-			rig("HSB2")
-			c4.persist[offers.KEY] = { v = 1, box_id = "0A1B2C3D4E60", at = 1,
-				values = { cecPowersave = 1, ["input3.cecInputSwitch"] = 1 } }
-			o = new_offers()
-			read()
-			assert.equal(offers.LABEL_RESTORE .. " (nothing recorded to put back)", o:choices()[2].text)
-			assert.is_false(click(offers.OFFER_RESTORE).ok)
-			assert.equal(0, #puts())
-			-- A click here starts this box's own record.
-			assert.is_true(click(offers.OFFER_LET).ok)
-			assert.equal(F.BOX_ID, o:record().box_id)
-			assert.is_nil(o:record().values["input3.cecInputSwitch"])
-		end)
-
-		it("a refused Restore keeps the record for another try", function()
-			rig("HSB2")
-			click(offers.OFFER_LET)
-			read()
-			h:fault("5xx", { status = 400, body = { code = 13, message = "Invalid Key" }, method = "PUT",
-				path = "/behavior", count = 1 })
-			local a = click(offers.OFFER_RESTORE)
+		it("asks nothing for a pick of a list opened before the offer moved or ended", function()
+			with_repairs()
+			offer = { input = 2, remedy = "cure" }
+			local a = click("remedy:1")
 			assert.is_false(a.ok)
-			assert.equal("Not restored: the box refused the change (Invalid Key)", a.text)
-			assert.is_not_nil(o:record())
-			assert.is_true(click(offers.OFFER_RESTORE).ok)
-			assert.is_nil(o:record())
+			assert.truthy(a.text:find("^Nothing to repair any more"), a.text)
+			offer = nil
+			assert.is_false(click("remedy:2").ok)
+			assert.is_false(click("remedy:x").ok)
+			assert.same({}, asked)
+			watch, sink = false, false
+			assert.same({ ok = true, text = "Nothing to change: the driver already repairs a sync with no picture by "
+				.. "itself" }, click(offers.OFFER_CURE_WATCH))
+			assert.same({ ok = true, text = "Nothing to change: the driver already wakes the box while the room is off" },
+				click(offers.OFFER_SINK))
+			assert.same({}, asked)
+		end)
+
+		it("passes a refusal on, catches a dep that raises, and words a re-seat's default", function()
+			with_repairs({ remedy = function() return false, "Not done: the box is asleep" end })
+			offer = { input = 1, remedy = "cure" }
+			assert.same({ ok = false, text = "Not done: the box is asleep" }, click("remedy:1"))
+			with_repairs({ remedy = function() error("boom") end, remedy_offer = function() error("boom") end })
+			assert.equal(2, #o:choices(), "an offer that raises is no offer")
+			with_repairs({ remedy = function() error("boom") end })
+			offer = { input = 3, remedy = "cure" }
+			assert.same({ ok = false, text = "Wake the box again on HDMI 3 now: not done (an error; see the Lua output)" },
+				click("remedy:3"))
+			with_repairs({ remedy = function() return true end })
+			offer = { input = 1, remedy = "reseat" }
+			assert.same({ ok = true, text = "Re-seating HDMI 1" }, click("remedy:1"))
+			-- Without the driver's functions nothing is listed or asked.
+			rig("HSB2")
+			assert.equal(2, #o:choices())
+			assert.is_false(click("remedy:1").ok)
 		end)
 	end)
 
@@ -410,19 +274,18 @@ describe("syncbox/offers.lua (#568)", function()
 		it("offers only the wirings the box is not in and has the key for", function()
 			rig("HSB2_behind_receiver")
 			local items = o:choices()
-			assert.same({ text = "Set the box to In line (ARC bypass and solo mode off)", value = "wiring:in_line" }, items[3])
-			assert.same({ offers.OFFER_LET, offers.OFFER_RESTORE, "wiring:in_line", "wiring:second_output" },
-				values_of(items))
+			assert.same({ text = "Set the box to In line (ARC bypass and solo mode off)", value = "wiring:in_line" }, items[1])
+			assert.same({ "wiring:in_line", "wiring:second_output" }, values_of(items))
 			-- HSB1 (API level 9) has no solo mode: never offered there.
 			rig("HSB1")
-			assert.same({ offers.OFFER_LET, offers.OFFER_RESTORE, "wiring:behind_receiver" }, values_of(o:choices()))
-			assert.equal("Set the box to Behind a receiver (ARC bypass on)", o:choices()[3].text)
+			assert.same({ "wiring:behind_receiver" }, values_of(o:choices()))
+			assert.equal("Set the box to Behind a receiver (ARC bypass on)", o:choices()[1].text)
 			h.state.behavior.arcBypassMode = 1
 			read()
-			assert.same({ text = "Set the box to In line (ARC bypass off)", value = "wiring:in_line" }, o:choices()[3])
+			assert.same({ text = "Set the box to In line (ARC bypass off)", value = "wiring:in_line" }, o:choices()[1])
 			-- Not read yet: nothing to offer.
 			o = new_offers()
-			assert.same({ offers.OFFER_LET, offers.OFFER_RESTORE }, values_of(o:choices()))
+			assert.same({}, values_of(o:choices()))
 		end)
 
 		it("sets a wiring with the keys that differ, records them first, and says how to connect", function()
@@ -437,12 +300,12 @@ describe("syncbox/offers.lua (#568)", function()
 			assert.equal(1, behavior().arcBypassMode)
 			assert.same({ arcBypassMode = 0 }, o:record("wiring").values)
 			assert.equal(F.BOX_ID, o:record("wiring").box_id)
-			assert.is_nil(o:record(), "the input switching's record is apart")
+			assert.same(o:record("wiring"), o:record(), "the wiring's is the only record here")
+			assert.is_nil(o:record("inputs"))
 			assert.same({ "command" }, soons)
 			read()
-			assert.same({ offers.OFFER_LET, offers.OFFER_RESTORE, "wiring:in_line", "wiring:second_output",
-				offers.OFFER_WIRING_RESTORE }, values_of(o:choices()))
-			assert.equal("Restore the box's wiring (back to In line)", o:choices()[5].text)
+			assert.same({ "wiring:in_line", "wiring:second_output", offers.OFFER_WIRING_RESTORE }, values_of(o:choices()))
+			assert.equal("Restore the box's wiring (back to In line)", o:choices()[3].text)
 		end)
 
 		it("each wiring's Last Action fits Last Action's rows whole", function()
@@ -486,29 +349,7 @@ describe("syncbox/offers.lua (#568)", function()
 			assert.equal(0, behavior().arcBypassMode)
 			assert.is_nil(o:record("wiring"))
 			read()
-			assert.same({ offers.OFFER_LET, offers.OFFER_RESTORE, "wiring:behind_receiver", "wiring:second_output" },
-				values_of(o:choices()))
-		end)
-
-		it("the two Restores are apart: neither moves what the other changed", function()
-			rig("HSB2")
-			click(offers.OFFER_LET)
-			read()
-			click("wiring:behind_receiver")
-			read()
-			assert.is_true(click(offers.OFFER_RESTORE).ok)
-			assert.is_nil(puts()[3].json.arcBypassMode)
-			assert.equal(1, behavior().arcBypassMode)
-			assert.equal(1, behavior().cecPowersave)
-			read()
-			click("wiring:in_line")
-			read()
-			-- The wiring is back by hand: its Restore has nothing to put back.
-			assert.is_nil(o:choices()[5])
-			local a = click(offers.OFFER_WIRING_RESTORE)
-			assert.equal("Nothing to put back: the box already has its own wiring (In line)", a.text)
-			assert.is_nil(o:record("wiring"))
-			assert.equal(4, #puts())
+			assert.same({ "wiring:behind_receiver", "wiring:second_output" }, values_of(o:choices()))
 		end)
 
 		it("refuses a wiring the box has no key for, and one it is in, sending nothing", function()
@@ -526,6 +367,20 @@ describe("syncbox/offers.lua (#568)", function()
 			a = click("wiring:behind_receiver")
 			assert.is_false(a.ok)
 			assert.truthy(a.text:find("not been read yet", 1, true))
+		end)
+
+		it("waits while the box's own settings PUT is out (one PUT /behavior at a time, design 4.9)", function()
+			rig("HSB2")
+			local out = true
+			o = new_offers({ behavior_busy = function() return out end })
+			read()
+			local a = click("wiring:behind_receiver")
+			assert.same({ ok = false, text = "Not changed: the last Sync Box Settings change is still on its way to the "
+				.. "box" }, a)
+			assert.equal(0, #puts())
+			out = false
+			assert.is_true(click("wiring:behind_receiver").ok)
+			assert.equal(1, #puts())
 		end)
 
 		it("a refused wiring PUT is rolled back; another box's record is never offered", function()
@@ -550,11 +405,11 @@ describe("syncbox/offers.lua (#568)", function()
 	describe("the record", function()
 		it("survives a restart: read from the storage once, then kept in memory", function()
 			rig("HSB2")
-			click(offers.OFFER_LET)
+			click("wiring:behind_receiver")
 			local function reads()
 				local n = 0
 				for _, args in ipairs(c4.calls_to("PersistGetValue")) do
-					if args[1] == offers.KEY then n = n + 1 end
+					if args[1] == offers.WIRING_KEY then n = n + 1 end
 				end
 				return n
 			end
@@ -562,24 +417,24 @@ describe("syncbox/offers.lua (#568)", function()
 			o = new_offers()
 			read()
 			o:choices()
-			o:row()
-			assert.is_true(click(offers.OFFER_RESTORE).ok)
-			assert.equal(1, behavior().cecPowersave)
+			o:hint()
+			assert.is_true(click(offers.OFFER_WIRING_RESTORE).ok)
+			assert.equal(0, behavior().arcBypassMode)
 			assert.equal(before + 1, reads())
 		end)
 
 		it("drops a stored record it cannot use, keeping only known keys and flags", function()
 			rig("HSB2")
-			c4.persist[offers.KEY] = { v = 1, box_id = F.BOX_ID, values = { cecPowersave = 7, ["input9.x"] = 1 } }
+			c4.persist[offers.WIRING_KEY] = { v = 1, box_id = F.BOX_ID, values = { arcBypassMode = 7, ["input9.x"] = 1 } }
 			o = new_offers()
 			read()
 			assert.is_nil(o:record())
 			assert.truthy(lines[#lines]:find("not usable", 1, true))
-			c4.persist[offers.KEY] = { v = 1, box_id = F.BOX_ID:lower(),
-				values = { cecPowersave = 1, bogus = 1, ["input2.cecInputSwitch"] = 0 } }
+			c4.persist[offers.WIRING_KEY] = { v = 1, box_id = F.BOX_ID:lower(),
+				values = { soloMode = 1, bogus = 1, cecPowersave = 0 } }
 			o = new_offers()
 			read()
-			assert.same({ cecPowersave = 1, ["input2.cecInputSwitch"] = 0 }, o:record().values)
+			assert.same({ soloMode = 1 }, o:record().values)
 			assert.equal(F.BOX_ID, o:record().box_id)
 		end)
 
@@ -588,7 +443,7 @@ describe("syncbox/offers.lua (#568)", function()
 			local seen = {}
 			o = new_offers({ persist_set = function(...) seen[#seen + 1] = select("#", ...) end })
 			read()
-			click(offers.OFFER_LET)
+			click("wiring:second_output")
 			assert.same({ 2 }, seen)
 		end)
 	end)
@@ -616,19 +471,19 @@ describe("syncbox/offers.lua (#568)", function()
 		it("is listed first, with the guard's reason, only while the guard offers it", function()
 			with_resume()
 			assert.same({ text = "Resume Sync Now (" .. REASON .. ")", value = offers.OFFER_RESUME }, o:choices()[1])
-			assert.equal(offers.OFFER_LET, o:choices()[2].value, "the others follow as before")
+			assert.equal("wiring:behind_receiver", o:choices()[2].value, "the others follow as before")
 			offer = nil
-			assert.equal(offers.OFFER_LET, o:choices()[1].value)
+			assert.equal("wiring:behind_receiver", o:choices()[1].value)
 			offer = ""
-			assert.equal(offers.OFFER_LET, o:choices()[1].value, "an empty reason is no offer")
+			assert.equal("wiring:behind_receiver", o:choices()[1].value, "an empty reason is no offer")
 			-- Without the driver's functions (a spec's, an older wiring) nothing changes.
 			o = new_offers()
 			read()
-			assert.equal(offers.OFFER_LET, o:choices()[1].value)
+			assert.equal("wiring:behind_receiver", o:choices()[1].value)
 			-- One that raises is no offer, and says so in the log.
 			o = new_offers({ resume_offer = function() error("boom") end })
 			read()
-			assert.equal(offers.OFFER_LET, o:choices()[1].value)
+			assert.equal("wiring:behind_receiver", o:choices()[1].value)
 			local warned = false
 			for _, line in ipairs(lines) do warned = warned or line:find("Resume Sync Now could not be told", 1, true) ~= nil end
 			assert.is_true(warned)
@@ -641,9 +496,9 @@ describe("syncbox/offers.lua (#568)", function()
 			assert.same({ ok = true, text = "Resume Sync Now: starting sync again" }, a)
 			assert.equal(1, resumed)
 			assert.equal(0, #puts())
-			-- A Let Control4 choose inputs PUT still out does not hold it up.
+			-- A wiring PUT still out does not hold it up.
 			h:defer(true)
-			o:choose(offers.OFFER_LET, function() end)
+			o:choose("wiring:behind_receiver", function() end)
 			a = click(offers.OFFER_RESUME)
 			assert.is_true(a.ok)
 			assert.equal(2, resumed)
@@ -676,7 +531,7 @@ describe("syncbox/offers.lua (#568)", function()
 		rig("HSB2")
 		h:fault("5xx", { status = 400, body = { code = 15, message = "bad\nvalue " .. string.rep("x", 400) },
 			method = "PUT", path = "/behavior", count = 1 })
-		local a = click(offers.OFFER_LET)
+		local a = click("wiring:behind_receiver")
 		assert.is_nil(a.text:find("\n", 1, true))
 		assert.truthy(#a.text <= offers.TEXT_MAX)
 		assert.equal(F.TOKEN, h.registrations[F.REGISTRATION_ID].token, "the fake kept its token")

@@ -24,6 +24,8 @@ local EVENTS = {
 	button = true, cec_active_source = true, hotplug = true, signal = true, tv_standby = true,
 	usb_power_lost = true, idle = true, bridge = true, rename = true, app_deletes = true, firmware = true,
 	reboot = true, advance = true, address = true, resync = true, app_stop = true, option = true,
+	-- #602 (docs/syncbox-behaviour.md §11B)
+	button_press = true, app_power = true, app_behavior = true,
 }
 
 local function read_scenarios()
