@@ -205,7 +205,8 @@ class SSEParser:
 
 def rows_of(container, t, wall, areas=()):
     """The rows of one decoded container ({"type", "data": [...]}): an entertainment_configuration's
-    status or active_streamer, a light's mode; nothing else is kept."""
+    status or active_streamer, a light's mode, on, brightness and colour (#598), a scene's or
+    smart scene's status; nothing else is kept."""
     rows = []
     if not isinstance(container, dict) or not isinstance(container.get("data"), list):
         return rows
@@ -223,10 +224,27 @@ def rows_of(container, t, wall, areas=()):
                 "target": (not areas) or item.get("id") in areas,
             }  # fmt: skip
             rows.append(row)
-        elif kind == "light" and "mode" in item:
+        elif kind == "light" and any(k in item for k in ("mode", "on", "dimming", "color")):
+            # #598: the lamp's on, brightness and colour beside its mode, to see what Hue
+            # does to a lamp while a stream stops and starts again; only the fields an event
+            # names are written, so a missing one means "unchanged".
+            row = {"t": t, "wall": wall, "kind": "light", "id": item.get("id"), "event": container.get("type")}
+            if "mode" in item:
+                row["mode"] = item.get("mode")
+            if isinstance(item.get("on"), dict):
+                row["on"] = item["on"].get("on")
+            if isinstance(item.get("dimming"), dict):
+                row["brightness"] = item["dimming"].get("brightness")
+            xy = item.get("color", {}).get("xy") if isinstance(item.get("color"), dict) else None
+            if isinstance(xy, dict):
+                row["xy"] = [xy.get("x"), xy.get("y")]
+            rows.append(row)
+        elif kind in ("scene", "smart_scene") and ("status" in item or "state" in item):
+            # #598: a scene or smart scene recalled while a lamp streams.
+            status = item.get("status")
             rows.append(
-                {"t": t, "wall": wall, "kind": "light", "id": item.get("id"), "event": container.get("type"),
-                 "mode": item.get("mode")}
+                {"t": t, "wall": wall, "kind": kind, "id": item.get("id"), "event": container.get("type"),
+                 "status": status.get("active") if isinstance(status, dict) else item.get("state")}
             )  # fmt: skip
     return rows
 
