@@ -424,6 +424,23 @@ class TestPieces(unittest.TestCase):
         self.assertEqual([], recorder.rows_of("not a container", 1.0, "w"))
         self.assertEqual([], recorder.rows_of({"data": "no"}, 1.0, "w"))
 
+    def test_rows_of_keeps_a_lamps_state_and_scene_recalls(self):
+        container = {"type": "update", "data": [
+            {"type": "light", "id": "l1", "on": {"on": False}, "dimming": {"brightness": 50.2},
+             "color": {"xy": {"x": 0.5, "y": 0.4}}},
+            {"type": "light", "id": "l2", "mode": "streaming"},
+            {"type": "light", "id": "l3", "owner": {"rid": "x"}},
+            {"type": "smart_scene", "id": "s1", "state": "active"},
+            {"type": "scene", "id": "s2", "status": {"active": "static"}},
+        ]}  # fmt: skip
+        rows = recorder.rows_of(container, 2.0, "w")
+        self.assertEqual(["l1", "l2", "s1", "s2"], [r["id"] for r in rows])
+        self.assertEqual((False, 50.2, [0.5, 0.4]), (rows[0]["on"], rows[0]["brightness"], rows[0]["xy"]))
+        self.assertNotIn("mode", rows[0], "a field the event does not name is not written")
+        self.assertEqual("streaming", rows[1]["mode"])
+        self.assertEqual(("smart_scene", "active"), (rows[2]["kind"], rows[2]["status"]))
+        self.assertEqual(("scene", "static"), (rows[3]["kind"], rows[3]["status"]))
+
     def test_scrub_replaces_the_house(self):
         scrub = recorder.Scrub("198.51.100.9", KEY, "001788ABCDEF")
         text = scrub.text("GET https://198.51.100.9/x key %s bridge 001788abcdef %s 203.0.113.5" % (KEY, AREA))
