@@ -171,6 +171,10 @@ follows it.
   scene` (#514).
 
 ### Fixed
+- Composer's driver search (Items ▸ Search) now tags all five Hue drivers
+  as IP-controlled, as it does Control4's own IP drivers; the drivers named
+  their control method in upper case, which Composer does not recognize
+  (#610).
 - The Hue Sync Box device now reaches the Hue Bridge on a real controller:
   its hello lost the device's id, so the bridge ignored the box, showed no
   stream label for it and could not hold the lamps through a sync pause.
