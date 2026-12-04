@@ -29,7 +29,9 @@
 --                   in line); and the Resume Guard's (#586): resync_inline,
 --                   resync_stops, resync_av and resync_bridge (each HSB2, in
 --                   line), resync_receiver (HSB2_behind_receiver) and
---                   resync_second (HSB2_second_output)
+--                   resync_second (HSB2_second_output); and the rest-awake
+--                   suites' (#602): awake_inline and awake_bridge (each
+--                   HSB2, in line) and awake_second (HSB2_second_output)
 --   E2E_FAKEBOX     the command that drives the fake: "<it> button --box ID"
 --                   (tools/fakebox.py --state-dir <the run's>)
 --   E2E_FAKE_TIME_SCALE  the fake's --time-scale (its clock against the
@@ -42,9 +44,10 @@
 --                   routing-second, routing-faults, programming, buttons,
 --                   periods, offers, area-name, takeover, resync-inline,
 --                   resync-stops, resync-av, resync-receiver,
---                   resync-second, resync-bridge; "routing" names the five
+--                   resync-second, resync-bridge, awake-inline,
+--                   awake-second, awake-bridge; "routing" names the five
 --                   routing ones, "stage4" the six of stage 4, "resync" the
---                   six of the Resume Guard).
+--                   six of the Resume Guard, "awake" the three of #602).
 --                   tools/e2e_syncbox.sh runs the routing suites each in a
 --                   process of its own, beside the others: no two suites
 --                   that run at once share a box
@@ -364,23 +367,27 @@ local function status_is(status, d)
 	return status == base or status:sub(1, #base + 2) == base .. "; "
 end
 
--- Input Switching as stage 4 writes it (syncbox/offers.lua's row, or its
--- Attention while Control4 routes through the box): whether `row` agrees
--- with describe's text for the same box (the box switches by itself, or not).
+-- Input Switching since #602 (docs/syncbox-awake-design.md 4.9; syncbox/own.lua's
+-- row): the driver keeps the box's own automations off, so the row reads
+-- "Kept off by Control4", followed by what it is still turning off while the
+-- box shows one on. Whether `row` agrees with describe's text for the same
+-- box (nothing on: the bare row; something on: a clause after it).
 local function switching_is(row, d)
 	row = tostring(row)
-	local none = tostring(d.input_switching):find("^None") ~= nil
-	if none then
-		return row:find("^None") ~= nil
+	if row:find("^Kept off by Control4") == nil then
+		return false
 	end
-	return row:find("^By the box: ") ~= nil or row:find("^Attention: ") ~= nil
+	local none = tostring(d.input_switching):find("^None") ~= nil
+	return not none or row == "Kept off by Control4" or row:find("^Kept off by Control4; [^;]* stays the box's own")
+		~= nil
 end
 
 -- The rows against the fake's state. The fake's clock runs on by itself
 -- (a bridge passing through connecting, say), so a state read a moment after
 -- the driver's last read may be newer: the driver gets up to three more
--- reads' time (31 s of its clock each) to catch up before a row counts as
--- wrong. `c4` nil: no catching up.
+-- reads' time (61 s of its clock each: a box at rest is read once a minute,
+-- #602 4.8) to catch up before a row counts as wrong. `c4` nil: no catching
+-- up.
 local function rows_follow(denv, box, what, c4)
 	local d, model, wrong
 	for attempt = 1, c4 and 4 or 1 do
@@ -403,7 +410,7 @@ local function rows_follow(denv, box, what, c4)
 		if not wrong or attempt == 4 then
 			break
 		end
-		c4.advance(31000)
+		c4.advance(61000)
 	end
 	if not check(what .. ": the fake's state reads as a box state", d ~= nil, model) then
 		return
@@ -505,6 +512,18 @@ local function said(c4, m, pattern)
 	return found
 end
 
+-- The driver's log lines after the k-th that hold `text` (plain), the last
+-- of them, else nil: a Last Action longer than its row is whole only there.
+local function log_holds(text, k)
+	local found
+	for i = (k or 0) + 1, #log_lines do
+		if log_lines[i]:find(text, 1, true) then
+			found = log_lines[i]
+		end
+	end
+	return found
+end
+
 -- Pair Sync Box at `address`, the button pressed on the fake once the
 -- window is open. Returns whether the driver says it paired. `what`: the
 -- checks' prefix.
@@ -532,6 +551,66 @@ local function pair(denv, c4, box, address, T, what)
 	return paired and said(c4, m, "^Paired with") or false
 end
 
+-- A dotted path's value in a state document, or nil.
+local function lookup_path(doc, path)
+	for part in tostring(path):gmatch("[^%.]+") do
+		if type(doc) ~= "table" then
+			return nil
+		end
+		doc = doc[part]
+	end
+	return doc
+end
+
+-- The box as the fake has it now: each { dotted path, value } of `want`.
+local function box_is(what, box, want)
+	local doc = fb.state(box)
+	for _, w in ipairs(want) do
+		eq(what .. ": the box's " .. w[1], w[2], lookup_path(doc, w[1]))
+	end
+	return doc
+end
+
+-- Forget Pairing with Confirm Yes (#602, docs/syncbox-awake-design.md 4.9,
+-- AC68): the box's own settings go back first (a PUT /behavior and a GET
+-- /behavior that reads them), then the registration is deleted; Last Action
+-- says both. `want`: { dotted path, value } the box must read afterwards (its
+-- own values from before the pairing), or nil. Returns whether it was
+-- forgotten.
+local function forget_and_check(denv, c4, T, box, what, want)
+	local n = #T.history
+	action(denv, "Forget Pairing", { Confirm = "Yes" })
+	local forgot = until_(c4, function()
+		return fake.last_action(denv):find("^Forgot") ~= nil
+	end, 40000)
+	local text = fake.last_action(denv)
+	starts(what .. ": Forget Pairing puts back the box's own settings first", "Forgot the pairing with " .. label(box)
+		.. ": put back its own settings (", text)
+	check(what .. ": ... then removes the registration on the box", text:find("its registration on the box is "
+		.. "removed$") ~= nil, text)
+	if not forgot then
+		return false
+	end
+	local order = {}
+	for _, h in ipairs(sent(T, n)) do
+		if h.path == "/api/v1/behavior" or (h.method == "DELETE" and tostring(h.path):find("^/api/v1/registrations/")) then
+			order[#order + 1] = h.method .. (h.method == "DELETE" and " registration" or " behavior")
+		end
+	end
+	local line = table.concat(order, ", ")
+	check(what .. ": PUT then GET /behavior, then the DELETE", line:find("^PUT behavior, GET behavior.-DELETE "
+		.. "registration$") ~= nil, line)
+	if want then
+		box_is(what .. ": the box's own settings are back", box, want)
+	end
+	return true
+end
+
+-- HSB2's own automations as the fixture has them (tests/fixtures/hue_syncbox.lua).
+local HSB2_OWN = { { "behavior.inactivePowersave", 20 }, { "behavior.cecPowersave", 1 },
+	{ "behavior.input1.cecInputSwitch", 1 }, { "behavior.input1.linkAutoSync", 1 },
+	{ "behavior.input2.cecInputSwitch", 1 }, { "behavior.input3.cecInputSwitch", 0 } }
+
 -- Suites ----------------------------------------------------------------------------------------
 
 local suites = {}
@@ -552,7 +631,7 @@ local function wanted(name)
 	end
 	for item in CFG.only:gmatch("[^,%s]+") do
 		if item == name or (item == "routing" and name:find("^routing%-")) or (item == "stage4" and S4_SUITES[name])
-			or (item == "resync" and name:find("^resync%-")) then
+			or (item == "resync" and name:find("^resync%-")) or (item == "awake" and name:find("^awake%-")) then
 			return true
 		end
 	end
@@ -665,22 +744,47 @@ suite("flows", function()
 	eq("Online", "Online", P(denv, "Online"))
 	eq("Sync Box", "Living Room Sync Box", P(denv, "Sync Box"))
 	eq("Model", "Hue Play HDMI Sync Box 8K (HSB2)", P(denv, "Model"))
-	eq("Firmware", "2.5.4 (API level 14)", P(denv, "Firmware"))
+	-- #602 (4.9): the Firmware row adds the box's update hour, on the
+	-- controller's clock (the harness runs with TZ=UTC; the fixture's 03:00 UTC).
+	eq("Firmware", "2.5.4 (API level 14); updates at 03:00", P(denv, "Firmware"))
 	eq("Box ID", box.id, P(denv, "Box ID"))
 	eq("Box Address", CFG.address, P(denv, "Box Address"))
 	eq("Inputs", "1 Apple TV (on), 2 PlayStation, 3 HDMI 3, 4 HDMI 4", P(denv, "Inputs"))
 	eq("Bridge Link", "Hue Bridge 001788fffe123abc, streaming", P(denv, "Bridge Link"))
-	check("Input Switching names the box's own HDMI CEC switching and auto-sync (stage 4: offers.lua's row)",
-		tostring(P(denv, "Input Switching")):find("HDMI CEC switching on HDMI 1, 2", 1, true) ~= nil,
-		P(denv, "Input Switching"))
-	-- Stage 4 (#568): in line Control4 routes through the box, which switches
-	-- inputs by itself (on Attention, design 5.4), and the new device is still
-	-- named "Hue Sync Box" while the box is "Living Room Sync Box" (the names
-	-- wait for a click, 1.2's D11).
-	starts("Input Switching on Attention while Control4 routes through a box that switches by itself",
-		"Attention: The box switches inputs by itself", P(denv, "Input Switching"))
-	check("Status ends with the Attention notes: the input switching and the names",
-		tostring(P(denv, "Status")):find("; Attention: the box switches inputs by itself", 1, true) ~= nil
+	-- #602 (docs/syncbox-awake-design.md 4.7, 4.9, 4.10): once the box is
+	-- paired, the driver turns its own automations off by itself, after two
+	-- good reads at least 10 s apart: one PUT /behavior with exactly the keys
+	-- the read showed on (the fixture's idle power save 20 min, CEC power save,
+	-- input 1's CEC switching and auto-sync, input 2's CEC switching), at 0;
+	-- never the wiring or a picture setting.
+	local settled = until_(c4, function()
+		return #sent(T, n, "PUT", "/api/v1/behavior") > 0
+	end, 30000)
+	check("the box's own automations: a PUT /behavior within 30 s of pairing", settled)
+	c4.advance(2000)
+	local own_puts = sent(T, n, "PUT", "/api/v1/behavior")
+	eq("the box's own automations: one PUT /behavior", 1, #own_puts)
+	local own = own_puts[1] and json.decode(own_puts[1].data or "") or {}
+	check("the box's own automations: exactly the keys that were on, at 0", own.inactivePowersave == 0
+		and own.cecPowersave == 0 and own.usbPowersave == nil and own.hpdInputSwitch == nil
+		and type(own.input1) == "table" and own.input1.cecInputSwitch == 0 and own.input1.linkAutoSync == 0
+		and own.input1.hpdInputPortSwitch == nil and type(own.input2) == "table" and own.input2.cecInputSwitch == 0
+		and own.input2.linkAutoSync == nil and own.input3 == nil and own.arcBypassMode == nil and own.soloMode == nil,
+		own_puts[1] and own_puts[1].data)
+	box_is("the box's own automations", box, { { "behavior.inactivePowersave", 0 }, { "behavior.cecPowersave", 0 },
+		{ "behavior.input1.cecInputSwitch", 0 }, { "behavior.input1.linkAutoSync", 0 },
+		{ "behavior.input2.cecInputSwitch", 0 }, { "behavior.soloMode", 0 }, { "behavior.arcBypassMode", 0 } })
+	local turned = log_holds("own automations so Control4 decides: ")
+	check("the box's own automations: Last Action names them", said(c4, m, "^Turned off .-'s own automations") ~= nil
+		and turned ~= nil and turned:find("idle power save (20 min), CEC power save, auto-sync on HDMI 1, CEC switching "
+		.. "on HDMI 1 and 2 (#602)", 1, true) ~= nil, turned or fake.last_action(denv))
+	eq("the box's own automations: the Input Switching row", "Kept off by Control4", P(denv, "Input Switching"))
+	-- Stage 4 (#568): the new device is still named "Hue Sync Box" while the
+	-- box is "Living Room Sync Box" (the names wait for a click, 1.2's D11).
+	-- The box's own input switching is no longer an Attention: the driver
+	-- keeps it off (#602).
+	check("Status ends with the names' Attention note, and none for the box's input switching",
+		tostring(P(denv, "Status")):find("switches inputs by itself", 1, true) == nil
 		and tostring(P(denv, "Status")):find("have different names", 1, true) ~= nil, P(denv, "Status"))
 	rows_follow(denv, box, "rows", c4)
 
@@ -696,33 +800,40 @@ suite("flows", function()
 	check("every read answered HTTP 200", good)
 
 	-- The box changed in the house, the rows following.
-	-- Each event, and whether a row must show it (a signal on an input that
-	-- is not the active one shows in no row of stage 2).
+	-- Each event, whether a row must show it (a signal on an input that is not
+	-- the active one shows in no row of stage 2), and, for the box's own
+	-- automations the driver now keeps off (#602, 4.9), what the box must
+	-- still read: its CEC switching no longer moves it, its CEC power save no
+	-- longer puts it to sleep.
 	local events = {
 		{ "rename", { name = "Den Sync Box" }, "renamed in the Hue Sync app", true },
-		{ "cec_active_source", { input = 2 }, "a source's CEC Active Source on input 2", true },
+		{ "cec_active_source", { input = 2 }, "a source's CEC Active Source on input 2", false,
+			{ "execution.hdmiSource", "input1" } },
 		{ "signal", { input = 3, status = "linked" }, "a signal on input 3", false },
 		{ "bridge", { state = "busy" }, "the bridge busy (another app streams)", true },
 		{ "bridge", { state = "streaming" }, "the bridge streaming again", true },
-		{ "tv_standby", {}, "the TV's CEC standby", true },
+		{ "tv_standby", {}, "the TV's CEC standby", false, { "execution.hdmiActive", true } },
 	}
 	for _, e in ipairs(events) do
 		local before = P(denv, "Sync") .. "|" .. P(denv, "Inputs") .. "|" .. P(denv, "Sync Box") .. "|"
 			.. P(denv, "Bridge Link")
 		local ok, err = pcall(fb.event, box, e[1], e[2])
 		if check(e[3] .. ": the fake takes the event", ok, err) then
-			c4.advance(31000) -- one read at most 30 s on (power save) after the event
+			c4.advance(61000) -- one read at most 60 s on (at rest, #602 4.8) after the event
 			local after = P(denv, "Sync") .. "|" .. P(denv, "Inputs") .. "|" .. P(denv, "Sync Box") .. "|"
 				.. P(denv, "Bridge Link")
 			if e[4] then
 				check(e[3] .. ": a row changed", before ~= after, after)
+			end
+			if e[5] then
+				box_is(e[3] .. ": the box's own automation is kept off, so nothing happens", box, { e[5] })
 			end
 			rows_follow(denv, box, e[3], c4)
 		end
 	end
 	local ok, err = pcall(fb.event, box, "hotplug", { input = 1 })
 	if check("a source powering on (hot-plug on input 1): the fake takes the event", ok, err) then
-		c4.advance(31000)
+		c4.advance(61000)
 		rows_follow(denv, box, "hot-plug on input 1", c4)
 	end
 
@@ -902,13 +1013,10 @@ suite("flows", function()
 		eq("paired again: Online", "Online", P(denv, "Online"))
 		token_kept(denv, c4, "after pairing again")
 		reg = c4.persist.syncbox_registration_id
-		action(denv, "Forget Pairing", { Confirm = "Yes" })
-		local forgot = until_(c4, function()
-			return fake.last_action(denv):find("^Forgot") ~= nil
-		end, 30000)
-		eq("Forget Pairing removes the registration on the box", "Forgot the pairing with " .. label(box)
-			.. ": its registration on the box is removed", fake.last_action(denv))
-		if forgot then
+		-- The record of the box's own values was made at the first pairing and
+		-- is never replaced (4.9), so the fixture's values go back, not the
+		-- zeros the driver wrote.
+		if forget_and_check(denv, c4, T, box, "Forget Pairing", HSB2_OWN) then
 			local deletes = sent(T, 0, "DELETE", "/api/v1/registrations/" .. tostring(reg))
 			eq("its DELETE was answered HTTP 200", 200, deletes[#deletes] and deletes[#deletes].status)
 			local regs = fb.state(box).registrations or {}
@@ -956,11 +1064,12 @@ suite("faults", function()
 			if kind == "refuse" then
 				real_sleep(0.3) -- the server closes its port within 50 ms of the fault
 			end
-			-- A read every 30 s in power save (the flows leave the box
-			-- there), delivered up to its 6 s timeout after it starts.
+			-- A read every 60 s at rest (#602 4.8: the box no longer sleeps,
+			-- and the flows leave it in passthrough), delivered up to its 6 s
+			-- timeout after it starts.
 			local hit = until_(c4, function()
 				return #sent(T, n, "GET", "/api/v1") > 0
-			end, 40000)
+			end, 70000)
 			local first = sent(T, n, "GET", "/api/v1")[1]
 			local seen = {}
 			for _, h in ipairs(T:since(n)) do
@@ -987,11 +1096,7 @@ suite("faults", function()
 	end
 	rows_follow(denv, box, "after the faults", c4)
 	token_kept(denv, c4, "after the faults")
-	action(denv, "Forget Pairing", { Confirm = "Yes" })
-	until_(c4, function()
-		return fake.last_action(denv):find("^Forgot") ~= nil
-	end, 30000)
-	starts("forgotten", "Forgot the pairing with", fake.last_action(denv))
+	forget_and_check(denv, c4, T, box, "forgotten", HSB2_OWN)
 	T:close()
 end)
 
@@ -1003,13 +1108,8 @@ suite("devhooks", function()
 		return skip("Pair Sync Box at host:port", "src/hue_syncbox/syncbox/devhooks.lua is not there")
 	end
 	local box = CFG.main
-	local function forget(denv, c4, what)
-		action(denv, "Forget Pairing", { Confirm = "Yes" })
-		until_(c4, function()
-			return fake.last_action(denv):find("^Forgot") ~= nil
-		end, 30000)
-		starts(what .. ": forgotten", "Forgot the pairing with " .. label(box) .. ": its registration on the box is "
-			.. "removed", fake.last_action(denv))
+	local function forget(denv, c4, T, what)
+		forget_and_check(denv, c4, T, box, what .. ": forgotten", HSB2_OWN)
 	end
 
 	-- Typed: the fake's own address and port, no route.
@@ -1022,7 +1122,8 @@ suite("devhooks", function()
 		c4.advance(6000)
 		eq("Box Address shows the port", address, P(denv, "Box Address"))
 		rows_follow(denv, box, "at host:port", c4)
-		forget(denv, c4, "host:port")
+		c4.advance(12000) -- the second of the two reads 10 s apart: the box's own automations turned off (#602)
+		forget(denv, c4, T, "host:port")
 	elseif fake.last_action(denv):find("not an IPv4 address", 1, true) then
 		skip("Pair Sync Box at host:port", "the driver does not call syncbox/devhooks.lua yet")
 	end
@@ -1060,7 +1161,8 @@ suite("devhooks", function()
 		if paired then
 			c4.advance(6000)
 			eq("found at address:port: Online", "Online", P(denv, "Online"))
-			forget(denv, c4, "address:port")
+			c4.advance(12000) -- the second of the two reads 10 s apart: the box's own automations turned off (#602)
+			forget(denv, c4, T, "address:port")
 		end
 	end
 	T:close()
@@ -1083,12 +1185,7 @@ suite("models", function()
 			check(what .. ": the Model row names it", tostring(P(denv, "Model")):find("(" .. box.code .. ")", 1, true)
 				~= nil, P(denv, "Model"))
 			rows_follow(denv, box, what, c4)
-			action(denv, "Forget Pairing", { Confirm = "Yes" })
-			until_(c4, function()
-				return fake.last_action(denv):find("^Forgot") ~= nil
-			end, 30000)
-			eq(what .. ": forgotten", "Forgot the pairing with " .. label(box) .. ": its registration on the box is removed",
-				fake.last_action(denv))
+			forget_and_check(denv, c4, T, box, what .. ": forgotten")
 		end
 		T:close()
 	end
@@ -1117,20 +1214,47 @@ local PUT_FIELDS = { hdmiActive = true, hdmiSource = true, mode = true, syncActi
 	music = true, intensity = true, brightness = true }
 local SYNC_MODES = { video = true, game = true, music = true }
 
--- Why one PUT's fields contradict each other (a power save with a wake or a
--- sync, a sync with a stop), else nil: the queue's latest-wins merge must
--- never send such a pair, which SB55's order would turn against the latest
--- intent (a Room Off after a route waking and syncing the box).
-local function conflict(body)
+-- Why one PUT's fields are wrong together, else nil (#602, docs/syncbox-awake-
+-- design.md AR1, AR2): a power save is only ever the cure's sleep,
+-- `{"mode": "powersave"}` alone (with anything else the queue's merge would
+-- have joined a sleep to a later intent, SB55); a sync is never sent with a
+-- stop. (A start to an awake box still names hdmiActive with its input, as
+-- before #602, which changes nothing on an awake box (SB34); the scenarios of
+-- a box that slept check its PUTs one by one.)
+local function conflict(body, keys)
 	local power_off = body.hdmiActive == false or body.mode == "powersave"
-	local wake = body.hdmiActive == true or body.syncActive == true or body.mode == "passthrough"
-		or SYNC_MODES[body.mode] ~= nil
 	local sync = body.syncActive == true or SYNC_MODES[body.mode] ~= nil
 	local no_sync = body.syncActive == false or body.mode == "passthrough" or body.mode == "powersave"
-	if power_off and wake then
-		return "a power save with a wake"
+	if power_off and not (body.mode == "powersave" and keys == 1) then
+		return "a power save that is not the cure's sleep alone"
 	elseif sync and no_sync then
 		return "a sync with a stop"
+	end
+	return nil
+end
+
+-- The box's own automations (#602, docs/syncbox-awake-design.md 4.9): the
+-- only keys the driver writes by itself in PUT /behavior, always to 0.
+local OWN_BOX = { inactivePowersave = true, cecPowersave = true, usbPowersave = true, hpdInputSwitch = true }
+local OWN_INPUT = { cecInputSwitch = true, hpdInputPortSwitch = true, linkAutoSync = true }
+
+-- Why a PUT /behavior body is not the driver's own settings write (each key
+-- of 4.9's table at 0, nothing else: never the wiring or a picture setting),
+-- else nil.
+local function own_body_wrong(body)
+	if type(body) ~= "table" or next(body) == nil then
+		return "not a behavior object"
+	end
+	for k, v in pairs(body) do
+		if type(v) == "table" and tostring(k):match("^input[1-4]$") then
+			for ik, iv in pairs(v) do
+				if not OWN_INPUT[ik] or iv ~= 0 then
+					return k .. "." .. tostring(ik) .. " = " .. tostring(iv)
+				end
+			end
+		elseif not OWN_BOX[k] or v ~= 0 then
+			return tostring(k) .. " = " .. tostring(v)
+		end
 	end
 	return nil
 end
@@ -1308,30 +1432,32 @@ local function put_fields(T, n)
 		if type(body) ~= "table" then
 			bad_field = bad_field or ("not a JSON object: " .. tostring(h.data))
 		else
-			local why = conflict(body)
+			local why = conflict(body, #top_keys(h.data))
 			bad_pair = bad_pair or (why and (why .. ": " .. tostring(h.data)))
 		end
 	end
 	return merged, #puts, table.concat(bodies, " "), bad_field, bad_pair
 end
 
-local function lookup_path(doc, path)
-	for part in tostring(path):gmatch("[^%.]+") do
-		if type(doc) ~= "table" then
-			return nil
+-- #602 (AR1, 17.6): every power save among the PUTs after n is followed by a
+-- wake (the cure's own, or, in the display wirings after Room Off inside a
+-- cure, the next start's); why not, else nil.
+local function sleeps_woken(T, n)
+	local open
+	for _, h in ipairs((writes(T, n))) do
+		local body = json.decode(h.data or "")
+		if type(body) == "table" then
+			if body.mode == "powersave" or body.hdmiActive == false then
+				if open then
+					return "two power saves with no wake between: " .. tostring(open.data) .. ", " .. tostring(h.data)
+				end
+				open = h
+			elseif body.hdmiActive == true then
+				open = nil
+			end
 		end
-		doc = doc[part]
 	end
-	return doc
-end
-
--- The box as the fake has it now: each { dotted path, value } of `want`.
-local function box_is(what, box, want)
-	local doc = fb.state(box)
-	for _, w in ipairs(want) do
-		eq(what .. ": the box's " .. w[1], w[2], lookup_path(doc, w[1]))
-	end
-	return doc
+	return open and ("a power save with no wake after it: " .. tostring(open.data)) or nil
 end
 
 -- One step of a routing suite: act(), then the fake clock on until done()
@@ -1368,21 +1494,43 @@ local function routing_start(box, project, wiring_key, what)
 	return T, denv, c4
 end
 
--- Nothing but PUT /execution written since n (contract §1: no behavior,
--- hue, device or hdmi write in stage 3), every PUT with stage 3's fields
--- only and none contradicting another.
+-- The writes after n that are neither PUT /execution nor the driver's own
+-- settings write (#602, 4.9: PUT /behavior, each automation at 0), as
+-- "METHOD path" texts, the wrong behavior bodies named.
+local function foreign_writes(T, n, allowed)
+	local names = {}
+	for _, h in ipairs(sent(T, n)) do
+		if h.method ~= "GET" and not (allowed and allowed[h.path]) and not (h.method == "PUT"
+			and h.path == "/api/v1/execution") then
+			local wrong = "write"
+			if h.method == "PUT" and h.path == "/api/v1/behavior" then
+				wrong = own_body_wrong(json.decode(h.data or ""))
+			end
+			if wrong then
+				names[#names + 1] = h.method .. " " .. tostring(h.path) .. (wrong ~= "write" and (" (" .. wrong .. ")")
+					or "")
+			end
+		end
+	end
+	return names
+end
+
+-- Nothing but PUT /execution written since n (contract §1: no hue, device or
+-- hdmi write in stage 3), and the box's own automations kept off (#602: PUT
+-- /behavior with only those keys, at 0); every PUT with stage 3's fields only,
+-- none contradicting another, and every power save the cure's sleep followed
+-- by a wake (#602, AR1).
 local function only_execution(what, T, n)
 	local _, _, _, bad_field, bad_pair = put_fields(T, n)
-	local _, other = writes(T, n)
-	local names = {}
-	for _, h in ipairs(other) do
-		names[#names + 1] = h.method .. " " .. tostring(h.path)
-	end
-	check(what .. ": no write but PUT /execution (stage 3 writes execution only)", #other == 0,
-		table.concat(names, ", "))
+	local names = foreign_writes(T, n)
+	check(what .. ": no write but PUT /execution and the box's own automations kept off (PUT /behavior, at 0)",
+		#names == 0, table.concat(names, ", "))
 	check(what .. ": every PUT carries only stage 3's fields (hdmiActive, hdmiSource, mode, syncActive, a mode's "
 		.. "intensity, brightness)", bad_field == nil, bad_field)
-	check(what .. ": no PUT pairs a power save with a wake, or a sync with a stop", bad_pair == nil, bad_pair)
+	check(what .. ": no PUT asks for power save but the cure's sleep alone, or pairs a sync with a stop",
+		bad_pair == nil, bad_pair)
+	local open = sleeps_woken(T, n)
+	check(what .. ": every power save is followed by a wake", open == nil, open)
 end
 
 -- In line (design 5.2, 5.3; contracts C4): Director routes through the box.
@@ -1401,16 +1549,22 @@ suite("routing-inline", function()
 	end
 	check("in line: Follow Room is hidden", hidden(c4, "Follow Room"))
 	check("in line: Source Sync Modes is hidden", hidden(c4, "Source Sync Modes"))
-	check("in line: At Room Off is shown", not hidden(c4, "At Room Off"))
-	check("in line: When The Source Leaves The Box is shown", not hidden(c4, "When The Source Leaves The Box"))
+	-- #602 (docs/syncbox-awake-design.md 3.2): the box rests awake in every
+	-- wiring, so both rows that chose power save are gone.
+	check("in line: At Room Off is gone (#602)", P(denv, "At Room Off") == nil, P(denv, "At Room Off"))
+	check("in line: When The Source Leaves The Box is gone (#602)", P(denv, "When The Source Leaves The Box") == nil,
+		P(denv, "When The Source Leaves The Box"))
 
-	-- Room Off: power save (At Room Off's default), OFF once the box reads it.
+	-- Room Off (#602, 3.1): the box stops syncing and stays awake; OFF once
+	-- the box reads it.
 	local m, n = #c4.calls, #T.history
 	step(c4, function() director(denv, "OFF") end, function() return notified(c4, m, "OFF") > 0 end, ROUTE_MAX)
-	eq("Room Off: OFF to the proxy once the box is in power save", 1, notified(c4, m, "OFF"))
-	box_is("Room Off", box, { { "execution.mode", "powersave" }, { "execution.hdmiActive", false } })
+	eq("Room Off: OFF to the proxy once the box reads the stop", 1, notified(c4, m, "OFF"))
+	box_is("Room Off: the box stops syncing and stays awake", box, { { "execution.mode", "passthrough" },
+		{ "execution.hdmiActive", true } })
 	local fields = put_fields(T, n)
-	eq("Room Off: the PUT asks for power save", "powersave", fields.mode)
+	check("Room Off: the PUT stops the sync and asks for no power save", fields.syncActive == false
+		and fields.mode ~= "powersave" and fields.hdmiActive ~= false, select(3, put_fields(T, n)))
 
 	-- Watch the PlayStation on HDMI 2: ON, then SET_INPUT for its picture and
 	-- for its sound (one source, two paths: research §1.4); one wake, one
@@ -1490,7 +1644,7 @@ suite("routing-inline", function()
 	set_property(denv, "HDMI 1 Sync Mode", "Automatic")
 
 	-- The source leaves the box with the room on (DISCONNECT_OUTPUT without
-	-- OFF): When The Source Leaves The Box's default, passthrough.
+	-- OFF): the box stops syncing and stays awake (#602, 3.1).
 	m = #c4.calls
 	step(c4, function()
 		director(denv, "SET_INPUT", video_input(1))
@@ -1503,35 +1657,52 @@ suite("routing-inline", function()
 	c4.advance(3000)
 	box_is("DISCONNECT_OUTPUT", box, { { "execution.mode", "passthrough" }, { "execution.hdmiActive", true } })
 
-	-- At Room Off "Stop syncing and keep the picture".
-	set_property(denv, "At Room Off", "Stop syncing and keep the picture")
+	-- The box's button during a film (#602, 8.2, AQ3; AC7): the box moves to
+	-- the next input, keeping its mode (SB136), and the driver puts it back on
+	-- Control4's input at once, in one PUT that names only the input, after a
+	-- confirming read; the room never moves (no INPUT_OUTPUT_CHANGED).
 	m = #c4.calls
 	step(c4, function()
 		director(denv, "SET_INPUT", video_input(1))
 	end, function() return notified(c4, m, "INPUT_OUTPUT_CHANGED", 1000) > 0 end, ROUTE_MAX)
-	m = #c4.calls
-	step(c4, function() director(denv, "OFF") end, function() return notified(c4, m, "OFF") > 0 end, ROUTE_MAX)
-	box_is("At Room Off: keep the picture", box, { { "execution.mode", "passthrough" },
-		{ "execution.hdmiActive", true } })
-	eq("At Room Off: keep the picture: OFF to the proxy", 1, notified(c4, m, "OFF"))
-	set_property(denv, "At Room Off", "Power save")
-
-	-- A change the box makes by itself (a source's CEC Active Source on HDMI
-	-- 2) shows in the rows and never as a notify that would move the room.
-	m = #c4.calls
-	local ok, err = pcall(fb.event, box, "cec_active_source", { input = 2 })
-	if check("the box switches by itself: the fake takes the event", ok, err) then
-		c4.advance(12000)
-		box_is("the box switched by itself", box, { { "execution.hdmiSource", "input2" } })
-		eq("the box switched by itself: no INPUT_OUTPUT_CHANGED", 0, notified(c4, m, "INPUT_OUTPUT_CHANGED"))
-		check("the box switched by itself: the Inputs row shows it", tostring(P(denv, "Inputs")):find("2 [^,]*%(on%)")
-			~= nil, P(denv, "Inputs"))
+	box_is("Watch HDMI 1 for the button", box, { { "execution.hdmiSource", "input1" }, { "execution.mode", "video" } })
+	m, n = #c4.calls, #T.history
+	local ok, err = pcall(fb.event, box, "button_press", {})
+	if check("the box's button during a film: the fake takes the event", ok, err) then
+		local back = until_(c4, function()
+			return said(c4, m, "^The box was moved to HDMI 2 outside Control4") ~= nil
+		end, 15000, 250)
+		c4.advance(1000)
+		check("the box's button: put back within 15 s (2 s reads and one confirming read)", back, fake.last_action(denv))
+		starts("the box's button: Last Action", "The box was moved to HDMI 2 outside Control4; put it back on HDMI 1",
+			said(c4, m, "^The box was moved") or fake.last_action(denv))
+		box_is("the box's button: back on HDMI 1, still syncing", box, { { "execution.hdmiSource", "input1" },
+			{ "execution.syncActive", true }, { "execution.mode", "video" } })
+		local fix = writes(T, n)
+		local body = fix[1] and json.decode(fix[1].data or "") or {}
+		check("the box's button: one PUT, the input alone", #fix == 1 and body.hdmiSource == "input1"
+			and #top_keys(fix[1].data) == 1, select(3, put_fields(T, n)))
+		eq("the box's button: no INPUT_OUTPUT_CHANGED (Control4's route never changed)", 0,
+			notified(c4, m, "INPUT_OUTPUT_CHANGED"))
 	end
 
-	-- Room Off again: power save.
+	-- The box's own CEC switching is kept off (#602, 4.9): a source's CEC
+	-- Active Source on HDMI 2 no longer moves the box.
+	m = #c4.calls
+	ok, err = pcall(fb.event, box, "cec_active_source", { input = 2 })
+	if check("a source's CEC Active Source: the fake takes the event", ok, err) then
+		c4.advance(12000)
+		box_is("a source's CEC Active Source: the box's CEC switching is kept off", box,
+			{ { "execution.hdmiSource", "input1" } })
+		eq("a source's CEC Active Source: no INPUT_OUTPUT_CHANGED", 0, notified(c4, m, "INPUT_OUTPUT_CHANGED"))
+	end
+
+	-- Room Off again: the box stays awake.
 	m = #c4.calls
 	step(c4, function() director(denv, "OFF") end, function() return notified(c4, m, "OFF") > 0 end, ROUTE_MAX)
-	box_is("Room Off at the end", box, { { "execution.mode", "powersave" } })
+	box_is("Room Off at the end", box, { { "execution.mode", "passthrough" }, { "execution.hdmiActive", true } })
+	c4.advance(2 * MINUTE)
+	box_is("Room Off at the end: still awake two minutes later", box, { { "execution.hdmiActive", true } })
 	only_execution("in line", T, first)
 	token_kept(denv, c4, "in line")
 	T:close()
@@ -1568,7 +1739,8 @@ suite("routing-onein", function()
 		{ "execution.mode", "game" } })
 	m = #c4.calls
 	step(c4, function() director(denv, "OFF") end, function() return notified(c4, m, "OFF") > 0 end, ROUTE_MAX)
-	box_is("Room Off on a one-input box", box, { { "execution.mode", "powersave" } })
+	box_is("Room Off on a one-input box: it stays awake (#602)", box, { { "execution.mode", "passthrough" },
+		{ "execution.hdmiActive", true } })
 	T:close()
 end)
 
@@ -1596,7 +1768,8 @@ suite("routing-receiver", function()
 		room_set(selection("off"))
 		director(denv, "OFF")
 	end, function() return notified(c4, m, "OFF") > 0 end, ROUTE_MAX)
-	box_is("behind a receiver: Room Off", box, { { "execution.mode", "powersave" } })
+	box_is("behind a receiver: Room Off: the box stays awake (#602)", box, { { "execution.mode", "passthrough" },
+		{ "execution.hdmiActive", true } })
 
 	-- Watch the Apple TV: the room names it, Director routes HDMI 1.
 	m = #c4.calls
@@ -1671,14 +1844,15 @@ suite("routing-receiver", function()
 		room_set(selection("off"))
 		director(denv, "OFF")
 	end, function() return notified(c4, m, "OFF") > 0 end, ROUTE_MAX)
-	box_is("behind a receiver: Room Off at the end", box, { { "execution.mode", "powersave" } })
+	box_is("behind a receiver: Room Off at the end: the box stays awake", box, { { "execution.mode", "passthrough" },
+		{ "execution.hdmiActive", true } })
 	only_execution("behind a receiver", T, first)
 	T:close()
 end)
 
 -- From a receiver's second output (design 5.8; research §4.2): Director
 -- never routes through the box; Follow Room (this device's room by default)
--- drives wake, sync, mode and power save.
+-- drives the sync and its mode; the box rests awake (#602).
 suite("routing-second", function()
 	local box = CFG.routing.second
 	if not box then
@@ -1721,7 +1895,8 @@ suite("routing-second", function()
 		c4.advance(3000)
 		box_is(what, box, want)
 	end
-	room_step("second output: Room Off", selection("off"), { { "execution.mode", "powersave" } })
+	room_step("second output: Room Off: the box stays awake (#602)", selection("off"),
+		{ { "execution.mode", "passthrough" }, { "execution.hdmiActive", true } })
 	room_step("second output: Watch the Apple TV", watch(SRC.appletv), { { "execution.hdmiActive", true },
 		{ "execution.mode", "video" } })
 	room_step("second output: Watch the PS5", watch(SRC.ps5), { { "execution.mode", "game" } })
@@ -1731,17 +1906,14 @@ suite("routing-second", function()
 		selection("watch", SRC.tv, { SRC.tv.proxy }), { { "execution.mode", "passthrough" },
 			{ "execution.hdmiActive", true } })
 
+	-- #602 (3.2): the two rows that chose power save are gone; an old stored
+	-- "Power save" sent by an older project changes nothing.
+	check("second output: At Room Off is gone", P(denv, "At Room Off") == nil, P(denv, "At Room Off"))
 	set_property(denv, "When The Source Leaves The Box", "Power save")
 	room_step("second output: the Apple TV again", watch(SRC.appletv), { { "execution.mode", "video" } })
-	room_step("second output: the TV's own app, When The Source Leaves The Box Power save",
-		selection("watch", SRC.tv, { SRC.tv.proxy }), { { "execution.mode", "powersave" } })
-	set_property(denv, "When The Source Leaves The Box", "Stop syncing and keep the picture")
-
-	set_property(denv, "At Room Off", "Stop syncing and keep the picture")
-	room_step("second output: the Apple TV once more", watch(SRC.appletv), { { "execution.mode", "video" } })
-	room_step("second output: Room Off, At Room Off keep the picture", selection("off"),
-		{ { "execution.mode", "passthrough" }, { "execution.hdmiActive", true } })
-	set_property(denv, "At Room Off", "Power save")
+	room_step("second output: the TV's own app, with an old \"Power save\" sent for the removed row",
+		selection("watch", SRC.tv, { SRC.tv.proxy }), { { "execution.mode", "passthrough" },
+			{ "execution.hdmiActive", true } })
 
 	-- Zapping: three sources within half a second; the last one wins.
 	n = #T.history
@@ -1759,7 +1931,7 @@ suite("routing-second", function()
 
 	-- A Director restart, the room turned on while the driver was away: the
 	-- first values are a baseline, nothing goes to the box (research W15).
-	room_step("second output: Room Off before the restart", selection("off"), { { "execution.mode", "powersave" } })
+	room_step("second output: Room Off before the restart", selection("off"), { { "execution.mode", "passthrough" } })
 	n = #T.history
 	local persist = {}
 	for k, v in pairs(c4.persist) do
@@ -1772,7 +1944,7 @@ suite("routing-second", function()
 	end })
 	c4.advance(15000)
 	eq("second output: after a restart the room's state is a baseline: no write", 0, #writes(T, n))
-	box_is("second output: after a restart", box, { { "execution.mode", "powersave" } })
+	box_is("second output: after a restart", box, { { "execution.mode", "passthrough" } })
 	room_step("second output: a change after the restart acts", watch(SRC.ps5), { { "execution.mode", "game" } })
 	T:close()
 end)
@@ -1820,7 +1992,12 @@ suite("routing-faults", function()
 	puts = route_through("5xx", "--count 1", "a PUT answered HTTP 500 (the box did it)")
 	check("a PUT answered HTTP 500: confirmed by the read", puts and #puts >= 1, puts and #puts)
 
-	-- The undelivered answer: no PUT lands for 4 tries.
+	-- The undelivered answer: no PUT lands for 4 tries. Then (#602, 8.2, AQ3)
+	-- the box, taking writes again, is on another input than the one
+	-- Control4 routes during a session: it is put on the routed one. The
+	-- target is Control4's last selection, whether its own write landed or
+	-- not; W23 and I15 (nothing replayed) are about a box that was silent, and
+	-- this one answered every read.
 	local ok, err = put_fault("silence")
 	if check("the box takes no write: the fake takes the fault", ok, err) then
 		input = input == 1 and 2 or 1
@@ -1828,14 +2005,19 @@ suite("routing-faults", function()
 		step(c4, function()
 			director(denv, "SET_INPUT", video_input(input))
 		end, function() return fake.last_action(denv):find("^Not switched") ~= nil end, 60000)
-		pcall(fb.clear, box, "silence")
+		local tries = #writes(T, n)
 		eq("undelivered: Last Action", "Not switched: the box did not change input", fake.last_action(denv))
 		eq("undelivered: no INPUT_OUTPUT_CHANGED", 0, notified(c4, m, "INPUT_OUTPUT_CHANGED"))
-		local tries = #writes(T, n)
 		eq("undelivered: 4 tries", 4, tries)
-		c4.advance(5000)
-		box_is("undelivered", box, { { "execution.hdmiSource", "input" .. (input == 1 and 2 or 1) } })
-		input = input == 1 and 2 or 1
+		box_is("undelivered: the box is still on the input it was", box,
+			{ { "execution.hdmiSource", "input" .. (input == 1 and 2 or 1) } })
+		pcall(fb.clear, box, "silence")
+		local fixed = until_(c4, function()
+			return lookup_path(fb.state(box), "execution.hdmiSource") == "input" .. input
+		end, 20000, 500)
+		check("undelivered, then the box takes writes again: it is put on the input Control4 routes (8.2)", fixed,
+			lookup_path(fb.state(box), "execution.hdmiSource"))
+		c4.advance(3000)
 	end
 
 	-- Code 16: another app streams to the area; reported, not retried.
@@ -1886,9 +2068,9 @@ local S4 = {}
 
 S4.EVENTS = { sync_started = 1, sync_stopped = 2, mode = 3, intensity = 4, brightness = 5, input = 6, area = 7,
 	taken_over = 8, powered_on = 9, power_save = 10, online = 11, offline = 12, interrupted = 13, resumed = 14,
-	given_up = 15 }
+	given_up = 15, sync_ready = 16, sync_not_ready = 17 }
 S4.VARIABLES = { "SYNC_ACTIVE", "SYNC_MODE", "INTENSITY", "BRIGHTNESS", "HDMI_INPUT", "HDMI_INPUT_NAME",
-	"ENTERTAINMENT_AREA", "POWER", "ONLINE", "SYNC_INTERRUPTED" }
+	"ENTERTAINMENT_AREA", "POWER", "ONLINE", "SYNC_INTERRUPTED", "SYNC_READY" }
 S4.BUTTONS = { hue_sync = 5002, brighter = 5003, dimmer = 5004, intensity = 5005 }
 S4.BRIDGE = 300 -- the Hue Bridge device id standing in on binding 1 (C1.2)
 S4.AREA = { tv = "6a7b8c9d-0000-4000-8000-0000000ea001", office = "6a7b8c9d-0000-4000-8000-0000000ea002" }
@@ -2156,9 +2338,10 @@ suite("programming", function()
 	if not T then
 		return
 	end
-	-- C1.9: the ten variables, added in OnDriverInit in this order, ids 1001
-	-- to 1010 on a new device (the tenth, SYNC_INTERRUPTED, #586).
-	eq("the ten variables, in C1.9's order", table.concat(S4.VARIABLES, ","),
+	-- C1.9: the eleven variables, added in OnDriverInit in this order, ids
+	-- 1001 to 1011 on a new device (the tenth, SYNC_INTERRUPTED, #586; the
+	-- eleventh, SYNC_READY, #602 5.4).
+	eq("the eleven variables, in C1.9's order", table.concat(S4.VARIABLES, ","),
 		table.concat(c4.variable_names or {}, ","))
 	for i, name in ipairs(S4.VARIABLES) do
 		local v = c4.variables[name] or {}
@@ -2166,10 +2349,12 @@ suite("programming", function()
 		check(name .. ": read-only", v.read_only == true, tostring(v.read_only))
 	end
 	-- The first reads are a baseline: the values as the box reads, no event.
-	S4.until_read(c4, function() return S4.var(c4, "SYNC_MODE") == "video" end)
+	-- SYNC_READY (#602 5.5) settles on two reads 2 s apart: awake, linked to
+	-- the bridge, an area set (in line no input is part of it).
+	S4.until_read(c4, function() return S4.var(c4, "SYNC_MODE") == "video" and S4.var(c4, "SYNC_READY") == "1" end)
 	local want = { SYNC_ACTIVE = "1", SYNC_MODE = "video", INTENSITY = "high", BRIGHTNESS = "100", HDMI_INPUT = "1",
 		HDMI_INPUT_NAME = "Apple TV", ENTERTAINMENT_AREA = "Living Room TV", POWER = "on", ONLINE = "1",
-		SYNC_INTERRUPTED = "0" }
+		SYNC_INTERRUPTED = "0", SYNC_READY = "1" }
 	for _, name in ipairs(S4.VARIABLES) do
 		eq("baseline " .. name, want[name], S4.var(c4, name))
 	end
@@ -2205,12 +2390,9 @@ suite("programming", function()
 				check(what .. ": " .. ev[1] .. " set before event " .. ev[2], ok, why)
 			end
 		end
-		local _, other = writes(T, n)
-		local names = {}
-		for _, h in ipairs(other) do
-			names[#names + 1] = h.method .. " " .. tostring(h.path)
-		end
-		check(what .. ": only PUT /execution written", #other == 0, table.concat(names, ", "))
+		local names = foreign_writes(T, n)
+		check(what .. ": only PUT /execution written (and the box's own automations kept off)", #names == 0,
+			table.concat(names, ", "))
 		return n, e
 	end
 
@@ -2287,14 +2469,17 @@ suite("programming", function()
 		:find("does not follow", 1, true) ~= nil, fake.last_action(denv))
 	eq("Select HDMI Input: no INPUT_OUTPUT_CHANGED to the AV proxy", 0, notified(c4, m, "INPUT_OUTPUT_CHANGED"))
 
-	-- The box switching by itself (CEC Active Source on HDMI 1): HDMI Input
-	-- Changed from any cause.
+	-- The box switched outside Control4 (the Hue Sync app picks HDMI 1; its own
+	-- CEC switching is kept off since #602): HDMI Input Changed from any
+	-- cause. In line with no route (no session) nothing is put back (8.2, R4).
 	local e = #c4.events_fired
-	local ok, err = pcall(fb.event, box, "cec_active_source", { input = 1 })
-	if check("the box switches by itself: the fake takes the event", ok, err) then
+	local ok, err = pcall(fb.run, box, "set", "execution.hdmiSource " .. q('"input1"'))
+	if check("the box switched outside Control4: the fake takes the change", ok, err) then
 		S4.until_read(c4, function() return S4.var(c4, "HDMI_INPUT") == "1" end)
-		eq("the box switched by itself: HDMI_INPUT", "1", S4.var(c4, "HDMI_INPUT"))
-		eq("the box switched by itself: HDMI Input Changed fired", 1, S4.fired(c4, e, S4.EVENTS.input))
+		eq("the box switched outside Control4: HDMI_INPUT", "1", S4.var(c4, "HDMI_INPUT"))
+		eq("the box switched outside Control4: HDMI Input Changed fired", 1, S4.fired(c4, e, S4.EVENTS.input))
+		c4.advance(5000)
+		box_is("the box switched outside Control4, no session: left there", box, { { "execution.hdmiSource", "input1" } })
 	end
 
 	-- The conditionals (C1.8), against the box now (video, moderate, 80 %, HDMI 1).
@@ -2313,12 +2498,63 @@ suite("programming", function()
 	check("Powered On is True", cond("BOOL_POWERED_ON", { VALUE = "True" }))
 	check("Online is True", cond("BOOL_ONLINE", { VALUE = "True" }))
 
-	-- Power Save and Wake.
-	run("Power Save", "Power Save", {}, { { "execution.mode", "powersave" }, { "execution.hdmiActive", false } },
-		{ { "POWER", "powersave" }, { "SYNC_ACTIVE", "0" } }, { { "POWER", 10 }, { "SYNC_ACTIVE", 2 } })
-	check("in power save Powered On is False", cond("BOOL_POWERED_ON", { VALUE = "False" }))
-	run("Wake", "Wake", {}, { { "execution.hdmiActive", true }, { "execution.mode", "passthrough" } },
-		{ { "POWER", "on" } }, { { "POWER", 9 } })
+	check("Sync Ready is True", cond("BOOL_SYNC_READY", { VALUE = "True" }))
+
+	-- Power Save is kept for old programming and refused (#602 3.4, AQ2):
+	-- nothing is sent, no event fires, Last Action says so.
+	n, e = #T.history, #c4.events_fired
+	S4.command(denv, "Power Save", {})
+	c4.advance(3000)
+	eq("Power Save: refused, nothing written", 0, #writes(T, n))
+	eq("Power Save: Last Action", "Not done: Living Room Sync Box stays awake; the driver no longer lets it rest in "
+		.. "power save (#602)", fake.last_action(denv))
+	eq("Power Save: no event", "none", S4.events_text(c4, e))
+	box_is("Power Save refused: the box syncs on", box, { { "execution.hdmiActive", true },
+		{ "execution.mode", "video" } })
+	check("Power Save refused: Powered On is still True", cond("BOOL_POWERED_ON", { VALUE = "True" }))
+
+	-- A sleep outside Control4 (the Hue Sync app's off, AF8): Power Save fires
+	-- (honest, 3.4), and Sync Ready falls to False on two reads with Sync Not
+	-- Ready after it (5.4); programming's Wake wakes it at once, alone, before
+	-- keep-awake's 10 s: Powered On fires, and Sync Ready and Sync Ready's
+	-- event follow.
+	m, e = #c4.calls, #c4.events_fired
+	ok, err = pcall(fb.event, box, "app_power", { state = "off" })
+	if check("the Hue Sync app turns the box off: the fake takes the event", ok, err) then
+		local down = S4.until_read(c4, function() return S4.var(c4, "SYNC_READY") == "0" end, 9000)
+		check("asleep: SYNC_READY 0 within 9 s (settled on two reads)", down, S4.var(c4, "SYNC_READY"))
+		eq("asleep: POWER", "powersave", S4.var(c4, "POWER"))
+		eq("asleep: Power Save fired once", 1, S4.fired(c4, e, S4.EVENTS.power_save))
+		eq("asleep: Sync Not Ready fired once", 1, S4.fired(c4, e, S4.EVENTS.sync_not_ready))
+		local fine, why = S4.set_before(c4, m, "SYNC_READY", S4.EVENTS.sync_not_ready)
+		check("asleep: SYNC_READY set before Sync Not Ready", fine, why)
+		check("asleep: Sync Ready is False", cond("BOOL_SYNC_READY", { VALUE = "False" }))
+		n, m, e = #T.history, #c4.calls, #c4.events_fired
+		S4.command(denv, "Wake", {})
+		local up = S4.until_read(c4, function() return S4.var(c4, "SYNC_READY") == "1" end, 10000)
+		check("Wake: SYNC_READY 1 again", up, S4.var(c4, "SYNC_READY"))
+		box_is("Wake", box, { { "execution.hdmiActive", true }, { "execution.mode", "passthrough" } })
+		eq("Wake: POWER", "on", S4.var(c4, "POWER"))
+		eq("Wake: Powered On fired once", 1, S4.fired(c4, e, S4.EVENTS.powered_on))
+		eq("Wake: Sync Ready fired once", 1, S4.fired(c4, e, S4.EVENTS.sync_ready))
+		fine, why = S4.set_before(c4, m, "SYNC_READY", S4.EVENTS.sync_ready)
+		check("Wake: SYNC_READY set before Sync Ready", fine, why)
+		local wakes = S4.puts(T, n, "/execution")
+		check("Wake: one PUT, {\"hdmiActive\": true} alone", #wakes == 1 and wakes[1].body.hdmiActive == true
+			and #top_keys(wakes[1].data) == 1, select(3, put_fields(T, n)))
+		check("in passthrough Powered On is True", cond("BOOL_POWERED_ON", { VALUE = "True" }))
+	end
+
+	-- Get Ready (#602 5.4) on an awake box in line: nothing to wake, no input
+	-- to set (Director sets it at route time); said, nothing written.
+	n, e = #T.history, #c4.events_fired
+	S4.command(denv, "Get Ready", {})
+	c4.advance(3000)
+	starts("Get Ready: Last Action", "Getting the sync box ready", fake.last_action(denv))
+	eq("Get Ready on an awake box in line: nothing written", 0, #writes(T, n))
+	eq("Get Ready: SYNC_READY stays 1", "1", S4.var(c4, "SYNC_READY"))
+	eq("Get Ready: no event", "none", S4.events_text(c4, e))
+
 	run("Toggle Sync starts", "Toggle Sync", {}, { { "execution.syncActive", true } }, { { "SYNC_ACTIVE", "1" } },
 		{ { "SYNC_ACTIVE", 1 } })
 	run("Toggle Sync stops", "Toggle Sync", {}, { { "execution.syncActive", false }, { "execution.mode", "passthrough" } },
@@ -2597,10 +2833,15 @@ suite("periods", function()
 	T:close()
 end)
 
--- Sync Box Settings (design 5.4, O4, O18): Attention while Control4 routes
--- through a box that switches inputs by itself; Let Control4 choose inputs
--- turns off exactly what was on, in one PUT /behavior, and the box no longer
--- switches by itself; Restore puts back exactly that; nothing by itself.
+-- The box's own automations and Sync Box Settings (#602, docs/syncbox-awake-
+-- design.md 4.9, 4.10; AC1, AC65, AC67, AC68): the driver turns the box's own
+-- power-save triggers, input switching and auto-sync off by itself at the
+-- first reads, in one PUT /behavior with exactly what was on, and keeps them
+-- off (a setting the Hue Sync app turns back on is written 0 again at the
+-- next read); "Let Control4 choose inputs" and its Restore are gone; the
+-- wiring keeps its click; Forget Pairing puts the box's own values back
+-- before the registration goes, and deleting the device sends them back once,
+-- even with a read in flight.
 suite("offers", function()
 	local box = CFG.routing.offers
 	if not box then
@@ -2611,93 +2852,68 @@ suite("offers", function()
 		return
 	end
 	local first = #T.history
-	-- The box device has no Attention row of its own: the Input Switching row
-	-- and Status carry it (S4 §7: "Input Switching on Attention").
-	local function attention_shown()
-		return (tostring(P(denv, "Status")) .. " | " .. tostring(P(denv, "Input Switching"))):find("Attention: ", 1, true)
-			~= nil
-	end
-	S4.until_read(c4, attention_shown)
-	check("routed through a box that switches by itself: on Attention", attention_shown(),
-		tostring(P(denv, "Status")) .. " | " .. tostring(P(denv, "Input Switching")))
-	check("the Input Switching row says what the box does", tostring(P(denv, "Input Switching"))
-		:find("HDMI CEC switching on HDMI 1, 2", 1, true) ~= nil, P(denv, "Input Switching"))
+	-- The first write: after two reads at least 10 s apart (4.7), one PUT
+	-- with every key of 4.9's table the read shows not 0, at 0.
+	S4.until_read(c4, function() return #S4.puts(T, 0, "/behavior") > 0 end, 30000)
+	c4.advance(3000)
+	local puts = S4.puts(T, 0, "/behavior")
+	eq("the box's own automations: one PUT /behavior by itself", 1, #puts)
+	local body = puts[1] and puts[1].body or {}
+	check("the box's own automations: only what was on, turned off", body.cecPowersave == 0
+		and body.inactivePowersave == 0 and type(body.input1) == "table" and body.input1.cecInputSwitch == 0
+		and body.input1.linkAutoSync == 0 and type(body.input2) == "table" and body.input2.cecInputSwitch == 0
+		and body.input3 == nil and body.arcBypassMode == nil and body.soloMode == nil and body.usbPowersave == nil
+		and body.hpdInputSwitch == nil, puts[1] and puts[1].data)
+	box_is("the box's own automations", box, { { "behavior.cecPowersave", 0 }, { "behavior.input1.cecInputSwitch", 0 },
+		{ "behavior.input1.linkAutoSync", 0 }, { "behavior.input2.cecInputSwitch", 0 }, { "behavior.inactivePowersave", 0 },
+		{ "behavior.arcBypassMode", 0 }, { "behavior.soloMode", 0 }, { "execution.mode", "video" } })
+	local turned = log_holds("Turned off Living Room Sync Box's own automations so Control4 decides: ")
+	check("the box's own automations: Last Action names what was turned off", said(c4, 0, "^Turned off Living Room")
+		~= nil and turned ~= nil and turned:find("idle power save (20 min), CEC power save, auto-sync on HDMI 1, CEC "
+		.. "switching on HDMI 1 and 2 (#602)", 1, true) ~= nil, turned or fake.last_action(denv))
+	eq("the Input Switching row", "Kept off by Control4", P(denv, "Input Switching"))
+	check("no Attention for the box's input switching", tostring(P(denv, "Status")):find("Attention", 1, true) == nil,
+		P(denv, "Status"))
 	local list = type(denv.SyncBoxSettingsList) == "function" and denv.SyncBoxSettingsList() or {}
-	local let, restore
+	local gone = true
 	for _, item in ipairs(list) do
-		if tostring(item.text):find("^Let Control4 choose inputs") then
-			let = item.value
-		elseif tostring(item.text):find("^Restore the box's input switching") then
-			restore = item.value
+		if tostring(item.text):find("^Let Control4 choose inputs") or tostring(item.text):find("^Restore the box's "
+			.. "input switching") then
+			gone = false
 		end
 	end
-	check("Sync Box Settings offers Let Control4 choose inputs and Restore", let ~= nil and restore ~= nil,
-		json.encode(list))
+	check("Sync Box Settings no longer lists Let Control4 choose inputs and its Restore", gone, json.encode(list))
 	c4.advance(2 * MINUTE)
-	eq("never written by itself: no PUT /behavior in two minutes of reads", 0, #S4.puts(T, first, "/behavior"))
-
-	local n = #T.history
-	action(denv, "Sync Box Settings", { What = let or "" })
-	S4.until_read(c4, function() return #S4.puts(T, n, "/behavior") > 0 end)
-	c4.advance(3000)
-	local puts = S4.puts(T, n, "/behavior")
-	eq("Let Control4 choose inputs: one PUT /behavior", 1, #puts)
-	local body = puts[1] and puts[1].body or {}
-	check("Let Control4 choose inputs: only what was on, turned off", body.cecPowersave == 0
-		and type(body.input1) == "table" and body.input1.cecInputSwitch == 0 and body.input1.linkAutoSync == 0
-		and type(body.input2) == "table" and body.input2.cecInputSwitch == 0 and body.input3 == nil
-		and body.arcBypassMode == nil and body.soloMode == nil and body.usbPowersave == nil
-		and body.inactivePowersave == nil and body.hpdInputSwitch == nil, puts[1] and puts[1].data)
-	box_is("Let Control4 choose inputs", box, { { "behavior.cecPowersave", 0 }, { "behavior.input1.cecInputSwitch", 0 },
-		{ "behavior.input1.linkAutoSync", 0 }, { "behavior.input2.cecInputSwitch", 0 }, { "behavior.inactivePowersave", 20 },
-		{ "execution.mode", "video" } })
-	starts("Let Control4 choose inputs: Last Action", "Sent: the box no longer does", fake.last_action(denv))
-	S4.until_read(c4, function() return tostring(P(denv, "Input Switching")):find("^None") ~= nil end)
-	starts("Let Control4 choose inputs: the row", "None: turned off from Control4", P(denv, "Input Switching"))
-	check("Let Control4 choose inputs: no longer on Attention", not attention_shown(), P(denv, "Status"))
+	eq("kept off: nothing more written while nothing comes back on", 1, #S4.puts(T, 0, "/behavior"))
 	local ok, err = pcall(fb.event, box, "cec_active_source", { input = 2 })
 	if check("a source's CEC Active Source afterwards: the fake takes the event", ok, err) then
 		c4.advance(6000)
 		box_is("the box no longer switches by itself", box, { { "execution.hdmiSource", "input1" } })
 	end
 
-	-- Changed in the Hue app since: input2's CEC switching on again. A second
-	-- click turns off only that, and the first record is kept.
-	fb.run(box, "set", "behavior.input2.cecInputSwitch 1")
-	c4.advance(6000)
-	n = #T.history
-	action(denv, "Sync Box Settings", { What = let or "" })
-	S4.until_read(c4, function() return #S4.puts(T, n, "/behavior") > 0 end)
-	c4.advance(3000)
-	puts = S4.puts(T, n, "/behavior")
-	body = puts[1] and puts[1].body or {}
-	check("a second Let Control4 choose inputs: only input2's switching", #puts == 1 and type(body.input2) == "table"
-		and body.input2.cecInputSwitch == 0 and body.input1 == nil and body.cecPowersave == nil, puts[1] and puts[1].data)
-
-	-- Restore: exactly the first values.
-	n = #T.history
-	action(denv, "Sync Box Settings", { What = restore or "" })
-	S4.until_read(c4, function() return #S4.puts(T, n, "/behavior") > 0 end)
-	c4.advance(3000)
-	box_is("Restore the box's input switching", box, { { "behavior.cecPowersave", 1 },
-		{ "behavior.input1.cecInputSwitch", 1 }, { "behavior.input1.linkAutoSync", 1 },
-		{ "behavior.input2.cecInputSwitch", 1 }, { "behavior.input3.cecInputSwitch", 0 } })
-	starts("Restore: Last Action", "Restored the box's own", fake.last_action(denv))
-	ok, err = pcall(fb.event, box, "cec_active_source", { input = 2 })
-	if check("after Restore a CEC Active Source: the fake takes the event", ok, err) then
-		S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.hdmiSource") == "input2" end)
-		box_is("after Restore the box switches by itself again", box, { { "execution.hdmiSource", "input2" } })
+	-- The Hue Sync app turns input 2's CEC switching back on (AC65): written 0
+	-- again at the next read, only that key, and said.
+	local n, m = #T.history, #c4.calls
+	ok, err = pcall(fb.event, box, "app_behavior", { body = '{"input2": {"cecInputSwitch": 1}}' })
+	if check("the Hue Sync app turns a setting back on: the fake takes the event", ok, err) then
+		S4.until_read(c4, function() return #S4.puts(T, n, "/behavior") > 0 end, 70000)
+		c4.advance(3000)
+		puts = S4.puts(T, n, "/behavior")
+		body = puts[1] and puts[1].body or {}
+		check("a setting back on: one PUT /behavior with only that key at 0", #puts == 1 and type(body.input2) == "table"
+			and body.input2.cecInputSwitch == 0 and body.input1 == nil and body.cecPowersave == nil
+			and body.inactivePowersave == nil, puts[1] and puts[1].data)
+		box_is("a setting back on: off again", box, { { "behavior.input2.cecInputSwitch", 0 } })
+		starts("a setting back on: Last Action", "Turned Living Room Sync Box's CEC switching on HDMI 2 off again",
+			said(c4, m, "^Turned Living Room") or fake.last_action(denv))
 	end
-	n = #T.history
-	action(denv, "Sync Box Settings", { What = restore or "" })
-	c4.advance(3000)
-	starts("Restore again: nothing to restore", "Nothing to restore", fake.last_action(denv))
-	eq("Restore again: no PUT", 0, #S4.puts(T, n, "/behavior"))
+	local first_rec = c4.persist.syncbox_box_own
+	check("the record of the box's own values is kept (written once, never replaced)", first_rec ~= nil)
 
 	-- The wiring (design 5.8; offers.lua's wiring choices): Behind a receiver
 	-- by a click, only the key that differs, Last Action saying how the
 	-- connections must match; Restore the box's wiring puts it back; the
-	-- input switching untouched by either.
+	-- input switching (kept off by the driver, #602) untouched by either.
 	local function pick(prefix)
 		for _, item in ipairs(type(denv.SyncBoxSettingsList) == "function" and denv.SyncBoxSettingsList() or {}) do
 			if tostring(item.text):find(prefix, 1, true) == 1 then
@@ -2710,15 +2926,14 @@ suite("offers", function()
 	eq("Sync Box Settings offers Behind a receiver, with its flags", "Set the box to Behind a receiver (ARC bypass on, "
 		.. "solo mode off)", behind_text)
 	check("Sync Box Settings does not offer the wiring the box is in", pick("Set the box to In line") == nil)
-	n = #T.history
-	local m = #c4.calls
+	n, m = #T.history, #c4.calls
 	action(denv, "Sync Box Settings", { What = behind or "" })
 	S4.until_read(c4, function() return P(denv, "Wiring") == require("syncbox.state").WIRING_TEXTS.behind_receiver end)
 	puts = S4.puts(T, n, "/behavior")
 	check("Behind a receiver: one PUT /behavior with arcBypassMode 1 only", #puts == 1 and puts[1].body.arcBypassMode == 1
 		and next(puts[1].body, next(puts[1].body)) == nil, puts[1] and puts[1].data)
 	box_is("Behind a receiver", box, { { "behavior.arcBypassMode", 1 }, { "behavior.soloMode", 0 },
-		{ "behavior.input1.cecInputSwitch", 1 } })
+		{ "behavior.input1.cecInputSwitch", 0 } })
 	-- The text continues on Last Action (2) and on: the whole of it is in the
 	-- driver's log line.
 	local whole
@@ -2736,13 +2951,56 @@ suite("offers", function()
 	action(denv, "Sync Box Settings", { What = pick("Restore the box's wiring") or "" })
 	S4.until_read(c4, function() return P(denv, "Wiring") == require("syncbox.state").WIRING_TEXTS.in_line end)
 	box_is("Restore the box's wiring", box, { { "behavior.arcBypassMode", 0 }, { "behavior.soloMode", 0 },
-		{ "behavior.input1.cecInputSwitch", 1 } })
+		{ "behavior.input1.cecInputSwitch", 0 } })
 	check("Restore the box's wiring: Last Action", said(c4, m, "^Restored the box's wiring") ~= nil,
 		fake.last_action(denv))
 	eq("Restore the box's wiring: one PUT /behavior", 1, #S4.puts(T, n, "/behavior"))
 
 	local other = S4.other_writes(T, first, { ["/api/v1/execution"] = true, ["/api/v1/behavior"] = true })
 	check("offers: no write but PUT /behavior and /execution", #other == 0, table.concat(other, ", "))
+
+	-- Forget Pairing (AC68): the box's own values go back first, exactly the
+	-- record made at the first reads (the Hue Sync app's later "on" was
+	-- never recorded), then the registration is deleted.
+	forget_and_check(denv, c4, T, box, "Forget Pairing", HSB2_OWN)
+	eq("Forget Pairing: the record of the box's own values is gone", nil, c4.persist.syncbox_box_own)
+
+	-- Paired again: the values recorded anew and turned off again. Then the
+	-- device is deleted in Composer while a read is in flight (AC67, AC95;
+	-- AM27 against the fake): OnDriverRemovedFromProject sends the recorded
+	-- values back once, a final request that cancels the read and starts at
+	-- once, and OnDriverDestroyed does not cancel it.
+	if pair(denv, c4, box, CFG.address, T, "paired again") then
+		n = #T.history
+		S4.until_read(c4, function() return #S4.puts(T, n, "/behavior") > 0 end, 30000)
+		c4.advance(3000)
+		box_is("paired again: the box's own automations turned off again", box, { { "behavior.cecPowersave", 0 },
+			{ "behavior.input1.linkAutoSync", 0 }, { "behavior.inactivePowersave", 0 } })
+		pcall(fb.run, box, "fault", "latency --count 1 --method GET ms=2000")
+		n = #T.history
+		local flying = until_(c4, function()
+			for _, h in ipairs(T:since(n)) do
+				if h.method == "GET" and not h.settled then
+					return true
+				end
+			end
+			return false
+		end, 70000, 250)
+		check("the device deleted: a read is in flight", flying)
+		local _, logged = fb.http_after(box, 0)
+		denv.OnDriverRemovedFromProject()
+		denv.OnDriverDestroyed()
+		local put
+		for _, entry in ipairs((fb.http_after(box, logged))) do
+			if entry.method == "PUT" and entry.path == "/api/v1/behavior" then
+				put = entry
+			end
+		end
+		check("the device deleted: the box's own values are sent back once (PUT /behavior)", put ~= nil
+			and put.status == 200, put and json.encode(put))
+		box_is("the device deleted: the box's own settings are back", box, HSB2_OWN)
+		pcall(fb.clear, box, "latency")
+	end
 	T:close()
 end)
 
@@ -2837,8 +3095,9 @@ suite("area-name", function()
 	r = #(c4.renamed or {})
 	c4.advance(15000)
 	eq("renamed in Composer: no rename of the device comes back", r, #(c4.renamed or {}))
-	local other = S4.other_writes(T, first, { ["/api/v1/execution"] = true, ["/api/v1/device"] = true })
-	check("area and name: no write but PUT /execution and /device", #other == 0, table.concat(other, ", "))
+	local other = foreign_writes(T, first, { ["/api/v1/device"] = true })
+	check("area and name: no write but PUT /execution and /device (and the box's own automations kept off)",
+		#other == 0, table.concat(other, ", "))
 	T:close()
 end)
 
@@ -3219,8 +3478,9 @@ suite("resync-inline", function()
 	local all_puts = #S4.puts(T, first, "/execution")
 	eq("in line: every PUT started a sync: " .. all_puts .. " PUTs in all", all_puts, RG.starts(T, first))
 	eq("in line: six resume PUTs in all (four kept, the 40 s one, Resume Sync Now)", 6, all_puts)
-	local other = S4.other_writes(T, first, { ["/api/v1/execution"] = true })
-	check("in line: no write but PUT /execution", #other == 0, table.concat(other, ", "))
+	local other = foreign_writes(T, first)
+	check("in line: no write but PUT /execution (and the box's own automations kept off)", #other == 0,
+		table.concat(other, ", "))
 	token_kept(denv, c4, "resync in line")
 	T:close()
 end)
@@ -3256,8 +3516,8 @@ suite("resync-stops", function()
 	RG.settle(c4, box)
 	check("Stop Sync in a hold: nothing starts it later either", RG.starts(T, n) == 0, RG.put_text(T, n))
 
-	-- K9: Room Off in a hold (in line): released, the power save is the only
-	-- write, no sync start, and the box does not wake by itself.
+	-- K9: Room Off in a hold (in line): released, the stop is the only write,
+	-- no sync start; the box rests awake (#602, 3.1) and nothing starts it.
 	S4.command(denv, "Start Sync", {})
 	RG.tick(c4, box, 8000)
 	box_is("Room Off in a hold: Start Sync took", box, { { "execution.syncActive", true } })
@@ -3268,12 +3528,13 @@ suite("resync-stops", function()
 	director(denv, "OFF")
 	RG.tick(c4, box, 30000)
 	eq("Room Off in a hold: no PUT starts a sync", 0, RG.starts(T, n))
-	box_is("Room Off in a hold", box, { { "execution.mode", "powersave" } })
+	box_is("Room Off in a hold: the box stays awake", box, { { "execution.mode", "passthrough" },
+		{ "execution.hdmiActive", true } })
 	eq("Room Off in a hold: SYNC_INTERRUPTED is 0", "0", S4.var(c4, "SYNC_INTERRUPTED"))
 	eq("Room Off in a hold: no Sync Resumed", 0, S4.fired(c4, e, S4.EVENTS.resumed))
 	RG.tick(c4, box, 60000, 5000)
-	check("Room Off in a hold: the box stays in power save a minute later", lookup_path(fb.state(box),
-		"execution.mode") == "powersave")
+	box_is("Room Off in a hold: a minute later still awake and not syncing", box, { { "execution.mode", "passthrough" },
+		{ "execution.hdmiActive", true } })
 	director(denv, "ON")
 	director(denv, "SET_INPUT", video_input(1))
 	RG.tick(c4, box, 10000)
@@ -3377,7 +3638,8 @@ suite("resync-stops", function()
 	box_is("another app streams in a hold: Resume Sync Now", box, { { "execution.syncActive", true } })
 	RG.settle(c4, box)
 
-	-- K21: "Leave it" is today's behaviour: the resync ends the sync at once.
+	-- K21: "Leave it": the resync ends the sync at once, and since #602 (N5)
+	-- nothing heals it, the box's own auto-sync being kept off.
 	set_property(denv, "When Sync Ends By Itself", "Leave it")
 	RG.settle(c4, box)
 	n, e = #T.history, #c4.events_fired
@@ -3396,8 +3658,9 @@ suite("resync-stops", function()
 	check("Leave it: no Resume Sync Now is offered", RG.setting(denv, "Resume Sync Now") == nil)
 	set_property(denv, "When Sync Ends By Itself", "Resume after an HDMI change only")
 
-	local other = S4.other_writes(T, first, { ["/api/v1/execution"] = true })
-	check("resync stops: no write but PUT /execution", #other == 0, table.concat(other, ", "))
+	local other = foreign_writes(T, first)
+	check("resync stops: no write but PUT /execution (and the box's own automations kept off)", #other == 0,
+		table.concat(other, ", "))
 	token_kept(denv, c4, "resync stops")
 	T:close()
 end)
@@ -3461,7 +3724,7 @@ suite("resync-av", function()
 	eq("manual start into a blackout: no Sync Started", 0, S4.fired(c4, e, S4.EVENTS.sync_started))
 	eq("manual start into a blackout: SYNC_INTERRUPTED stays 0", "0", S4.var(c4, "SYNC_INTERRUPTED"))
 	token_kept(denv, c4, "resync av")
-	check("resync av: no write but PUT /execution", #S4.other_writes(T, first, { ["/api/v1/execution"] = true }) == 0)
+	check("resync av: no write but PUT /execution", #foreign_writes(T, first) == 0)
 	T:close()
 end)
 
@@ -3534,8 +3797,7 @@ suite("resync-receiver", function()
 	RG.tick(c4, box, 40000)
 	eq("behind a receiver, Follow Room None: a deliberate stop in a hold is never resumed", 0, RG.starts(T, n))
 	eq("behind a receiver, Follow Room None: Sync Stopped fired once", 1, S4.fired(c4, e, S4.EVENTS.sync_stopped))
-	check("behind a receiver: no write but PUT /execution", #S4.other_writes(T, first,
-		{ ["/api/v1/execution"] = true }) == 0)
+	check("behind a receiver: no write but PUT /execution", #foreign_writes(T, first) == 0)
 	token_kept(denv, c4, "resync behind a receiver")
 	T:close()
 end)
@@ -3578,8 +3840,7 @@ suite("resync-second", function()
 	eq("second output, an output flap: no event at all", "none", RG.events(c4, e))
 	box_is("second output, an output flap: the sync went on", box, { { "execution.syncActive", true } })
 	eq("second output, an output flap: SYNC_INTERRUPTED stays 0", "0", S4.var(c4, "SYNC_INTERRUPTED"))
-	check("second output: no write but PUT /execution", #S4.other_writes(T, first,
-		{ ["/api/v1/execution"] = true }) == 0)
+	check("second output: no write but PUT /execution", #foreign_writes(T, first) == 0)
 	token_kept(denv, c4, "resync second output")
 	T:close()
 end)
@@ -3593,9 +3854,14 @@ end)
 -- whose area id is the one the fake box's area carries. The messages between
 -- the drivers are the fake runtime's (fake.pair, fake.pump): the box's
 -- HUE_SYNCBOX_* reach the bridge, the bridge's HUE_STATE the light. What Hue
--- does with a stream (the area going active or inactive, the lamps' mode, the
--- state after a stream) is played by the suite at the moment the box's
--- sync starts or ends.
+-- does with a stream (the area going active or inactive, the lamps' mode) is
+-- played by the suite at the moment the box's sync starts or ends, and, as
+-- the real bridge (#602, AF10), with no report of an end state: the fake
+-- bridge keeps each lamp's REST view (what it serves and echoes) apart from
+-- what the lamp shows; a stream shows the TV's frames and leaves the last one
+-- until a command reaches the lamp, and a PUT to a streaming lamp changes only
+-- the view. Whether an event follows that change is S.view_events (N1: the
+-- suites run both ways).
 local BR = {
 	IP = "10.0.2.143",
 	HUE_ID = "001788fffe123abc",
@@ -3652,11 +3918,20 @@ function BR.serve(S)
 				elseif t.method == "PUT" then
 					t.finished = true
 					S.puts[#S.puts + 1] = { url = t.url, data = t.data, at = S.bc4.now_ms }
+					local rid = path:match("^/clip/v2/resource/light/([%w%-]+)$")
+					if rid and S.view and S.view[rid] then
+						BR.put_light(S, rid, json.decode(t.data or "") or {})
+					end
 					t:respond(200, '{"data":[],"errors":[]}')
 				else
 					local kind = assert(path:match("^/clip/v2/resource/([%w_]+)$"), "unexpected " .. t.method .. " " .. t.url)
 					t.finished = true
-					t:respond(200, S.bodies[kind] or BR.EMPTY)
+					if kind == "light" and S.view then
+						S.light_gets = (S.light_gets or 0) + 1
+						t:respond(200, BR.light_body(S))
+					else
+						t:respond(200, S.bodies[kind] or BR.EMPTY)
+					end
 				end
 			end)
 		end
@@ -3669,7 +3944,16 @@ end
 
 function BR.settle(S)
 	for _ = 1, 100 do
-		if BR.serve(S) + fake.pump() == 0 then
+		local moved = BR.serve(S) + fake.pump()
+		if S.echoes and #S.echoes > 0 then
+			local list = S.echoes
+			S.echoes = {}
+			for _, container in ipairs(list) do
+				BR.push(S, container)
+			end
+			moved = moved + #list
+		end
+		if moved == 0 then
 			return
 		end
 	end
@@ -3677,13 +3961,103 @@ function BR.settle(S)
 end
 
 -- A Hue event container on the bridge's stream, as the bridge sends it.
-function BR.event(S, container)
+function BR.push(S, container)
 	assert(S.stream, "the bridge has no event stream open")
 	S.event_n = S.event_n + 1
 	fake.as(S.bridge, function()
 		S.stream:chunk("id: " .. (100 + S.event_n) .. ":0\ndata: " .. container .. "\n\n")
 	end)
+end
+
+function BR.event(S, container)
+	BR.push(S, container)
 	BR.settle(S)
+end
+
+-- The fake bridge's lamps (#602, AF10): S.view[rid] the CLIP v2 light object
+-- it serves (the fixture's at the start), S.output[rid] what the lamp shows:
+-- { on, brightness } of the view it last took, or "tv" (the TV's frames, and
+-- the last of them after the stream until a command reaches the lamp);
+-- S.streaming[rid] while its area streams.
+function BR.lamps(S)
+	local E = require("fixtures.hue_entertainment")
+	S.view, S.order, S.output, S.streaming, S.key_of, S.echoes = {}, {}, {}, {}, {}, {}
+	for key, rid in pairs(E.rids) do
+		S.key_of[rid] = key
+	end
+	for _, item in ipairs(json.decode(E.light).data) do
+		S.view[item.id] = item
+		S.order[#S.order + 1] = item.id
+		S.output[item.id] = BR.shown(item)
+	end
+	-- The TV Strip is a gradient lightstrip (the house's lamp, N2): two points
+	-- [assumed: CLIP v2's light.gradient shape, AM26].
+	S.view[E.rids.tv_strip].gradient = { mode = "interpolated_palette",
+		points = { { color = { xy = { x = 0.2, y = 0.3 } } }, { color = { xy = { x = 0.6, y = 0.35 } } } } }
+end
+
+function BR.shown(item)
+	return { on = item.on and item.on.on == true, brightness = item.dimming and tonumber(item.dimming.brightness) }
+end
+
+function BR.light_body(S)
+	local data = {}
+	for i, rid in ipairs(S.order) do
+		data[i] = S.view[rid]
+	end
+	return json.encode({ errors = {}, data = data })
+end
+
+-- A PUT to a lamp: the view always takes it; the lamp only when it does not
+-- stream (AF10); Hue echoes a change of a lamp that does not stream, and of
+-- one that streams only while S.view_events (N1, AM26).
+function BR.put_light(S, rid, body)
+	local E = require("fixtures.hue_entertainment")
+	local v, change = S.view[rid], {}
+	if type(body.on) == "table" and body.on.on ~= nil then
+		v.on = { on = body.on.on }
+		change.on = body.on.on
+	end
+	if type(body.dimming) == "table" and tonumber(body.dimming.brightness) then
+		v.dimming.brightness = tonumber(body.dimming.brightness)
+		change.brightness = v.dimming.brightness
+	end
+	if type(body.color) == "table" and type(body.color.xy) == "table" then
+		v.color.xy = { x = body.color.xy.x, y = body.color.xy.y }
+		change.x, change.y = body.color.xy.x, body.color.xy.y
+	elseif type(body.color_temperature) == "table" and tonumber(body.color_temperature.mirek) then
+		v.color_temperature.mirek = tonumber(body.color_temperature.mirek)
+		change.mirek = v.color_temperature.mirek
+	end
+	if not S.streaming[rid] then
+		S.output[rid] = BR.shown(v)
+	end
+	if next(change) and (not S.streaming[rid] or S.view_events) then
+		S.echoes[#S.echoes + 1] = E.events.lamp_state({ [S.key_of[rid]] = change })
+	end
+end
+
+-- A change made in the Hue app (or by a Hue automation) to lamp `key`: the
+-- view takes it, the lamp too unless it streams; the event as BR.put_light.
+function BR.hue_change(S, key, change)
+	local E = require("fixtures.hue_entertainment")
+	local body = { on = change.on ~= nil and { on = change.on } or nil,
+		dimming = change.brightness and { brightness = change.brightness } or nil }
+	BR.put_light(S, E.rids[key], body)
+	BR.settle(S)
+end
+
+-- How many PUTs after the n-th went to lamp `key`, and the last one's body.
+function BR.puts_to(S, n, key)
+	local E = require("fixtures.hue_entertainment")
+	local count, last = 0, nil
+	for i = (n or 0) + 1, #S.puts do
+		if tostring(S.puts[i].url):find(E.rids[key], 1, true) then
+			count = count + 1
+			last = json.decode(S.puts[i].data or "") or {}
+		end
+	end
+	return count, last
 end
 
 -- Time on for all of them: the box's fake clock, the box, the bridge and the
@@ -3707,8 +4081,9 @@ end
 
 -- What Hue does with the box's stream, played as the box's own state changes:
 -- the area goes active and its lamps stream when the box syncs, and goes
--- inactive and the lamps read normal (with the state Hue leaves them in)
--- when it stops. Called after each step of BR.tick while S.follow is set.
+-- inactive and the lamps read normal when it stops, with no report of an end
+-- state (AF10): each lamp keeps showing the TV's last frame until a command
+-- reaches it. Called after each step of BR.tick while S.follow is set.
 function BR.hue_follow(S)
 	if not S.follow then
 		return
@@ -3720,23 +4095,26 @@ function BR.hue_follow(S)
 	end
 	S.hue_streaming = syncing
 	S.stream_changes = (S.stream_changes or 0) + 1
+	for _, key in ipairs(E.tv_lamps) do
+		local rid = E.rids[key]
+		S.streaming[rid] = syncing or nil
+		S.view[rid].mode = syncing and "streaming" or "normal"
+		if syncing then
+			S.output[rid] = "tv"
+		end
+	end
 	if syncing then
 		BR.event(S, E.events.area_status("tv", "active"))
 		BR.event(S, E.events.lamp_mode(E.tv_lamps, "streaming"))
 	else
 		BR.event(S, E.events.area_status("tv", "inactive"))
 		BR.event(S, E.events.lamp_mode(E.tv_lamps, "normal"))
-		-- Hue's end state: the stream's last colours, not the lamps' own.
-		-- (A different brightness each time, so that a put-back has something
-		-- to put back to the state from before the stream.)
-		local k = S.stream_changes % 8
-		BR.event(S, E.events.lamp_state({ tv_left = { on = true, brightness = 20.0 + 9 * k, mirek = 250 },
-			tv_strip = { on = true, brightness = 95.0 - 9 * k, x = 0.2, y = 0.3 } }))
 	end
 end
 
 function BR.start(box)
 	local S = { box = box, first = 1, puts = {}, bodies = BR.bodies(), event_n = 0 }
+	BR.lamps(S)
 	local T = new_transport({ box = box })
 	S.T = T
 	S.denv = fake.load_driver("hue_syncbox", {}, { device_id = BOX_DEVICE })
@@ -3868,46 +4246,48 @@ suite("resync-bridge", function()
 	settle_all()
 
 	-- K1 and K24: a resync of 3 s. The box says keeping true (it did from the
-	-- arming), the lamps keep their label, no put-back, a command is answered
-	-- with the known state.
+	-- arming), the lamps keep their label, no put-back. Since #602 (PB12,
+	-- After A Sync Ends = Put the lights back) a command to a kept lamp is
+	-- sent and the bridge keeps it in its view for the sync's end; the
+	-- light's device says so.
 	local m, bm, pn = #S.c4.sent, #S.bc4.sent, #S.puts
 	local n = #T.history
 	fb.event(box, "resync", { input = 1, down_ms = 3000, specs = RESYNC_DV })
-	local labels_held, put_back = true, false
-	local answered
+	local labels_held = true
+	local to_bridge, kept = 0, nil
 	for i = 1, 16 do
 		BR.tick(S, 1000)
 		labels_held = labels_held and S.light.Properties["Status"] == SYNCING_LABEL
-		put_back = put_back or #S.puts > pn
 		if i == 3 then
 			-- Hue says the area stopped and the lamps are normal: the keep window.
 			check("the bridge: in the hold Hue reports the area stopped (the fake box's sync ended)",
 				S.hue_streaming == false)
-			local before = #S.bc4.sent
 			S.as_bridge(S.bridge.ExecuteCommand, "HUE_SET", { rid = E.rids.tv_left, on = "true", brightness = "30" })
 			BR.settle(S)
-			answered = BR.light_states(S, before)
-			eq("the bridge: a command to a kept lamp reaches no lamp (no PUT)", pn, #S.puts)
-			check("the bridge: ... and is answered with the known state (streaming true)", #answered >= 1
-				and answered[#answered].streaming == "true", answered[#answered] and json.encode(answered[#answered]))
-			local sent_before = #S.lc4.sent
-			S.light.Properties["Status"] = S.light.Properties["Status"]
+			local sent_before, lm = #S.lc4.sent, #S.lc4.calls
 			fake.as(S.light, S.light.ReceivedFromProxy, 5001, "SET_BRIGHTNESS_TARGET",
 				{ LIGHT_BRIGHTNESS_TARGET = "30", RATE = "0" })
 			BR.settle(S)
-			local to_bridge = 0
 			for j = sent_before + 1, #S.lc4.sent do
 				if S.lc4.sent[j].command == "HUE_SET" or S.lc4.sent[j].command == "HUE_DIM" then
 					to_bridge = to_bridge + 1
 				end
 			end
-			eq("the bridge: a slider move on the kept lamp's device sends the bridge nothing", 0, to_bridge)
-			eq("the bridge: ... and no PUT for it either", pn, #S.puts)
+			kept = said(S.lc4, lm, "^Kept for after the sync")
 		end
 	end
 	check("the bridge: the lamps' device read the box's name all through the hold and after", labels_held,
 		S.light.Properties["Status"])
-	check("the bridge: no put-back went out in the hold or after the resume", not put_back, BR.put_urls(S, pn))
+	eq("the bridge: a slider move on the kept lamp's device goes to the bridge (stream_keeps, PB12)", 1, to_bridge)
+	eq("the bridge: ... and its Last Action says it is kept for after the sync (PB6b)", "Kept for after the sync: the "
+		.. "lamp follows the TV while it syncs (Living Room Sync Box)", kept)
+	check("the bridge: the commands to the kept lamp went to it (PB12)", (BR.puts_to(S, pn, "tv_left")) >= 1,
+		BR.put_urls(S, pn))
+	local others = 0
+	for _, key in ipairs({ "tv_strip", "tv_right", "tv_bar", "floor" }) do
+		others = others + BR.puts_to(S, pn, key)
+	end
+	eq("the bridge: no put-back went out in the hold or after the resume", 0, others)
 	check("the bridge: the lamps' device was never told it stopped streaming", not BR.told_not_streaming(S, bm))
 	local kept_msgs = BR.box_said(S, m, "HUE_SYNCBOX_STATE")
 	check("the bridge: the box's STATE messages said keeping true all through", #kept_msgs >= 1, #kept_msgs)
@@ -3933,8 +4313,22 @@ suite("resync-bridge", function()
 	check("a person's stop in the hold: the box tells the bridge keeping false", states[#states] ~= nil
 		and states[#states].params.keeping == "false", states[#states] and json.encode(states[#states].params))
 	BR.tick(S, 8000)
-	check("a person's stop in the hold: the put-back went out (the lamps with a state of their own)", #S.puts > pn,
-		BR.put_urls(S, pn))
+	check("a person's stop in the hold: the put-back went out", #S.puts > pn, BR.put_urls(S, pn))
+	-- #602 (PB1, PB3): every lamp that streamed gets one PUT of its last word,
+	-- though the bridge's view already reads it, so none keeps the TV's last
+	-- frame (AF10); tv_left's last word is the command of the hold (30 %),
+	-- tv_right's (off before the sync) a bare off.
+	for _, key in ipairs(E.tv_lamps) do
+		check("a person's stop in the hold: " .. key .. " is put back (PB3)", (BR.puts_to(S, pn, key)) >= 1
+			and S.output[E.rids[key]] ~= "tv", BR.put_urls(S, pn))
+	end
+	local _, left = BR.puts_to(S, pn, "tv_left")
+	check("a person's stop in the hold: tv_left gets its last word, the command of the hold (PB1)", type(left) == "table"
+		and type(left.dimming) == "table" and math.floor(tonumber(left.dimming.brightness) + 0.5) == 30, json.encode(left
+		or {}))
+	local _, right = BR.puts_to(S, pn, "tv_right")
+	check("a person's stop in the hold: tv_right, off before the sync, gets a bare off", type(right) == "table"
+		and type(right.on) == "table" and right.on.on == false and right.dimming == nil, json.encode(right or {}))
 	check("a person's stop in the hold: the lamps' device is told the stream ended", BR.told_not_streaming(S, bm))
 	check("a person's stop in the hold: the label is gone", tostring(S.light.Properties["Status"])
 		:find("Syncing with the TV", 1, true) == nil, S.light.Properties["Status"])
@@ -3991,6 +4385,628 @@ suite("resync-bridge", function()
 	check("the cap: the lamps' device was told the stream ended", BR.told_not_streaming(S, state_before))
 	BR.tick_bridge_only(S, 5000)
 	check("the cap: the put-back follows 3 s after the keep ends", #S.puts > pn, BR.put_urls(S, pn))
+	T:close()
+end)
+
+-- The box rests awake (#602) -------------------------------------------------------------------
+--
+-- docs/syncbox-awake-design.md sections 3 to 8 end to end, on the resync
+-- groups' clock (the fake's moves only by RG.tick, so a cure's 3 s of sleep
+-- are the driver's 3 s): the box stuck with no picture after a wake on
+-- another input (the fake's option stuck_input, SB132, as on the house), the
+-- cure (7.4) at the at-risk bound of 10 s (5.3, SR0), a press folded into it,
+-- Room Off during it (no wake in line, R5; the wake alone on a second output),
+-- the re-seat under seat.REMEDY "reseat", the plan stop (8.4) and a setting
+-- the Hue Sync app turns back on (4.9).
+
+local AW = {}
+
+-- The PUT /execution bodies after the n-th transfer that `pred` accepts.
+function AW.puts_where(T, n, pred)
+	local out = {}
+	for _, p in ipairs(S4.puts(T, n, "/execution")) do
+		if pred(p.body, p) then
+			out[#out + 1] = p
+		end
+	end
+	return out
+end
+
+function AW.is_sleep(b, p)
+	return b.mode == "powersave" and #top_keys(p.data) == 1
+end
+
+function AW.is_wake(b, p)
+	return b.hdmiActive == true and #top_keys(p.data) == 1
+end
+
+-- Tick (1 s steps) until a PUT after n satisfies pred; the PUT and the
+-- driver's clock then, or nil.
+function AW.until_put(T, c4, box, n, pred, max_ms)
+	local hit
+	RG.until_(c4, box, function()
+		hit = AW.puts_where(T, n, pred)[1]
+		return hit ~= nil
+	end, max_ms)
+	return hit, c4.now_ms
+end
+
+-- The events fired after the e-th among `ids` (a list), as one text.
+function AW.fired_of(c4, e, ids)
+	local out = {}
+	for i = e + 1, #c4.events_fired do
+		for _, id in ipairs(ids) do
+			if c4.events_fired[i] == id then
+				out[#out + 1] = tostring(id)
+			end
+		end
+	end
+	return #out > 0 and table.concat(out, ",") or "none"
+end
+
+-- The box's sync events and those a cure must never raise (7.5, AC103):
+-- Sync Started, Stopped, Mode Changed, Powered On, Power Save, Sync
+-- Interrupted, Resumed, Sync Ready and Sync Not Ready.
+AW.CURE_SILENT = { 1, 2, 3, 9, 10, 13, 14, 16, 17 }
+
+-- The box awake on HDMI 2 after a sleep there (#602 5.3): its button moves it
+-- from HDMI 1 at rest, the Hue Sync app turns it off (AF8), keep-awake wakes it
+-- (4.4, class outside). `read_first`: wait for a read of HDMI 2 before the
+-- sleep (in line, where nothing puts it back at rest, R4), so the driver's
+-- seat record says it slept on HDMI 2; without it (a second output, where a
+-- read would put it back) the box sleeps before the driver sees HDMI 2. Then
+-- HDMI 1 is at risk for the driver, and stuck for the fake.
+function AW.asleep_elsewhere(T, c4, box, denv, what, read_first)
+	fb.event(box, "button_press", {})
+	if read_first then
+		local seen = RG.until_(c4, box, function() return S4.var(c4, "HDMI_INPUT") == "2" end, 70000)
+		check(what .. ": the driver reads the box on HDMI 2", seen, S4.var(c4, "HDMI_INPUT"))
+	end
+	local m, n = #c4.calls, #T.history
+	fb.event(box, "app_power", { state = "off" })
+	RG.tick(c4, box, 2000)
+	box_is(what .. ": the Hue Sync app turned it off", box, { { "execution.mode", "powersave" } })
+	local woke = RG.until_(c4, box, function()
+		return lookup_path(fb.state(box), "execution.hdmiActive") == true
+	end, 100000)
+	check(what .. ": keep-awake wakes the box (4.4, outside: after 10 s and two asleep reads)", woke,
+		fake.last_action(denv))
+	-- The first wake of the hour is said, at the read that shows the box
+	-- awake; the next ones of the same class are counted into one line an
+	-- hour (4.10).
+	RG.until_(c4, box, function() return S4.var(c4, "POWER") == "on" end, 15000)
+	RG.tick(c4, box, 2000)
+	local text = said(c4, m, "^Woke the sync box from power save")
+	check(what .. ": Last Action says why, once an hour", text == nil or text == "Woke the sync box from power save "
+		.. "(it was turned off outside Control4)", text)
+	local wakes = AW.puts_where(T, n, function(b) return b.hdmiActive ~= nil end)
+	check(what .. ": the wake is {\"hdmiActive\": true} alone", #wakes == 1 and AW.is_wake(wakes[1].body, wakes[1]),
+		RG.put_text(T, n))
+	RG.tick(c4, box, 3000)
+	return text
+end
+
+-- A start into the at-risk HDMI 1 (`act` routes it), cured at the at-risk
+-- bound (SR0, 7.4): checked step by step. `fold`: a Sync Brighter press as
+-- soon as the cure's sleep is out (7.4 step 10, AC112). Returns the sleep's
+-- index among the PUT bodies after the start's transfer n, or nil.
+function AW.cured_start(T, c4, box, denv, what, act, fold)
+	local n, m = #T.history, #c4.calls
+	local before = lookup_path(fb.state(box), "execution.brightness")
+	act()
+	local start, start_at = AW.until_put(T, c4, box, n, function(b)
+		return b.syncActive == true or SYNC_MODES[b.mode] ~= nil
+	end, 20000)
+	if not check(what .. ": the start goes out", start ~= nil, RG.put_text(T, n)) then
+		return nil
+	end
+	RG.tick(c4, box, 2000)
+	box_is(what .. ": the box syncs with no picture (stuck, SB132)", box, { { "execution.syncActive", true },
+		{ "execution.hdmiSource", "input1" }, { "hdmi.videoSyncSupported", false }, { "hdmi.input1.status", "plugged" } })
+	local e, k = #c4.events_fired, #log_lines
+	local ready = S4.var(c4, "SYNC_READY")
+	local sleep, sleep_at = AW.until_put(T, c4, box, n, AW.is_sleep, 30000)
+	if not check(what .. ": the cure's sleep goes out", sleep ~= nil, RG.put_text(T, n)) then
+		return nil
+	end
+	local after = (sleep_at - start_at) / 1000
+	check(what .. ": the cure comes about 10 s after the start (at-risk bound; 8 to 16 s)", after >= 8 and after <= 16,
+		after)
+	if fold then
+		S4.press(denv, S4.BUTTONS.brighter)
+	end
+	local back = RG.until_(c4, box, function()
+		local doc = fb.state(box)
+		return lookup_path(doc, "execution.syncActive") == true and lookup_path(doc, "hdmi.videoSyncSupported") == true
+	end, 30000)
+	RG.tick(c4, box, 4000)
+	check(what .. ": the picture is back", back, RG.put_text(T, n))
+	local bodies = RG.bodies(T, n)
+	local seq = {}
+	for i, b in ipairs(bodies) do
+		if b.mode == "powersave" then
+			seq[#seq + 1] = { i = i, b = b }
+			local wake, again = bodies[i + 1] or {}, bodies[i + 2] or {}
+			check(what .. ": the sleep alone, then the wake alone", AW.is_sleep(b, S4.puts(T, n, "/execution")[i])
+				and wake.hdmiActive == true and #top_keys(S4.puts(T, n, "/execution")[i + 1].data) == 1,
+				RG.put_text(T, n))
+			check(what .. ": then the start, with no input", again.syncActive == true and SYNC_MODES[again.mode] ~= nil
+				and again.hdmiSource == nil, RG.put_text(T, n))
+			if fold then
+				eq(what .. ": the press is folded into the cure's start (AC112)", (before or 100) + 10, again.brightness)
+			end
+		end
+	end
+	eq(what .. ": one cure", 1, #seq)
+	box_is(what .. ": syncing on HDMI 1 with a picture", box, { { "execution.syncActive", true },
+		{ "execution.hdmiSource", "input1" }, { "execution.hdmiActive", true }, { "hdmi.videoSyncSupported", true } })
+	eq(what .. ": none of the box's sync, power, interruption or ready events fired for the cure (AC103)", "none",
+		AW.fired_of(c4, e, AW.CURE_SILENT))
+	eq(what .. ": SYNC_READY did not move", ready, S4.var(c4, "SYNC_READY"))
+	eq(what .. ": SYNC_ACTIVE still 1, POWER still on", "1,on", S4.var(c4, "SYNC_ACTIVE") .. "," .. S4.var(c4, "POWER"))
+	local line = log_holds("HDMI 1 was selected after the box woke on HDMI 2", k)
+	check(what .. ": Last Action says the cure (6.4, at risk)", said(c4, m, "^HDMI 1 was selected after the box woke on")
+		~= nil and line ~= nil and line:find("put the box in power save for %d+ s and woke it on HDMI 1; picture back "
+		.. "after %d+ s") ~= nil, line or fake.last_action(denv))
+	return seq[1] and seq[1].i
+end
+
+-- Room Off during a cure, once its sleep is out (7.4 step 10, AC100).
+function AW.off_in_cure(T, c4, box, what, act, room_off)
+	local n = #T.history
+	act()
+	local sleep = AW.until_put(T, c4, box, n, AW.is_sleep, 40000)
+	if not check(what .. ": the cure's sleep goes out", sleep ~= nil, RG.put_text(T, n)) then
+		return nil
+	end
+	local m = #T.history
+	room_off()
+	RG.tick(c4, box, 15000)
+	return n, m
+end
+
+suite("awake-inline", function()
+	local box = CFG.routing.awake_inline
+	if not box then
+		return skip("rest awake in line", "E2E_ROUTING has no awake_inline box")
+	end
+	local T, denv, c4 = RG.start(box, "awake in line")
+	if not T then
+		return
+	end
+	fb.event(box, "option", { name = "stuck_input", value = true })
+	RG.settle(c4, box)
+	local first = #T.history
+
+	-- Room Off: the sync stops and the box stays awake (3.1), a minute on too.
+	local n = #T.history
+	director(denv, "OFF")
+	RG.tick(c4, box, 70000, 5000)
+	box_is("Room Off: the box rests awake", box, { { "execution.mode", "passthrough" }, { "execution.hdmiActive", true } })
+	eq("Room Off: no power save asked", 0, #AW.puts_where(T, n, function(b) return b.mode == "powersave" end))
+
+	-- A start into an input at risk, cured at 10 s; a Sync Brighter press
+	-- during the cure is folded into its start (AC112).
+	eq("the first wake of the hour is said", "Woke the sync box from power save (it was turned off outside Control4)",
+		AW.asleep_elsewhere(T, c4, box, denv, "the box slept on HDMI 2", true))
+	AW.cured_start(T, c4, box, denv, "an at-risk start in line", function()
+		director(denv, "ON")
+		director(denv, "SET_INPUT", video_input(1))
+	end, true)
+	RG.settle(c4, box)
+
+	-- Room Off during a cure, in line (R5, AC100): the cure's wake is held
+	-- (the TV has just been sent to standby), the box stays asleep, and the
+	-- next start through the box wakes it on the input it slept on, in one
+	-- PUT with no input; no cure follows (the box slept awake on HDMI 1).
+	director(denv, "OFF")
+	RG.tick(c4, box, 10000)
+	AW.asleep_elsewhere(T, c4, box, denv, "asleep on HDMI 2 again", true)
+	local _, m = AW.off_in_cure(T, c4, box, "Room Off during a cure in line", function()
+		director(denv, "ON")
+		director(denv, "SET_INPUT", video_input(1))
+	end, function() director(denv, "OFF") end)
+	if m then
+		eq("Room Off during a cure in line: no wake goes (R5)", 0, #AW.puts_where(T, m, function(b)
+			return b.hdmiActive == true
+		end))
+		box_is("Room Off during a cure in line: the box stays asleep", box, { { "execution.mode", "powersave" } })
+		local held = RG.until_(c4, box, function()
+			return tostring(P(denv, "Status")):find("wakes at the next start", 1, true) ~= nil
+		end, 60000)
+		check("Room Off during a cure in line: Status says it wakes at the next start (4.10)", held, P(denv, "Status"))
+		RG.tick(c4, box, 60000, 5000)
+		box_is("Room Off during a cure in line: still asleep a minute later", box, { { "execution.mode", "powersave" } })
+		local k = #T.history
+		director(denv, "ON")
+		director(denv, "SET_INPUT", video_input(1))
+		RG.until_(c4, box, function() return lookup_path(fb.state(box), "hdmi.videoSyncSupported") == true end, 20000)
+		RG.tick(c4, box, 20000)
+		local wakes = AW.puts_where(T, k, function(b) return b.hdmiActive == true end)
+		local body = wakes[1] and wakes[1].body or {}
+		check("the next start wakes the box in its start, with no input (5.2)", #wakes == 1 and body.hdmiSource == nil
+			and (body.syncActive == true or SYNC_MODES[body.mode] ~= nil), RG.put_text(T, k))
+		box_is("the next start: a picture on HDMI 1, no cure", box, { { "execution.syncActive", true },
+			{ "execution.hdmiSource", "input1" }, { "hdmi.videoSyncSupported", true } })
+		eq("the next start: no cure", 0, #AW.puts_where(T, k, AW.is_sleep))
+	end
+	RG.settle(c4, box)
+
+	-- The room off, the Hue Sync app turns input 1's auto-sync back on and the
+	-- source relinks: the box syncs by itself (SB73). The driver stops it
+	-- after two reads, once (8.4, AQ5; AC76), and turns the auto-sync off
+	-- again (4.9; AC65). A Start Sync from Control4 with the room off is
+	-- never stopped (AC86).
+	director(denv, "OFF")
+	RG.tick(c4, box, 10000)
+	n = #T.history
+	local k = #log_lines
+	fb.event(box, "app_behavior", { body = '{"input1": {"linkAutoSync": 1}}' })
+	fb.event(box, "signal", { input = 1, status = "unplugged" })
+	fb.event(box, "signal", { input = 1, status = "linked" })
+	eq("an auto-sync with the room off: the box syncs by itself", true, lookup_path(fb.state(box),
+		"execution.syncActive"))
+	local stopped = RG.until_(c4, box, function()
+		return lookup_path(fb.state(box), "execution.syncActive") == false
+	end, 75000)
+	check("an auto-sync with the room off: stopped by the driver", stopped)
+	local stops = AW.puts_where(T, n, function(b) return b.syncActive == false end)
+	check("the plan stop: one PUT, {\"syncActive\": false} alone", #stops == 1 and #top_keys(stops[1].data) == 1,
+		RG.put_text(T, n))
+	RG.tick(c4, box, 10000)
+	local line = log_holds("Stopped a sync Control4 did not ask for", k)
+	check("the plan stop: Last Action says why", line ~= nil and line:find("is off; it started by itself on HDMI 1)",
+		1, true) ~= nil, line or fake.last_action(denv))
+	local own = S4.puts(T, n, "/behavior")
+	check("the auto-sync turned back on: written 0 again", #own >= 1 and type(own[1].body.input1) == "table"
+		and own[1].body.input1.linkAutoSync == 0, own[1] and own[1].data)
+	box_is("the auto-sync turned back on: off again", box, { { "behavior.input1.linkAutoSync", 0 } })
+	check("the auto-sync turned back on: Last Action says so", log_holds("auto-sync on HDMI 1 off again", k) ~= nil,
+		fake.last_action(denv))
+	n = #T.history
+	S4.command(denv, "Start Sync", {})
+	RG.tick(c4, box, 30000, 2000)
+	box_is("Start Sync with the room off: Control4's start stands", box, { { "execution.syncActive", true } })
+	eq("Start Sync with the room off: never stopped by the driver", 0, #AW.puts_where(T, n, function(b)
+		return b.syncActive == false
+	end))
+	S4.command(denv, "Stop Sync", {})
+	RG.tick(c4, box, 8000)
+	only_execution("rest awake in line", T, first)
+	token_kept(denv, c4, "rest awake in line")
+	T:close()
+end)
+
+suite("awake-second", function()
+	local box = CFG.routing.awake_second
+	if not box then
+		return skip("rest awake on a second output", "E2E_ROUTING has no awake_second box")
+	end
+	local project = routing_project(2001)
+	local via = { SRC.receiver.proxy, SRC.tv.proxy }
+	local function watch(src)
+		return selection("watch", src, { src.proxy, via[1], via[2] })
+	end
+	local T, denv, c4 = routing_start(box, function(c4_)
+		c4_.now_ms = S4.at(12, 0)
+		project(c4_)
+		room_set(watch(SRC.appletv))
+	end, "second_output", "awake on a second output")
+	if not T then
+		return
+	end
+	fb.event(box, "option", { name = "stuck_input", value = true })
+	RG.settle(c4, box)
+	local first = #T.history
+	local function off()
+		room_set(selection("off"))
+	end
+	local function on()
+		room_set(watch(SRC.appletv))
+	end
+	-- The box asleep on HDMI 2 before the driver saw it there; woken there;
+	-- then put back on HDMI 1 at rest, Control4's input (R4, 8.2: a second
+	-- output with a room followed), where it is at risk.
+	local function stuck(what)
+		off()
+		RG.tick(c4, box, 10000)
+		local m = #c4.calls
+		AW.asleep_elsewhere(T, c4, box, denv, what)
+		local back = RG.until_(c4, box, function()
+			return lookup_path(fb.state(box), "execution.hdmiSource") == "input1"
+		end, 75000)
+		check(what .. ": at rest the box is put back on HDMI 1 (R4)", back, fake.last_action(denv))
+		local told = RG.until_(c4, box, function()
+			return said(c4, m, "^The box was moved to HDMI 2 outside Control4") ~= nil
+		end, 15000)
+		check(what .. ": ... and Last Action says so, once a read shows it", told, fake.last_action(denv))
+		RG.tick(c4, box, 5000)
+	end
+
+	-- The cure on a stuck start (AC97): automatic on a second output.
+	stuck("a second output: the box slept on HDMI 2")
+	AW.cured_start(T, c4, box, denv, "an at-risk start on a second output", on)
+	RG.settle(c4, box)
+
+	-- Room Off during a cure on a second output (AC100): the wake still goes,
+	-- alone, and nothing starts the sync after it; the box rests awake.
+	stuck("asleep on HDMI 2 again")
+	local _, m = AW.off_in_cure(T, c4, box, "Room Off during a cure on a second output", on, off)
+	if m then
+		local wakes = AW.puts_where(T, m, function(b) return b.hdmiActive == true end)
+		check("Room Off during a cure on a second output: the wake goes, alone", #wakes == 1
+			and AW.is_wake(wakes[1].body, wakes[1]), RG.put_text(T, m))
+		eq("Room Off during a cure on a second output: no start after it", 0, #AW.puts_where(T, m, function(b)
+			return b.syncActive == true or SYNC_MODES[b.mode] ~= nil
+		end))
+		box_is("Room Off during a cure on a second output: the box rests awake, not syncing", box,
+			{ { "execution.hdmiActive", true }, { "execution.mode", "passthrough" } })
+	end
+	RG.settle(c4, box)
+
+	-- The re-seat, the alternative (seat.REMEDY = "reseat", AC110): HDMI 3
+	-- (unplugged, no Composer connection) for a second, then HDMI 1 again; no
+	-- power save at all; the sync stays on.
+	local seat = require("syncbox.seat")
+	seat.REMEDY = "reseat"
+	stuck("for the re-seat")
+	local n, k = #T.history, #log_lines
+	on()
+	local away = AW.until_put(T, c4, box, n, function(b) return b.hdmiSource == "input3" end, 40000)
+	check("the re-seat: the away input, HDMI 3 (unplugged, not connected in Composer)", away ~= nil, RG.put_text(T, n))
+	local healed = RG.until_(c4, box, function()
+		local doc = fb.state(box)
+		return lookup_path(doc, "execution.hdmiSource") == "input1" and lookup_path(doc, "hdmi.videoSyncSupported")
+			== true
+	end, 30000)
+	RG.tick(c4, box, 4000)
+	check("the re-seat: back on HDMI 1 with a picture", healed, RG.put_text(T, n))
+	eq("the re-seat: no power save at all", 0, #AW.puts_where(T, n, function(b) return b.mode == "powersave" end))
+	box_is("the re-seat: the sync went on", box, { { "execution.syncActive", true } })
+	check("the re-seat: Last Action names it", log_holds("re-seated it (via HDMI 3)", k) ~= nil
+		or log_holds("re-seated the input (via HDMI 3)", k) ~= nil, fake.last_action(denv))
+	seat.REMEDY = "cure"
+	off()
+	RG.tick(c4, box, 10000)
+	only_execution("rest awake on a second output", T, first)
+	token_kept(denv, c4, "rest awake on a second output")
+	T:close()
+end)
+
+-- The bridge's put-back and the cure's lamp side (#602, docs/syncbox-awake-
+-- design.md section 10 and 7.6): the real Hue Bridge driver, a Hue Light and
+-- the Sync Box driver in one process, as resync-bridge, with the fake bridge
+-- keeping each lamp's view apart from what it shows (AF10). After A Sync Ends
+-- is Put the lights back: every lamp that streamed gets its last word when
+-- the sync ends (PB1, PB3): its state from before the sync when nothing was
+-- asked, else what was asked last, from Control4 or from Hue, field by field;
+-- run with the event that follows a change to a streaming lamp's view and
+-- without it (N1, AM26), where the restore reads the view first
+-- (entertainment.RESTORE_FETCH). Goodnight and a scene as the sync ends
+-- (PB11, PB13). The cure (7.6, PB7): no lamp put back, the label held; its
+-- start lost (AC115): one resume by the guard, then the put-back.
+suite("awake-bridge", function()
+	local box = CFG.routing.awake_bridge
+	if not box then
+		return skip("rest awake with the bridge", "E2E_ROUTING has no awake_bridge box")
+	end
+	local T, S = BR.start(box)
+	if not T then
+		return
+	end
+	local E = require("fixtures.hue_entertainment")
+	local ent = require("bridge.entertainment") -- the bridge driver's own (loaded last)
+	S.follow, S.hue_streaming, S.view_events = true, false, true
+	local rg_tick = RG.tick
+	-- AW's helpers tick with RG.tick: here every step moves the bridge and the
+	-- light too.
+	RG.tick = function(_, _, ms, every)
+		BR.tick(S, ms, every)
+	end
+	local function body()
+		local c4, denv = S.c4, S.denv
+		local function stop_sync()
+			S.as(S4.command, denv, "Stop Sync", {})
+		end
+		local function start_sync()
+			S.as(S4.command, denv, "Start Sync", {})
+			BR.tick(S, 10000)
+		end
+		local function brightness_of(b)
+			return type(b) == "table" and type(b.dimming) == "table" and math.floor(tonumber(b.dimming.brightness) + 0.5)
+				or nil
+		end
+		-- A lamp's put-back after the n-th PUT: its body's brightness (nil for
+		-- an off), and whether the lamp left the TV's frame.
+		local function put_back(n, key)
+			local count, b = BR.puts_to(S, n, key)
+			return count, b and (b.on and b.on.on == false and "off" or brightness_of(b)), S.output[E.rids[key]] ~= "tv"
+		end
+		local function slider(level)
+			fake.as(S.light, S.light.ReceivedFromProxy, 5001, "SET_BRIGHTNESS_TARGET",
+				{ LIGHT_BRIGHTNESS_TARGET = tostring(level), RATE = "0" })
+			BR.settle(S)
+		end
+		BR.tick(S, 3000)
+		eq("the light follows the TV", SYNCING_LABEL, S.light.Properties["Status"])
+		BR.tick(S, 70000, 5000)
+
+		-- Nothing asked during the sync (AC57): each lamp that streamed gets its
+		-- state from before the sync, though the bridge's view already reads it.
+		local pn, k = #S.puts, #log_lines
+		stop_sync()
+		BR.tick(S, 10000)
+		local before = { tv_strip = 80, tv_left = 60, tv_right = "off", tv_bar = 30, floor = 46 }
+		for _, key in ipairs(E.tv_lamps) do
+			local count, level, left = put_back(pn, key)
+			check("nothing asked: " .. key .. " gets one PUT of its state from before the sync", count == 1
+				and level == before[key] and left, BR.put_urls(S, pn) .. " / " .. tostring(level))
+		end
+		check("nothing asked: the bridge's Last Action", log_holds("Lights put back after the sync: Living Room TV (5 "
+			.. "lamps, their state from before the sync)", k) ~= nil, S.bridge.Properties["Last Action"])
+		local _, strip = BR.puts_to(S, pn, "tv_strip")
+		local points = strip and type(strip.gradient) == "table" and strip.gradient.points or {}
+		check("nothing asked: the gradient strip's put-back carries its gradient points (PB3, N2)", #points == 2
+			and type(points[1].color) == "table" and points[1].color.xy.x == 0.2, json.encode(strip or {}))
+		start_sync()
+
+		-- A Control4 command and a Hue change during the sync (AC61, AC79,
+		-- AC80), the event world: the command goes to the bridge (stream_keeps),
+		-- the lamp keeps following the TV, the light says it is kept; at the end
+		-- both are the lamps' last words.
+		local lm = #S.lc4.calls
+		pn = #S.puts
+		slider(45)
+		BR.hue_change(S, "tv_bar", { brightness = 55 })
+		BR.tick(S, 5000)
+		eq("a command during the sync: the lamp still follows the TV (AF10)", "tv", S.output[E.rids.tv_left])
+		eq("a command during the sync: the light says it is kept (PB6b)", "Kept for after the sync: the lamp follows the "
+			.. "TV while it syncs (Living Room Sync Box)", said(S.lc4, lm, "^Kept for after the sync"))
+		eq("a command during the sync: the light still reads syncing", SYNCING_LABEL, S.light.Properties["Status"])
+		eq("a command during the sync: one PUT to the lamp, the command", 1, (BR.puts_to(S, pn, "tv_left")))
+		pn, k = #S.puts, #log_lines
+		stop_sync()
+		BR.tick(S, 10000)
+		local _, left_level = put_back(pn, "tv_left")
+		local _, bar_level = put_back(pn, "tv_bar")
+		local _, strip_level = put_back(pn, "tv_strip")
+		eq("the event world: tv_left gets the Control4 command (PB1)", 45, left_level)
+		eq("the event world: tv_bar gets the Hue change (PB6)", 55, bar_level)
+		eq("the event world: tv_strip, asked nothing, its state from before", 80, strip_level)
+		check("the event world: the bridge's Last Action says what was asked", log_holds("Lights put back after the "
+			.. "sync: Living Room TV (5 lamps, what was asked during the sync, or their state from before it)", k) ~= nil,
+			S.bridge.Properties["Last Action"])
+		start_sync()
+
+		-- The same with no event for a streaming lamp's view (N1): the restore
+		-- reads the view with one GET first (RESTORE_FETCH).
+		S.view_events = false
+		ent.RESTORE_FETCH = true
+		slider(70)
+		BR.hue_change(S, "tv_bar", { brightness = 65 })
+		BR.tick(S, 5000)
+		local gets = S.light_gets or 0
+		pn = #S.puts
+		stop_sync()
+		BR.tick(S, 10000)
+		check("no event: the restore reads the lights once (RESTORE_FETCH)", (S.light_gets or 0) == gets + 1,
+			(S.light_gets or 0) - gets)
+		_, left_level = put_back(pn, "tv_left")
+		_, bar_level = put_back(pn, "tv_bar")
+		eq("no event: tv_left gets the Control4 command", 70, left_level)
+		eq("no event: tv_bar gets the Hue change", 65, bar_level)
+		ent.RESTORE_FETCH = false
+		S.view_events = true
+		start_sync()
+
+		-- Goodnight (AC60): Room Off and the lights off together. The off is the
+		-- lamp's last word; it is never put back on.
+		pn = #S.puts
+		S.as(director, denv, "OFF")
+		slider(0)
+		BR.tick(S, 12000)
+		local on_again = false
+		for i = pn + 1, #S.puts do
+			local b = json.decode(S.puts[i].data or "") or {}
+			if tostring(S.puts[i].url):find(E.rids.tv_left, 1, true) and type(b.on) == "table" and b.on.on == true then
+				on_again = true
+			end
+		end
+		check("Goodnight: the lamp ends off", type(S.output[E.rids.tv_left]) == "table"
+			and S.output[E.rids.tv_left].on == false, json.encode(S.output[E.rids.tv_left]))
+		check("Goodnight: never put back on", not on_again, BR.put_urls(S, pn))
+		S.as(director, denv, "ON")
+		S.as(director, denv, "SET_INPUT", video_input(1))
+		BR.tick(S, 10000)
+		BR.tick(S, 70000, 5000)
+
+		-- A scene as the sync ends (AC82, PB13): it reaches tv_bar after the
+		-- lamp reads normal; its put-back is dropped, the others go.
+		pn = #S.puts
+		stop_sync()
+		for _ = 1, 10 do
+			BR.tick(S, 1000)
+			if S.hue_streaming == false then
+				break
+			end
+		end
+		BR.hue_change(S, "tv_bar", { on = true, brightness = 20 })
+		local scene_puts = #S.puts
+		BR.tick(S, 10000)
+		eq("a scene as the sync ends: tv_bar's put-back is dropped (PB13)", 0, (BR.puts_to(S, scene_puts, "tv_bar")))
+		eq("a scene as the sync ends: tv_bar shows the scene", 20, type(S.output[E.rids.tv_bar]) == "table"
+			and math.floor((S.output[E.rids.tv_bar].brightness or -1) + 0.5) or nil)
+		check("a scene as the sync ends: the other lamps are put back", (BR.puts_to(S, pn, "tv_strip")) == 1,
+			BR.put_urls(S, pn))
+
+		-- The cure on a stuck start (AC97, AC102, AC103): no lamp put back, the
+		-- light's label held, the box keeping the area through it. Room Off
+		-- first: the box's button below moves it at rest, outside a session.
+		S.as(director, denv, "OFF")
+		BR.tick(S, 15000)
+		fb.event(box, "option", { name = "stuck_input", value = true })
+		AW.asleep_elsewhere(T, c4, box, denv, "with the bridge: asleep on HDMI 2", true)
+		local bm
+		pn, bm = #S.puts, #S.bc4.sent
+		local m = #c4.sent
+		local sleep_index = AW.cured_start(T, c4, box, denv, "with the bridge: an at-risk start", function()
+			S.as(director, denv, "ON")
+			S.as(director, denv, "SET_INPUT", video_input(1))
+		end)
+		check("with the bridge: the cure ran", sleep_index ~= nil)
+		eq("with the bridge: no lamp put back for the cure (PB7)", 0, #S.puts - pn)
+		check("with the bridge: the lamps' device never told the stream ended", not BR.told_not_streaming(S, bm))
+		eq("with the bridge: the light reads syncing after the cure", SYNCING_LABEL, S.light.Properties["Status"])
+		-- From the start's landing (the guard armed) on, never keeping false:
+		-- the cure's stop is kept (7.6).
+		local armed, dropped = false, nil
+		for _, x in ipairs(BR.box_said(S, m, "HUE_SYNCBOX_STATE")) do
+			if x.params.keeping == "true" then
+				armed = true
+			elseif armed and not dropped then
+				dropped = json.encode(x.params)
+			end
+		end
+		check("with the bridge: the box said keeping true all through the cure, once armed", armed and dropped == nil,
+			dropped or "never armed")
+		BR.tick(S, 70000, 5000)
+
+		-- The cure's start lost (AC115): the window closes with no sync; the
+		-- guard says Sync Interrupted and resumes once; that does not land, so
+		-- the box lets the area go and the bridge puts the lamps back.
+		S.as(director, denv, "OFF")
+		BR.tick(S, 15000)
+		AW.asleep_elsewhere(T, c4, box, denv, "with the bridge: asleep on HDMI 2 again", true)
+		local n, e = #T.history, #c4.events_fired
+		S.as(director, denv, "ON")
+		S.as(director, denv, "SET_INPUT", video_input(1))
+		local wake = AW.until_put(T, c4, box, n, AW.is_wake, 40000)
+		check("the cure's start lost: the cure's wake goes out", wake ~= nil, RG.put_text(T, n))
+		pcall(fb.run, box, "fault", "silence --method PUT --path /execution --count 40")
+		pn, bm = #S.puts, #S.bc4.sent
+		local released = false
+		for _ = 1, 60 do
+			BR.tick(S, 1000)
+			if #S.puts > pn then
+				released = true
+				break
+			end
+		end
+		pcall(fb.clear, box, "silence")
+		check("the cure's start lost: the bridge puts the lamps back once the box lets go", released, BR.put_urls(S, pn))
+		eq("the cure's start lost: Sync Interrupted fired once, no Sync Resumed", "13", AW.fired_of(c4, e, { 13, 14 }))
+		check("the cure's start lost: the lamps' device is told the stream ended", BR.told_not_streaming(S, bm))
+		BR.tick(S, 20000)
+		S.as(director, denv, "OFF")
+		BR.tick(S, 15000)
+	end
+	local ok, err = pcall(body)
+	RG.tick = rg_tick
+	ent.RESTORE_FETCH = false
+	if not ok then
+		error(err, 0)
+	end
+	token_kept(S.denv, S.c4, "rest awake with the bridge")
 	T:close()
 end)
 

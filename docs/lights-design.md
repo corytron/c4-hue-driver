@@ -35,6 +35,12 @@ aliases: only the bridge's ten actions answer, and the Hue Light device
 answers none (`docs/hdmi-sync-stage1-design.md` §5.1, §5.3). A light whose
 lamp streams to a Hue entertainment area says so and sends no commands;
 the message fields are under "Messages" below.
+Current (#602, 2026-12-04; [`syncbox-awake-design.md`](syncbox-awake-design.md)
+AD9, PB12): with the Hue Bridge's After A Sync Ends = Put the lights back
+such a light **sends** its commands: the bridge keeps each in its view of
+the lamp and applies the last word when the sync ends; with As Hue decides
+it sends none, as before. The "sends no commands" above is superseded for
+Put the lights back.
 
 ## Roles
 
@@ -113,6 +119,26 @@ streaming lamp either (`lights:is_streaming`); it logs `HUE_SET for
 its full state. A zone or room light's `lamps` and `streaming_lamps` are
 in [`zone-light-design.md`](zone-light-design.md) §5.
 
+Current (#602, 2026-12-04; [`syncbox-awake-design.md`](syncbox-awake-design.md)
+AD9, 10.2 PB5, PB6b, PB12; [`hdmi-sync-contracts.md`](hdmi-sync-contracts.md)
+C7): while `streaming` is "true", `HUE_STATE` also carries `stream_keeps`
+("true"/"false"): "true" while the bridge's After A Sync Ends is `Put the
+lights back`, and the bridge re-sends it to every streaming lamp's device
+when the property changes. While it is "true" the refusal above is
+superseded: a light command **is sent**, the device shows it at once (its
+Status still `Syncing with the TV (<stream_label>)`), and Last Action reads
+`Kept for after the sync: the lamp follows the TV while it syncs
+(<stream_label>)`. The bridge queues `HUE_SET` and `HUE_DIM` for the held
+lamp like any other: a `HUE_SET` carries no ramp time, and a hold or a tap
+ramp goes as its end level at its stop, until AM26 measures what a
+streaming lamp does with them. The command lands in the bridge's view of
+the lamp, and the put-back sends the lamp its last word when the sync
+ends. While `stream_keeps` is "false" (`As Hue decides`), or from a bridge
+before #602 that sends none, the command is refused as above. If AM26
+shows that a command ends a lamp's stream, the bridge keeps the command
+itself instead and applies it at the put-back (PB12-F, the constant
+`entertainment.KEEP_COMMANDS`, off as shipped).
+
 `ExecuteCommand` does not tell the receiver who sent a message, so `rid` is
 in every message and the bridge maps rid → deviceId through its registry.
 
@@ -154,6 +180,10 @@ absent otherwise, kept through updates like every other field;
 `hue_model.STATE_FIELDS` lists it after `online`
 (`docs/hdmi-sync-stage1-design.md` §4.1; the field names in
 `docs/entertainment-areas-research.md` 4.1).
+Current (#602, 2026-12-04; [`syncbox-awake-design.md`](syncbox-awake-design.md)
+PB3, N2): the normalised light also gains `gradient` (its points, at most
+16), `gradient_mode` and `effect`, read only, for the put-back's body;
+`HUE_STATE` is unchanged [assumed: the CLIP v2 shapes, checked with AM26].
 
 Registry, persisted with `C4:PersistSetValue("hue_lights", table)` (tables
 allowed) [verified: API 26.5]: `{ [rid] = { device_id = N, name = "...",

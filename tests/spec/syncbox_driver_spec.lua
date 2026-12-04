@@ -38,11 +38,14 @@ local BOX_ROWS = { "Sync Box", "Model", "Firmware", "Wiring", "Sync", "Inputs", 
 
 -- The store's persisted names (syncbox/store.lua's NAMES), as a box paired
 -- in an earlier life left them.
+-- #602 (docs/syncbox-awake-design.md 3.3): the once-per-install line about
+-- Room Off was said in that earlier life too (its own spec leaves it out).
 local PAIRED = {
 	syncbox_token = F.TOKEN,
 	syncbox_registration_id = F.REGISTRATION_ID,
 	syncbox_box_id = F.BOX_ID,
 	syncbox_address = F.ADDRESS,
+	syncbox_rest_awake = 1,
 }
 
 local lines
@@ -120,20 +123,24 @@ local function load_box(opts)
 	return env, c4, box
 end
 
--- `state` with the box's own input switching off (CEC and hot-plug, as
--- after a click on Let Control4 choose inputs), so a route through it puts
--- nothing on Attention (stage 4 §1.4); the offers' own describe uses the
--- fixtures as they are.
+-- `state` with the box's own automations off (#602, design 4.9: its power
+-- save triggers, its CEC and hot-plug input switching and its auto-sync, as
+-- the driver itself keeps them), so the driver's settings write sends
+-- nothing and says nothing; the box's own settings have their own specs
+-- (below, "#602").
 local function quiet(state)
 	local s = F.copy(state)
 	local b = s.behavior
 	if type(b) == "table" then
-		if b.hpdInputSwitch ~= nil then b.hpdInputSwitch = 0 end
+		for _, key in ipairs({ "inactivePowersave", "cecPowersave", "usbPowersave", "hpdInputSwitch" }) do
+			if b[key] ~= nil then b[key] = 0 end
+		end
 		for n = 1, 4 do
 			local i = b["input" .. n]
 			if type(i) == "table" then
-				i.cecInputSwitch = i.cecInputSwitch ~= nil and 0 or nil
-				i.hpdInputPortSwitch = i.hpdInputPortSwitch ~= nil and 0 or nil
+				for _, key in ipairs({ "cecInputSwitch", "hpdInputPortSwitch", "linkAutoSync" }) do
+					if i[key] ~= nil then i[key] = 0 end
+				end
 			end
 		end
 	end
@@ -460,11 +467,12 @@ describe("Hue Sync Box driver (#534)", function()
 				"Sync Interruptions", "HDMI 1 Sync Mode", "HDMI 2 Sync Mode", "HDMI 3 Sync Mode", "HDMI 4 Sync Mode",
 				"Follow Room", "Source Sync Modes", "Periods", "Day Starts", "Evening Starts", "Night Starts",
 				"Day Intensity", "Evening Intensity", "Night Intensity", "Day Brightness", "Evening Brightness",
-				"Night Brightness", "At Room Off", "When The Source Leaves The Box", "When Sync Ends By Itself" }, names)
+				"Night Brightness", "When Sync Ends By Itself" }, names, "#602 (design 3.2): At Room Off and When The "
+				.. "Source Leaves The Box are gone")
 			assert.same({ "Debug Mode", "Entertainment Area", "HDMI 1 Sync Mode", "HDMI 2 Sync Mode", "HDMI 3 Sync Mode",
 				"HDMI 4 Sync Mode", "Follow Room", "Day Starts", "Evening Starts", "Night Starts", "Day Intensity",
 				"Evening Intensity", "Night Intensity", "Day Brightness", "Evening Brightness", "Night Brightness",
-				"At Room Off", "When The Source Leaves The Box", "When Sync Ends By Itself" }, writable)
+				"When Sync Ends By Itself" }, writable)
 		end)
 
 		it("declares the settings of contracts C1.4 and research §7.2 with their items and defaults (S3 §5; stage 4)",
@@ -479,15 +487,16 @@ describe("Hue Sync Box driver (#534)", function()
 				assert.same({ type = "LIST", items = "Automatic/Video/Game/Music/Do not sync", default = "Automatic" },
 					props["HDMI " .. n .. " Sync Mode"])
 			end
-			assert.same({ type = "LIST", items = "Power save/Stop syncing and keep the picture", default = "Power save" },
-				props["At Room Off"])
-			assert.same({ type = "LIST", items = "Stop syncing and keep the picture/Power save",
-				default = "Stop syncing and keep the picture" }, props["When The Source Leaves The Box"])
+			assert.is_nil(props["At Room Off"], "#602 (design 3.2)")
+			assert.is_nil(props["When The Source Leaves The Box"])
 			assert.same({ type = "DYNAMIC_LIST", items = "" }, props["Follow Room"])
 			assert.equal("STRING", props["Source Sync Modes"].type)
 			-- #586 (docs/syncbox-resync-design.md 8): the Resume Guard's policy, the safe one first.
 			assert.same({ type = "LIST", items = "Resume after an HDMI change only/Resume unless someone stopped it/"
 				.. "Leave it", default = "Resume after an HDMI change only" }, props["When Sync Ends By Itself"])
+			-- #602 (N5): Leave it lets a resync end the sync, and its help says so.
+			local policy = xml():match("<name>When Sync Ends By Itself</name>.-<tooltip>(.-)</tooltip>")
+			assert.truthy(policy:find("Leave it: such a change ends the sync and nothing starts it again", 1, true), policy)
 			assert.equal("STRING", props["Sync Interruptions"].type)
 			-- Contracts C1.4: the periods, and the box's areas.
 			assert.same({ type = "DYNAMIC_LIST", items = "" }, props["Entertainment Area"])
@@ -533,7 +542,9 @@ describe("Hue Sync Box driver (#534)", function()
 					params[#params + 1] = field(p, "name") .. ":" .. field(p, "type") .. range
 						.. (#each(p, "item") > 0 and (":" .. table.concat(each(p, "item"), "/")) or "")
 				end
-				assert.truthy(field(body, "description"):find("NAME", 1, true), field(body, "name"))
+				-- #602 (design 3.4): Power Save's description is the contract's own words.
+				assert.truthy(field(body, "name") == "Power Save" or field(body, "description"):find("NAME", 1, true),
+					field(body, "name"))
 				commands[#commands + 1] = field(body, "sort_order") .. " " .. field(body, "name")
 					.. (#params > 0 and (" (" .. table.concat(params, ", ") .. ")") or "")
 			end
@@ -554,7 +565,11 @@ describe("Hue Sync Box driver (#534)", function()
 				"10 Power Save",
 				"11 Wake",
 				"12 Select HDMI Input (Input:LIST:HDMI 1/HDMI 2/HDMI 3/HDMI 4)",
+				"13 Get Ready",
 			}, commands)
+			-- #602 (design 3.4): kept in its place for old programming, refused.
+			assert.equal("Kept for old programming: does nothing, the box stays awake",
+				xml():match("<name>Power Save</name>%s*<description>(.-)</description>"))
 			local select_input = xml():match("<name>Select HDMI Input</name>%s*<description>(.-)</description>")
 			assert.truthy(select_input:find("room does not follow", 1, true), "its description warns (C1.6)")
 		end)
@@ -568,7 +583,7 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.same({ "1 Sync Started", "2 Sync Stopped", "3 Sync Mode Changed", "4 Intensity Changed",
 				"5 Brightness Changed", "6 HDMI Input Changed", "7 Entertainment Area Changed", "8 Sync Taken Over",
 				"9 Powered On", "10 Power Save", "11 Online", "12 Offline", "13 Sync Interrupted", "14 Sync Resumed",
-				"15 Sync Resume Given Up" }, events)
+				"15 Sync Resume Given Up", "16 Sync Ready", "17 Sync Not Ready" }, events)
 		end)
 
 		it("declares the conditionals of contracts C1.8, each answered by TestCondition", function()
@@ -589,6 +604,7 @@ describe("Hue Sync Box driver (#534)", function()
 				"4 | NUMBER_BRIGHTNESS | NUMBER | Brightness | 0..200",
 				"5 | BOOL_POWERED_ON | BOOL | Powered On | True/False",
 				"6 | BOOL_ONLINE | BOOL | Online | True/False",
+				"7 | BOOL_SYNC_READY | BOOL | Sync Ready | True/False",
 			}, conditionals)
 		end)
 	end)
@@ -650,22 +666,25 @@ describe("Hue Sync Box driver (#534)", function()
 			box:hold_button()
 			c4.advance(1000)
 			assert.equal("Paired with Hue Sync Box (8K) " .. SHORT .. " at " .. F.ADDRESS, fake.last_action(env))
-			-- Stage 4: a box that switches inputs by itself, Control4 routing in line.
-			assert.equal("Video, high, brightness 100 % on Living Room TV; Attention: the box switches inputs by "
-				.. "itself (see Input Switching)", env.Properties["Status"])
+			-- #602 (design 4.9): the box's own automations are the driver's to
+			-- turn off, so a box that switches inputs by itself puts nothing on
+			-- Attention.
+			assert.equal("Video, high, brightness 100 % on Living Room TV", env.Properties["Status"])
 			assert.equal("Online", env.Properties["Online"])
 			assert.equal("Living Room Sync Box", env.Properties["Sync Box"])
 			assert.equal("Hue Play HDMI Sync Box 8K (HSB2)", env.Properties["Model"])
-			assert.equal("2.5.4 (API level 14)", env.Properties["Firmware"])
+			-- #602 (design 4.9): the update hour on the controller's clock.
+			assert.truthy(env.Properties["Firmware"]:match("^2%.5%.4 %(API level 14%); updates at %d%d:%d%d$"),
+				env.Properties["Firmware"])
 			assert.equal(F.BOX_ID, env.Properties["Box ID"])
 			assert.equal(F.ADDRESS, env.Properties["Box Address"])
 			assert.equal("Video, high, brightness 100 % on Living Room TV", env.Properties["Sync"])
 			assert.equal("1 Apple TV (on), 2 PlayStation, 3 HDMI 3, 4 HDMI 4", env.Properties["Inputs"])
 			assert.equal("Hue Bridge 001788fffe123abc, streaming", env.Properties["Bridge Link"])
-			-- Stage 4: on Attention while Control4 routes through the box (S4 §7).
-			assert.equal("Attention: The box switches inputs by itself (HDMI CEC switching on HDMI 1, 2) while "
-				.. "Control4 routes through it: Control4 may show the wrong source (Sync Box Settings: Let Control4 "
-				.. "choose inputs)", env.Properties["Input Switching"])
+			-- #602 (design 4.9): kept off by the driver itself; the first write
+			-- waits for two reads 10 s apart.
+			assert.truthy(env.Properties["Input Switching"]:find("^Kept off by Control4; turning off "),
+				env.Properties["Input Switching"])
 			-- The registration names the device (EC B3) and the app (C2).
 			local post = box:requests_of("POST", "/registrations")
 			assert.equal("c4-hue", post[#post].json.appName)
@@ -1086,6 +1105,9 @@ describe("Hue Sync Box driver (#534)", function()
 		it("routes a source in line: wakes, switches and syncs, then confirms INPUT_OUTPUT_CHANGED after the read",
 			function()
 			local env, c4, box = asleep()
+			-- The PlayStation is on (#602: a source with no signal is a sync with
+			-- no picture, which the seat module cures; its own specs below).
+			box:event("signal", { input = 2, status = "linked" })
 			local before = #puts(box)
 			env.ReceivedFromProxy(5001, "ON", {})
 			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
@@ -1200,15 +1222,23 @@ describe("Hue Sync Box driver (#534)", function()
 		it("tries an input the box did not take 4 times 2 s apart, then says it was not switched", function()
 			local env, c4, box = asleep()
 			box:fault("drop", { method = "PUT", path = "/execution" })
-			local before = #puts(box)
+			-- The route's tries (#602: keep-awake's own wakes, alone, come after
+			-- them; their specs are below).
+			local function tries()
+				local n = 0
+				for _, r in ipairs(puts(box)) do
+					if type(r.json) == "table" and r.json.hdmiSource == "input2" then n = n + 1 end
+				end
+				return n
+			end
 			env.ReceivedFromProxy(5001, "ON", {})
 			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
 			c4.advance(200)
-			assert.equal(before + 1, #puts(box))
+			assert.equal(1, tries())
 			c4.advance(2000)
-			assert.equal(before + 2, #puts(box), "the second try 2 s after the first")
+			assert.equal(2, tries(), "the second try 2 s after the first")
 			c4.advance(30000)
-			assert.equal(before + 4, #puts(box), "4 tries in all")
+			assert.equal(4, tries(), "4 tries in all")
 			assert.truthy(logged("Not switched: the box did not change input"))
 			assert.same({}, notifies(c4, "INPUT_OUTPUT_CHANGED"))
 			assert.same({}, notifies(c4, "ON"))
@@ -1235,12 +1265,16 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.truthy(logged("Not switched: "), "said in Last Action")
 			assert.same({}, notifies(c4, "INPUT_OUTPUT_CHANGED"))
 			assert.same({}, notifies(c4, "ON"))
-			-- The box back: nothing replayed by itself (EC I15: not the old sequence).
+			-- The box back: nothing replayed by itself (EC I15: not the old
+			-- sequence); #602 (design 4.7): a box asleep at the contact is woken,
+			-- alone, after two reads 10 s apart.
 			local before = #puts(box)
 			box:silence(false)
 			c4.advance(60000)
-			assert.equal(before, #puts(box))
-			assert.equal("powersave", ex(box).mode)
+			local sent = puts(box)
+			assert.equal(before + 1, #sent)
+			assert.same({ hdmiActive = true }, sent[#sent].json)
+			assert.same({ "passthrough", false, true }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiActive })
 		end)
 
 		it("switches the input but does not sync while another app streams (code 16, busy)", function()
@@ -1260,8 +1294,10 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.equal(1, refused, "a code 16 is not retried")
 		end)
 
-		it("puts the box in power save at Room Off, or keeps the picture as At Room Off says", function()
+		it("stops syncing and leaves the box awake at Room Off, in either order of OFF and DISCONNECT_OUTPUT "
+			.. "(#602 design 3.1)", function()
 			local env, c4, box = asleep()
+			box:event("signal", { input = 2, status = "linked" })
 			env.ReceivedFromProxy(5001, "ON", {})
 			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
 			c4.advance(3000)
@@ -1270,11 +1306,14 @@ describe("Hue Sync Box driver (#534)", function()
 			env.ReceivedFromProxy(5001, "OFF", {})
 			assert.same({}, notifies(c4, "OFF"), "OFF only once done")
 			c4.advance(3000)
-			assert.equal("powersave", ex(box).mode)
+			assert.same({ "passthrough", false, true }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiActive })
 			assert.equal(1, #notifies(c4, "OFF"))
-			assert.equal("Power save", env.Properties["Status"])
-			-- At Room Off: Stop syncing and keep the picture; OFF before DISCONNECT_OUTPUT.
-			set_property(env, "At Room Off", "Stop syncing and keep the picture")
+			assert.equal("Off (passthrough)", env.Properties["Status"])
+			for _, r in ipairs(puts(box)) do
+				assert.is_not.equal("powersave", r.json.mode, "no PUT asks for power save")
+				assert.is_not.equal(false, r.json.hdmiActive)
+			end
+			-- OFF before DISCONNECT_OUTPUT.
 			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
 			env.ReceivedFromProxy(5001, "ON", {})
 			c4.advance(3000)
@@ -1295,13 +1334,13 @@ describe("Hue Sync Box driver (#534)", function()
 			c4.advance(3000)
 			assert.same({ "passthrough", false, true }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiActive })
 			assert.same({}, notifies(c4, "OFF"), "the room stays on")
-			-- The setting: Power save.
+			-- #602 (design 3.2): no property puts it in power save any more.
 			set_property(env, "When The Source Leaves The Box", "Power save")
 			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
 			c4.advance(3000)
 			env.ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2000", VIDEO = "True" })
 			c4.advance(3000)
-			assert.equal("powersave", ex(box).mode)
+			assert.same({ "passthrough", false, true }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiActive })
 			-- A new route within the wait cancels the leave.
 			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
 			c4.advance(3000)
@@ -1317,7 +1356,9 @@ describe("Hue Sync Box driver (#534)", function()
 			c4.advance(12000)
 			assert.equal("input2", ex(box).hdmiSource)
 			assert.same({}, c4.calls_to("SendToProxy"))
-			assert.equal("", fake.last_action(env))
+			-- #602 (design 4.9): the driver then turns the box's own switching off.
+			assert.truthy(fake.last_action(env):find("^Turned off Living Room Sync Box's own automations"),
+				fake.last_action(env))
 		end)
 
 		it("starts again after a restart in the middle of a route: nothing replayed, the next route works", function()
@@ -1330,9 +1371,12 @@ describe("Hue Sync Box driver (#534)", function()
 			reload(env)
 			box:fault()
 			c4.advance(30000)
-			assert.equal(tried, #puts(box), "the old route is not sent again by itself (EC C14)")
+			-- #602 (design 4.7): only keep-awake's wake, alone, after two reads.
+			local sent = puts(box)
+			assert.equal(tried + 1, #sent, "the old route is not sent again by itself (EC C14)")
+			assert.same({ hdmiActive = true }, sent[#sent].json)
 			assert.same({}, notifies(c4, "INPUT_OUTPUT_CHANGED"))
-			assert.equal("powersave", ex(box).mode)
+			assert.equal("passthrough", ex(box).mode)
 			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
 			c4.advance(3000)
 			assert.same({ "input2", "game", true }, { ex(box).hdmiSource, ex(box).mode, ex(box).syncActive })
@@ -1399,8 +1443,7 @@ describe("Hue Sync Box driver (#534)", function()
 			local env, c4, box = paired()
 			c4.advance(2000)
 			assert.same(IN_LINE, shown(c4))
-			assert.is_nil(c4.property_attribs["At Room Off"], "never hidden")
-			assert.is_nil(c4.property_attribs["When The Source Leaves The Box"], "never hidden")
+			assert.is_nil(c4.property_attribs["When Sync Ends By Itself"], "never hidden")
 			assert.is_nil(logged("wiring changed"), "the first read is no change")
 			-- The Hue Sync app turns ARC bypass on: behind a receiver.
 			box.state.behavior.arcBypassMode = 1
@@ -1410,16 +1453,18 @@ describe("Hue Sync Box driver (#534)", function()
 				.. "and the followed room's source sets the sync mode", fake.last_action(env))
 			assert.equal("behind_receiver", c4.persist.syncbox_wiring)
 			-- Solo mode on: a receiver's second output, the same rows. The room
-			-- followed is off (nothing selected), so At Room Off applies once (W22).
+			-- followed is off (nothing selected), so Room Off applies once (W22):
+			-- since #602 (design 3.1) it stops syncing and the box stays awake.
 			box.state.behavior.soloMode = 1
 			c4.advance(5000)
 			assert.same(ROOM_DRIVEN, shown(c4))
 			assert.truthy(logged("The box's wiring changed to From a receiver's second output (solo mode): the followed "
 				.. "room's power and source drive the box"))
-			assert.equal("The box is now on a receiver's second output; Living Room off: power save", fake.last_action(env))
-			assert.equal("powersave", box.state.execution.mode)
-			-- Back in line (the next read: 30 s in power save); Composer hears it
-			-- again 400 ms and 1.5 s later.
+			assert.equal("The box is now on a receiver's second output; Living Room off: sync stopped",
+				fake.last_action(env))
+			assert.same({ "passthrough", false }, { box.state.execution.mode, box.state.execution.syncActive })
+			-- Back in line (the next read within 30 s); Composer hears it again
+			-- 400 ms and 1.5 s later.
 			box.state.behavior.soloMode, box.state.behavior.arcBypassMode = 0, 0
 			c4.calls = {}
 			c4.advance(31000)
@@ -1604,7 +1649,7 @@ describe("Hue Sync Box driver (#534)", function()
 	end)
 
 	describe("on a receiver's second output (S3 §1; W §4.2)", function()
-		it("follows the room on a receiver's second output: wakes and syncs on a source, power save at Room Off",
+		it("follows the room on a receiver's second output: wakes and syncs on a source, stops syncing at Room Off",
 			function()
 			local env, c4, box = asleep(F.state.HSB2_second_output)
 			local src = add_sources()
@@ -1624,7 +1669,8 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.same({ "music", true }, { ex(box).mode, ex(box).syncActive })
 			room_off()
 			c4.advance(3000)
-			assert.equal("powersave", ex(box).mode, "At Room Off: Power save")
+			-- #602 (design 3.1): Room Off stops syncing; the box stays awake.
+			assert.same({ "passthrough", false, true }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiActive })
 			-- Director routes nothing through the box here; a command is only logged.
 			local before = #puts(box)
 			env.ReceivedFromProxy(5001, "ON", {})
@@ -1634,10 +1680,10 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.same({}, to_av(c4), "nothing to the proxy in this wiring")
 		end)
 
-		it("keeps the picture at Room Off when At Room Off says so", function()
+		it("keeps the picture at Room Off whatever an old At Room Off row held (#602 design 3.2)", function()
 			local env, c4, box = asleep(F.state.HSB2_second_output)
 			local src = add_sources()
-			set_property(env, "At Room Off", "Stop syncing and keep the picture")
+			set_property(env, "At Room Off", "Power save")
 			c4.advance(2000)
 			watch(src.apple)
 			c4.advance(3000)
@@ -1650,6 +1696,8 @@ describe("Hue Sync Box driver (#534)", function()
 			local env, c4, box = asleep(F.state.HSB2_second_output)
 			local src = add_sources()
 			local receiver = connect_receiver(c4, src)
+			-- Composer's connections bring OnPIP: what is upstream is read again.
+			env.OnSystemEvent("<OnPIP/>")
 			c4.advance(2000)
 			fake.room_variable(ROOM, 1008, "<id>" .. src.ps5 .. "</id><id>" .. receiver .. "</id>")
 			watch(src.ps5)
@@ -1811,6 +1859,7 @@ describe("Hue Sync Box driver (#534)", function()
 		it("hands the box from Director to the followed room when solo mode comes on, applying the room once",
 			function()
 			local env, c4, box = asleep()
+			box:event("signal", { input = 2, status = "linked" })
 			local src = add_sources()
 			env.ReceivedFromProxy(5001, "ON", {})
 			env.ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True" })
@@ -1972,17 +2021,19 @@ describe("Hue Sync Box driver (#534)", function()
 	local VIDEO_1 = { INPUT = "1000", OUTPUT = "2000", AUDIO = "False", VIDEO = "True" }
 
 	describe("programming (S4 §1.1, §3; C1.6 to C1.9)", function()
-		it("adds the ten variables in C1.9's order in OnDriverInit, and takes the first read as a baseline", function()
+		it("adds the eleven variables in C1.9's order in OnDriverInit, and takes the first read as a baseline",
+			function()
 			local added
 			local env, c4 = paired(nil, { before_late = function(_, c) added = { unpack(c.variable_names) } end })
-			-- The tenth, SYNC_INTERRUPTED, is the Resume Guard's (#586), never persisted.
+			-- The tenth, SYNC_INTERRUPTED, is the Resume Guard's (#586), the
+			-- eleventh, SYNC_READY, #602's (design 5.4); neither is persisted.
 			assert.same({ "SYNC_ACTIVE", "SYNC_MODE", "INTENSITY", "BRIGHTNESS", "HDMI_INPUT", "HDMI_INPUT_NAME",
-				"ENTERTAINMENT_AREA", "POWER", "ONLINE", "SYNC_INTERRUPTED" }, added)
+				"ENTERTAINMENT_AREA", "POWER", "ONLINE", "SYNC_INTERRUPTED", "SYNC_READY" }, added)
 			c4.advance(2000)
-			assert.same({ "1", "video", "high", "100", "1", "Apple TV", "Living Room TV", "on", "1", "0" }, {
+			assert.same({ "1", "video", "high", "100", "1", "Apple TV", "Living Room TV", "on", "1", "0", "1" }, {
 				var(c4, "SYNC_ACTIVE"), var(c4, "SYNC_MODE"), var(c4, "INTENSITY"), var(c4, "BRIGHTNESS"),
 				var(c4, "HDMI_INPUT"), var(c4, "HDMI_INPUT_NAME"), var(c4, "ENTERTAINMENT_AREA"), var(c4, "POWER"),
-				var(c4, "ONLINE"), var(c4, "SYNC_INTERRUPTED") })
+				var(c4, "ONLINE"), var(c4, "SYNC_INTERRUPTED"), var(c4, "SYNC_READY") })
 			assert.same({}, c4.events_fired, "no event for a value never known before (design 5.5)")
 			assert.is_nil(env.Properties["Last Action"]:find("Sync", 1, true))
 		end)
@@ -2049,18 +2100,23 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.same({}, notifies(c4, "INPUT_OUTPUT_CHANGED"))
 			assert.equal("2", var(c4, "HDMI_INPUT"))
 			assert.equal("PlayStation", var(c4, "HDMI_INPUT_NAME"))
-			-- Power Save and Wake.
+			-- #602 (design 3.4): Power Save is refused, sends nothing and says so;
+			-- Wake wakes an awake box to no change.
 			c4.events_fired = {}
+			local sent = #puts(box)
 			env.ExecuteCommand("Power Save", {})
 			c4.advance(3000)
-			assert.equal("powersave", ex(box).mode)
-			assert.equal("powersave", var(c4, "POWER"))
-			assert.truthy(table.concat(c4.events_fired, ","):find("10", 1, true))
+			assert.equal(sent, #puts(box), "nothing sent")
+			assert.equal("game", ex(box).mode)
+			assert.equal("on", var(c4, "POWER"))
+			assert.equal("Not done: Living Room Sync Box stays awake; the driver no longer lets it rest in power save "
+				.. "(#602)", fake.last_action(env))
+			assert.truthy(logged("Power Save refused"), "logged at warning level for the dealer")
 			env.ExecuteCommand("Wake", {})
 			c4.advance(3000)
 			assert.is_true(ex(box).hdmiActive)
 			assert.equal("on", var(c4, "POWER"))
-			assert.truthy(table.concat(c4.events_fired, ","):find("9", 1, true))
+			assert.is_nil(table.concat(c4.events_fired, ","):find("10", 1, true), "no Power Save event")
 		end)
 
 		it("answers the conditionals of C1.8 from the variables", function()
@@ -2171,7 +2227,10 @@ describe("Hue Sync Box driver (#534)", function()
 			local env, c4, box = asleep(nil, { now = start })
 			local before = #puts(box)
 			c4.advance(3 * 60000)
-			assert.equal(before, #puts(box), "nothing written at 22:00 to a box in power save")
+			-- #602 (design 4.7): keep-awake wakes it, alone; the period writes nothing.
+			local sent = puts(box)
+			assert.equal(before + 1, #sent, "nothing written at 22:00 to a box that does not sync")
+			assert.same({ hdmiActive = true }, sent[#sent].json)
 			assert.truthy(env.Properties["Periods"]:find("^Night until 07:00"), env.Properties["Periods"])
 			set_property(env, "Day Starts", "7 o'clock")
 			assert.equal("Day Starts: \"7 o'clock\" is not a 24-hour time like 07:00; 07:00 is used",
@@ -2204,31 +2263,42 @@ describe("Hue Sync Box driver (#534)", function()
 	end)
 
 	describe("Sync Box Settings and Input Switching (S4 §1.4; design 5.4, O4, O18)", function()
-		it("puts the box's own input switching on Attention while Control4 routes through it, and turns it off and "
-			.. "back on only by a click", function()
+		-- #602 (design 4.9, 4.10, AC1, AC65): the box's own automations are the
+		-- driver's to keep off, with no click: one PUT /behavior at the same two
+		-- reads 10 s apart as keep-awake's contact, the record kept first, a key
+		-- turned back on written 0 again at the next read; the two input-switching
+		-- choices are gone from Sync Box Settings.
+		it("turns the box's own automations off by itself after two reads, and again when one comes back on",
+			function()
 			local env, c4, box = paired(nil, { switching = true })
 			c4.advance(2000)
-			assert.truthy(env.Properties["Status"]:find("; Attention: the box switches inputs by itself (see Input "
-				.. "Switching)", 1, true), env.Properties["Status"])
-			assert.truthy(env.Properties["Input Switching"]:find("^Attention: The box switches inputs by itself"),
-				env.Properties["Input Switching"])
-			assert.same({}, box:requests_of("PUT", "/behavior"), "never by itself")
-			local list = env.SyncBoxSettingsList()
-			assert.equal("inputs:control4", list[1].value)
-			assert.truthy(list[1].text:find("^Let Control4 choose inputs"), list[1].text)
-			assert.equal("inputs:restore", list[2].value)
-			action(env, "Sync Box Settings", { What = "inputs:control4" })
-			c4.advance(3000)
-			assert.equal(1, #box:requests_of("PUT", "/behavior"))
-			local b = box.state.behavior
-			assert.same({ 0, 0, 0 }, { b.input1.cecInputSwitch, b.input2.cecInputSwitch, b.cecPowersave })
+			assert.same({}, box:requests_of("PUT", "/behavior"), "not at the first read")
 			assert.is_nil(env.Properties["Status"]:find("Attention", 1, true), env.Properties["Status"])
-			assert.truthy(env.Properties["Input Switching"]:find("^None: turned off from Control4"),
+			c4.advance(12000)
+			local sent = box:requests_of("PUT", "/behavior")
+			assert.equal(1, #sent, "one PUT once two reads 10 s apart came")
+			local b = box.state.behavior
+			assert.same({ 0, 0, 0, 0, 0 }, { b.input1.cecInputSwitch, b.input2.cecInputSwitch, b.cecPowersave,
+				b.inactivePowersave, b.input1.linkAutoSync })
+			assert.is_nil(sent[1].json.soloMode, "the wiring keys stay a click")
+			assert.is_nil(sent[1].json.arcBypassMode)
+			assert.equal("Turned off Living Room Sync Box's own automations so Control4 decides: idle power save "
+				.. "(20 min), CEC power save, auto-sync on HDMI 1, CEC switching on HDMI 1 and 2 (#602)",
+				fake.last_action(env))
+			assert.equal(F.BOX_ID, c4.persist.syncbox_box_own.box_id, "the box's own values recorded first")
+			assert.equal(20, c4.persist.syncbox_box_own.values.inactivePowersave)
+			assert.truthy(env.Properties["Input Switching"]:find("^Kept off by Control4"),
 				env.Properties["Input Switching"])
-			action(env, "Sync Box Settings", { What = "inputs:restore" })
-			c4.advance(3000)
-			assert.same({ 1, 1, 1 }, { b.input1.cecInputSwitch, b.input2.cecInputSwitch, b.cecPowersave })
-			assert.truthy(env.Properties["Status"]:find("Attention", 1, true))
+			for _, item in ipairs(env.SyncBoxSettingsList()) do
+				assert.is_nil(item.value:find("^inputs:"), "Let Control4 choose inputs and its Restore are gone")
+			end
+			-- The Hue Sync app turns auto-sync back on: off again at the next read.
+			box:event("app_behavior", { body = { input1 = { linkAutoSync = 1 } } })
+			c4.advance(6000)
+			assert.equal(2, #box:requests_of("PUT", "/behavior"))
+			assert.equal(0, b.input1.linkAutoSync)
+			assert.truthy(fake.last_action(env):find("auto%-sync on HDMI 1 off again"), fake.last_action(env))
+			assert.is_nil(env.Properties["Status"]:find("Attention", 1, true), env.Properties["Status"])
 		end)
 
 		it("puts nothing on Attention on a receiver's second output, and asks for a pick or a pairing first",
@@ -2318,7 +2388,8 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.same({}, box:requests_of("PUT", "/device"))
 			local values = {}
 			for _, item in ipairs(env.SyncBoxSettingsList()) do values[#values + 1] = item.value end
-			assert.same({ "inputs:control4", "inputs:restore" }, { values[1], values[2] })
+			-- #602 (design 4.9): the input-switching choices are gone; the wiring's stay.
+			assert.same({ "wiring:behind_receiver", "wiring:second_output" }, { values[1], values[2] })
 			assert.same({ "name:to_box", "name:to_device" }, { values[#values - 1], values[#values] },
 				"the names' choices after the offers'")
 			action(env, "Sync Box Settings", { What = "name:to_device" })
@@ -2380,8 +2451,8 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.equal("Not syncing: Den Sync Box syncs to Living Room TV, and two sync boxes of this project never "
 				.. "take a stream from each other", fake.last_action(env))
 			assert.is_false(ex(box).syncActive)
-			assert.same({ 9, 6 }, c4.events_fired, "Powered On and HDMI Input Changed (the picture switched); no Sync "
-				.. "Started, no Sync Taken Over")
+			assert.same({ 9, 6, 16 }, c4.events_fired, "Powered On, HDMI Input Changed (the picture switched) and "
+				.. "Sync Ready (#602 design 5.4: awake, a busy link counts); no Sync Started, no Sync Taken Over")
 		end)
 
 		it("says why when the bridge does not stop the stream, or does not answer", function()
@@ -2481,6 +2552,9 @@ describe("Hue Sync Box driver (#534)", function()
 			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
 			c4.advance(3000)
 			assert.same({ "input1", "video", true }, { ex(box).hdmiSource, ex(box).mode, ex(box).syncActive })
+			-- #602 (design 5.4): Sync Ready settles on two reads 2 s apart.
+			c4.advance(2000)
+			assert.equal("1", var(c4, "SYNC_READY"))
 			c4.events_fired, c4.calls, c4.sent = {}, {}, {}
 			return env, c4, box
 		end
@@ -2580,7 +2654,7 @@ describe("Hue Sync Box driver (#534)", function()
 			c4.advance(2500)
 			env.ReceivedFromProxy(5001, "OFF", {})
 			c4.advance(60000)
-			assert.equal("powersave", ex(box).mode, "At Room Off: Power save")
+			assert.same({ "passthrough", false }, { ex(box).mode, ex(box).syncActive }, "Room Off stops syncing (#602)")
 			assert.same({}, guard_puts(box, before))
 			assert.same({}, starts(box, before))
 			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
@@ -2611,10 +2685,11 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.same({ "false" }, keepings(c4), "let go at once")
 			assert.equal("Off (When Sync Ends By Itself: Leave it)", env.Properties["Sync Interruptions"])
 			assert.is_nil(fake.last_action(env):find("Not resumed", 1, true), "a property's change says nothing more")
-			-- Five-second reads again, not the guard's two.
+			-- Five-second reads again, not the guard's two (and #602's one
+			-- confirming read of the contact, 10 s after the driver's first, 4.7).
 			local reads = #box:requests_of("GET", "")
 			c4.advance(10000)
-			assert.equal(reads + 2, #box:requests_of("GET", ""))
+			assert.equal(reads + 3, #box:requests_of("GET", ""))
 			box:event("resync", { input = 1, down_ms = 3000, specs = DV })
 			c4.advance(5000)
 			assert.equal("0", var(c4, "SYNC_ACTIVE"))
@@ -2872,7 +2947,7 @@ describe("Hue Sync Box driver (#534)", function()
 			c4.advance(2500)
 			room_off()
 			c4.advance(60000)
-			assert.equal("powersave", ex(box).mode)
+			assert.same({ "passthrough", false }, { ex(box).mode, ex(box).syncActive })
 			assert.same({}, guard_puts(box, before))
 			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
 		end)
@@ -3138,6 +3213,523 @@ describe("Hue Sync Box driver (#534)", function()
 				package.preload[name], package.loaded[name] = nil, nil
 			end
 			assert(ok, err)
+		end)
+	end)
+
+	-- #602 (docs/syncbox-awake-design.md, "A" below; its 16.3 coordinator
+	-- specs): the box rests awake, keep-awake, the box's own settings, the seat
+	-- module's cure, put-back and plan stop, wired through the driver.
+	describe("#602: the box rests awake (A)", function()
+		local VIDEO_1_ = { INPUT = "1000", OUTPUT = "2000", AUDIO = "False", VIDEO = "True" }
+		local VIDEO_2_ = { INPUT = "1001", OUTPUT = "2000", AUDIO = "False", VIDEO = "True" }
+
+		-- The bridge's STATE and HELLO messages' keeping flags, in order.
+		local function keepings(c4)
+			local out = {}
+			for _, m in ipairs(to_bridge(c4)) do
+				if m[1] == "HUE_SYNCBOX_STATE" or m[1] == "HUE_SYNCBOX_HELLO" then
+					out[#out + 1] = tostring(m[2].keeping)
+				end
+			end
+			return out
+		end
+
+		-- AR1, AR2: a power save only as the cure's sleep, each followed by the
+		-- cure's wake alone; every wake of the driver's own alone.
+		local function only_cure_sleeps(box)
+			local sent = puts(box)
+			for i, r in ipairs(sent) do
+				local j = r.json or {}
+				assert.is_not.equal(false, j.hdmiActive, "never hdmiActive false")
+				if j.mode == "powersave" then
+					assert.same({ mode = "powersave" }, j, "the cure's sleep alone")
+					local nxt = sent[i + 1] and sent[i + 1].json
+					assert.same({ hdmiActive = true }, nxt, "the cure's wake next, alone")
+				end
+			end
+		end
+
+		-- A box awake on HDMI 1, its Apple TV playing, and the HDMI 2 source
+		-- playing too; with `stuck`, the fake's SB132 stuck input (AF18). The
+		-- Hue Sync app puts it in power save and keep-awake wakes it (on HDMI 1,
+		-- where it slept), so HDMI 2 is at risk (A 5.3).
+		local function woke_on_1(stuck, extra)
+			local opts = { bind = true }
+			for k, v in pairs(extra or {}) do opts[k] = v end
+			local env, c4, box = paired(nil, opts)
+			if stuck then box:event("option", { name = "stuck_input", value = true }) end
+			box:event("signal", { input = 2, status = "linked" })
+			c4.advance(15000)
+			box:event("app_power", { state = "off" })
+			c4.advance(30000)
+			assert.same({ "passthrough", true, "input1" }, { ex(box).mode, ex(box).hdmiActive, ex(box).hdmiSource })
+			c4.events_fired, c4.sent = {}, {}
+			return env, c4, box
+		end
+
+		it("drops At Room Off and When The Source Leaves The Box: no rows, and an old stored Power save changes "
+			.. "nothing (3.1, 3.2)", function()
+			local file = assert(io.open("src/hue_syncbox/driver.xml"))
+			local xml = file:read("*a")
+			file:close()
+			assert.is_nil(xml:find("<name>At Room Off</name>", 1, true))
+			assert.is_nil(xml:find("<name>When The Source Leaves The Box</name>", 1, true))
+			local env, c4, box = paired()
+			set_property(env, "At Room Off", "Power save")
+			set_property(env, "When The Source Leaves The Box", "Power save")
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1_)
+			c4.advance(3000)
+			env.ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2000", VIDEO = "True" })
+			c4.advance(3000)
+			assert.same({ "passthrough", false, true }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiActive })
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1_)
+			c4.advance(3000)
+			env.ReceivedFromProxy(5001, "OFF", {})
+			c4.advance(3000)
+			assert.same({ "passthrough", false, true }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiActive })
+			assert.equal(1, #notifies(c4, "OFF"))
+			only_cure_sleeps(box)
+		end)
+
+		it("stops syncing at Room Off behind a receiver too, and the box stays awake (3.1)", function()
+			local env, c4, box = paired(F.state.HSB2_behind_receiver)
+			c4.advance(2000)
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1_)
+			c4.advance(3000)
+			assert.is_true(ex(box).syncActive)
+			env.ReceivedFromProxy(5001, "OFF", {})
+			c4.advance(3000)
+			assert.same({ "passthrough", false, true }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiActive })
+			only_cure_sleeps(box)
+		end)
+
+		it("wakes a box asleep at the driver's start after two reads 10 s apart, alone, and says why (4.3, 4.7, "
+			.. "4.10)", function()
+			local env, c4, box = asleep()
+			c4.advance(8000)
+			assert.equal(0, #puts(box), "not at the first read")
+			assert.equal("Waking the box from power save", env.Properties["Status"])
+			c4.advance(3000)
+			local sent = puts(box)
+			assert.equal(1, #sent)
+			assert.same({ hdmiActive = true }, sent[1].json, "the wake alone: no input, no mode, no sync")
+			c4.advance(2000)
+			assert.same({ "passthrough", true, false }, { ex(box).mode, ex(box).hdmiActive, ex(box).syncActive })
+			assert.equal("Woke the sync box from power save (it slept while the controller restarted)",
+				fake.last_action(env))
+			assert.equal("on", var(c4, "POWER"))
+		end)
+
+		it("says once after the update that Room Off now leaves the box awake, for a box asleep then (3.3, AC6)",
+			function()
+			local s = quiet(F.state.HSB2)
+			s.execution.mode, s.execution.syncActive, s.execution.hdmiActive = "powersave", false, false
+			local persist = {}
+			for k, v in pairs(PAIRED) do persist[k] = v end
+			persist.syncbox_rest_awake = nil
+			local env, c4 = load_box({ persist = persist, box = { state = s,
+				registrations = { [F.REGISTRATION_ID] = F.TOKEN } } })
+			c4.advance(1000)
+			assert.equal("At Room Off: the box now stays awake and only stops syncing (#602)", fake.last_action(env))
+			assert.is_not_nil(c4.persist.syncbox_rest_awake)
+			capture()
+			reload(env)
+			c4.advance(1000)
+			assert.is_nil(logged("At Room Off: the box now stays awake"), "once")
+		end)
+
+		it("puts the box's own settings back at Forget Pairing, read back, before the registration goes (4.9, "
+			.. "4.10, AC68)", function()
+			local env, c4, box = paired(nil, { switching = true })
+			c4.advance(14000)
+			assert.equal(1, #box:requests_of("PUT", "/behavior"))
+			assert.equal(0, box.state.behavior.cecPowersave)
+			local n = #box.requests
+			action(env, "Forget Pairing", { Confirm = "Yes" })
+			c4.advance(3000)
+			local order = {}
+			for i = n + 1, #box.requests do
+				local r = box.requests[i]
+				order[#order + 1] = r.method .. " " .. tostring(r.resource)
+			end
+			local put, get, delete
+			for i, line in ipairs(order) do
+				if line == "PUT /behavior" then put = put or i end
+				if line == "GET /behavior" then get = get or i end
+				if line:find("^DELETE /registrations/") then delete = delete or i end
+			end
+			assert.truthy(put and get and delete and put < get and get < delete, table.concat(order, ", "))
+			local b = box.state.behavior
+			assert.same({ 1, 20, 1, 1, 1 }, { b.cecPowersave, b.inactivePowersave, b.input1.linkAutoSync,
+				b.input1.cecInputSwitch, b.input2.cecInputSwitch })
+			assert.truthy(fake.last_action(env):find("^Forgot the pairing with Hue Sync Box %(8K%) #4E5F: put back its own "
+				.. "settings %(.*%); its registration on the box is removed$"), fake.last_action(env))
+		end)
+
+		it("sends the box's own settings back once when the device is deleted, and OnDriverDestroyed does not "
+			.. "cancel it, a read in flight or not (4.9, AC67, AC95)", function()
+			for _, in_flight in ipairs({ false, true }) do
+				local env, c4, box = paired(nil, { switching = true })
+				c4.advance(14000)
+				assert.equal(0, box.state.behavior.cecPowersave)
+				if in_flight then
+					box:defer(true)
+					c4.advance(6000)
+					assert.truthy(#box.pending >= 1, "a read waits for its answer")
+				end
+				env.OnDriverRemovedFromProject()
+				env.OnDriverDestroyed()
+				if in_flight then
+					box:defer(false)
+					box:answer()
+				end
+				c4.advance(10000)
+				local b = box.state.behavior
+				assert.same({ 1, 20, 1 }, { b.cecPowersave, b.inactivePowersave, b.input1.linkAutoSync },
+					in_flight and "with a read in flight" or "at rest")
+				assert.equal(0, #box:requests_of("DELETE"), "the registration stays (EC C4)")
+			end
+		end)
+
+		it("cancels keep-awake's wake that no PUT carried yet for a Control4 write, whose own start wakes the box "
+			.. "(4.3, 7.5)", function()
+			local env, c4, box = asleep(nil, { bind = true })
+			c4.advance(5000)
+			box:defer(true)
+			c4.advance(6000)
+			box:answer(1) -- the contact's second read: keep-awake queues its wake
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1_)
+			box:defer(false)
+			box:answer()
+			c4.advance(5000)
+			local sent = puts(box)
+			assert.equal(1, #sent, "the wake never went")
+			assert.is_true(sent[1].json.hdmiActive)
+			assert.is_nil(sent[1].json.hdmiSource, "the box slept on HDMI 1: no selection (5.2)")
+			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
+			assert.is_nil(fake.last_action(env):find("Woke the sync box", 1, true), fake.last_action(env))
+		end)
+
+		it("raises Sync Ready on two reads 2 s apart, and Sync Not Ready for a sleep outside Control4 (5.4, 5.5)",
+			function()
+			local env, c4, box = paired(nil, { bind = true })
+			c4.advance(2000)
+			assert.equal("1", var(c4, "SYNC_READY"), "the first read is a baseline")
+			assert.same({}, c4.events_fired)
+			box:event("app_power", { state = "off" })
+			c4.advance(8000)
+			assert.equal("0", var(c4, "SYNC_READY"))
+			assert.truthy(call_at(c4, "SetVariable", "SYNC_READY") < call_at(c4, "FireEventByID", 17))
+			c4.advance(30000)
+			assert.equal("1", var(c4, "SYNC_READY"), "woken again")
+			local fired = table.concat(c4.events_fired, ",")
+			assert.truthy(fired:find("17", 1, true) and fired:find("16", 1, true), fired)
+			assert.is_true(env.TestCondition("BOOL_SYNC_READY", { VALUE = "True" }))
+		end)
+
+		it("gets the box ready on Get Ready: the wake alone, then Control4's input, no sync (5.4)", function()
+			local env, c4, box = asleep(F.state.HSB2_second_output, { bind = true })
+			local src = add_sources()
+			local receiver = fake.add_device(4101, { name = "AV Receiver", driver = "receiver_ip.c4z", proxy = "receiver" })
+			c4:Bind(receiver, 2000, BOX_PROXY, 1001, "HDMI")
+			c4:Bind(src.apple, 2000, receiver, 1000, "HDMI")
+			env.OnSystemEvent("<OnPIP/>")
+			c4.advance(2000)
+			env.ExecuteCommand("Get Ready", {})
+			assert.equal("Getting the sync box ready on HDMI 2", fake.last_action(env))
+			c4.advance(5000)
+			local sent = puts(box)
+			assert.same({ hdmiActive = true }, sent[1].json, "the wake alone first (AR2)")
+			assert.same({ hdmiSource = "input2" }, sent[2].json, "then Control4's input, after the read")
+			assert.same({ "passthrough", false, "input2" }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiSource })
+		end)
+
+		it("puts back an input someone else selects during a session, in one line with the guard's (8.2)", function()
+			local env, c4, box = paired(nil, { bind = true, debug = true })
+			box:event("signal", { input = 2, status = "linked" })
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1_)
+			c4.advance(15000)
+			capture()
+			local before = #puts(box)
+			assert.is_true(box:event("button_press"))
+			c4.advance(8000)
+			local sent = puts(box)
+			assert.equal(before + 1, #sent)
+			assert.same({ hdmiSource = "input1" }, sent[#sent].json)
+			assert.same({ "input1", true }, { ex(box).hdmiSource, ex(box).syncActive })
+			assert.equal("The box was moved to HDMI 2 outside Control4; put it back on HDMI 1", fake.last_action(env))
+			-- The guard's own release line is logged, never said (one line for the pair).
+			assert.truthy(logged("Not resumed: the box switched to another input (the input goes back to Control4's)"))
+			for _, line in ipairs(lines) do
+				assert.is_nil(line:find("Not resumed: the box switched to another input$"), line)
+			end
+		end)
+
+		it("stops a sync Control4 did not ask for while the room is off, and never one Control4 started (8.4)",
+			function()
+			local env, c4, box = paired(nil, { bind = true })
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1_)
+			c4.advance(15000)
+			env.ReceivedFromProxy(5001, "OFF", {})
+			c4.advance(5000)
+			local before = #puts(box)
+			box.state.execution.syncActive, box.state.execution.mode = true, "video" -- the box's own start
+			c4.advance(70000)
+			local sent = puts(box)
+			assert.equal(before + 1, #sent)
+			assert.same({ syncActive = false }, sent[#sent].json)
+			assert.equal("Stopped a sync Control4 did not ask for (the room is off; it started by itself on HDMI 1)",
+				fake.last_action(env))
+			-- Control4's own start, the room still off: kept.
+			env.ExecuteCommand("Toggle Sync", {})
+			c4.advance(70000)
+			assert.is_true(ex(box).syncActive)
+			sent = puts(box)
+			assert.is_not.same({ syncActive = false }, sent[#sent].json)
+		end)
+
+		it("reads every 60 s at rest and every 5 s in a session (4.8)", function()
+			local s = quiet(F.state.HSB2)
+			s.execution.mode, s.execution.syncActive = "passthrough", false
+			local env, c4, box = paired(s)
+			c4.advance(15000)
+			local n = #box:requests_of("GET", "")
+			c4.advance(120000)
+			local at_rest = #box:requests_of("GET", "") - n
+			assert.truthy(at_rest >= 2 and at_rest <= 3, "60 s at rest: " .. at_rest)
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1_)
+			c4.advance(40000)
+			n = #box:requests_of("GET", "")
+			c4.advance(20000)
+			assert.truthy(#box:requests_of("GET", "") - n >= 4, "a session reads often")
+		end)
+
+		it("cures a sync with no picture after a start into an input at risk: no event, Ready and the view held, "
+			.. "the bridge's keep, power save only as the cure's sleep (5.3, 7.4 to 7.6, R7)", function()
+			local env, c4, box = woke_on_1(true)
+			assert.equal("1", var(c4, "SYNC_READY"))
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2_)
+			c4.advance(3000)
+			assert.same({ 1, 3, 6 }, c4.events_fired, "the route's own events")
+			local kept_from = #keepings(c4)
+			local curing = false
+			for _ = 1, 30 do
+				c4.advance(1000)
+				curing = curing or env.Properties["Status"] == "Game, high, brightness 100 % on Living Room TV; no picture "
+					.. "on HDMI 2: waking the box again on it"
+			end
+			assert.is_true(curing, "Status while the cure runs (6.4)")
+			assert.same({ 1, 3, 6 }, c4.events_fired, "nothing fired for the cure (7.5)")
+			assert.equal("1", var(c4, "SYNC_READY"), "Ready unmoved")
+			assert.equal("1", var(c4, "SYNC_ACTIVE"))
+			assert.equal("on", var(c4, "POWER"))
+			for i = kept_from + 1, #keepings(c4) do
+				assert.equal("true", keepings(c4)[i], "keeping through the cure (7.6)")
+			end
+			assert.truthy(fake.last_action(env):find("^HDMI 2 was selected after the box woke on HDMI 1 and had no "
+				.. "picture for 10 s: put the box in power save for %d s and woke it on HDMI 2; picture back after %d+ s$"),
+				fake.last_action(env))
+			assert.same({ "game", true, "input2" }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiSource })
+			assert.is_nil(env.Properties["Status"]:find("no picture", 1, true), env.Properties["Status"])
+			only_cure_sleeps(box)
+			local sleeps = 0
+			for _, r in ipairs(puts(box)) do
+				if r.json.mode == "powersave" then sleeps = sleeps + 1 end
+			end
+			assert.equal(1, sleeps)
+		end)
+
+		it("folds a brightness press inside the cure into the cure's start (7.4 step 10, AC112)", function()
+			local env, c4, box = woke_on_1(true)
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2_)
+			local slept = false
+			for _ = 1, 120 do
+				c4.advance(500)
+				for _, r in ipairs(puts(box)) do
+					if r.json.mode == "powersave" then slept = true end
+				end
+				if slept then break end
+			end
+			assert.is_true(slept, "the cure's sleep went")
+			local before = #puts(box)
+			env.ReceivedFromProxy(5003, "SELECT", {}) -- Sync Brighter
+			c4.advance(200)
+			assert.equal(before, #puts(box), "kept for the cure's start, not sent")
+			for _ = 1, 30 do c4.advance(1000) end
+			local start
+			for i = before + 1, #puts(box) do
+				if puts(box)[i].json.syncActive == true then start = puts(box)[i].json end
+			end
+			assert.same({ "game", true, 110 }, { start and start.mode, start and start.syncActive, start and start.brightness })
+			assert.equal(110, ex(box).brightness)
+			only_cure_sleeps(box)
+		end)
+
+		-- The cure's sleep PUT just answered, no read since: the moment a Control4
+		-- write would merge with it in the queue (7.4 step 10).
+		local function to_cure_sleep(env, c4, box)
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2_)
+			for _ = 1, 600 do
+				c4.advance(100)
+				for i, r in ipairs(puts(box)) do
+					if r.json.mode == "powersave" then
+						return i
+					end
+				end
+			end
+			error("the cure's sleep never went")
+		end
+
+		it("in line, Room Off during the cure's sleep stops syncing in a PUT of its own: the sleep is never sent "
+			.. "again with it, and R5 holds the wake (AR1, 7.4 step 10, AC100)", function()
+			local env, c4, box = woke_on_1(true)
+			local at = to_cure_sleep(env, c4, box)
+			env.ReceivedFromProxy(5001, "OFF", {})
+			for _ = 1, 30 do c4.advance(1000) end
+			local sent = puts(box)
+			local after = {}
+			for i = at + 1, #sent do
+				after[#after + 1] = sent[i].json
+				assert.is_nil(sent[i].json.mode == "powersave" and sent[i].json or nil, "no second power save")
+			end
+			assert.same({ syncActive = false }, after[1], "Room Off's stop alone")
+			for _, j in ipairs(after) do
+				assert.is_not.equal(true, j.hdmiActive, "no wake after Room Off in line (R5)")
+			end
+			assert.equal("powersave", ex(box).mode, "the box stays asleep until the next start through it")
+		end)
+
+		it("in line, a zap during the cure's sleep sends the cure's wake alone first, then Control4's input "
+			.. "(7.4 step 10, AR2, AF18)", function()
+			local env, c4, box = woke_on_1(true)
+			local at = to_cure_sleep(env, c4, box)
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1_)
+			for _ = 1, 30 do c4.advance(1000) end
+			local sent = puts(box)
+			assert.same({ hdmiActive = true }, sent[at + 1] and sent[at + 1].json, "the wake alone, before the input")
+			local input
+			for i = at + 2, #sent do
+				if sent[i].json.hdmiSource ~= nil then input = input or sent[i].json.hdmiSource end
+			end
+			assert.equal("input1", input, "then Control4's input")
+			assert.equal("input1", ex(box).hdmiSource)
+			only_cure_sleeps(box)
+		end)
+
+		it("writes the box's own settings only once a cure's window closed: none between the sleep and the start "
+			.. "(4.9, 7.4)", function()
+			local env, c4, box = woke_on_1(true)
+			to_cure_sleep(env, c4, box)
+			local first = #box.requests
+			box:event("app_behavior", { body = { cecPowersave = 1 } })
+			for _ = 1, 40 do c4.advance(1000) end
+			local order = {}
+			for i = first + 1, #box.requests do
+				local r = box.requests[i]
+				if r.method == "PUT" and (r.path == "/behavior" or r.resource == "/behavior") then
+					order[#order + 1] = "behavior"
+				elseif r.method == "PUT" and type(r.json) == "table" and r.json.syncActive == true then
+					order[#order + 1] = "start"
+				end
+			end
+			local line = table.concat(order, ", ")
+			assert.truthy(line:find("^start") and line:find("behavior", 1, true), line)
+			assert.equal(0, box.state.behavior.cecPowersave, "off again after the window")
+		end)
+
+		it("leaves keep-awake's wake in place for a Control4 write that does not wake the box: Room Off goes after "
+			.. "it, and the box rests awake (4.3, AD1)", function()
+			local env, c4, box = asleep(nil, { bind = true })
+			c4.advance(5000)
+			box:defer(true)
+			c4.advance(6000)
+			box:answer(1) -- the contact's second read: keep-awake queues its wake
+			env.ReceivedFromProxy(5001, "OFF", {})
+			box:defer(false)
+			box:answer()
+			c4.advance(8000)
+			local sent = puts(box)
+			assert.same({ hdmiActive = true }, sent[1] and sent[1].json, "the wake went, alone")
+			assert.same({ "passthrough", true }, { ex(box).mode, ex(box).hdmiActive })
+		end)
+
+		it("says AC6's line by the removed row's value while Director still keeps it (3.3)", function()
+			for _, case in ipairs({ { value = "Power save", said = true },
+				{ value = "Stop syncing and keep the picture", said = false } }) do
+				local s = quiet(F.state.HSB2)
+				local persist = {}
+				for k, v in pairs(PAIRED) do persist[k] = v end
+				persist.syncbox_rest_awake = nil
+				-- The box awake at the update: the row's kept value alone decides (an old driver's
+				-- row, no longer in driver.xml, still in Director's Properties).
+				local env, c4 = load_box({ persist = persist,
+					before_late = function(e) e.Properties["At Room Off"] = case.value end,
+					box = { state = s, registrations = { [F.REGISTRATION_ID] = F.TOKEN } } })
+				c4.advance(1000)
+				assert.equal(case.said, fake.last_action(env) == "At Room Off: the box now stays awake and only stops "
+					.. "syncing (#602)", case.value)
+			end
+		end)
+
+		it("ends the put-back's fight hold at Director's own input selection, a Do-not-sync source included (8.2)",
+			function()
+			local env, c4, box = paired(nil, { bind = true })
+			box:event("signal", { input = 2, status = "linked" })
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1_)
+			c4.advance(15000)
+			for _ = 1, 3 do
+				assert.is_true(box:event("button_press"))
+				c4.advance(8000)
+			end
+			assert.equal("input2", ex(box).hdmiSource, "the third move within a minute: held")
+			set_property(env, "HDMI 1 Sync Mode", "Do not sync")
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1_)
+			c4.advance(15000)
+			assert.equal("input1", ex(box).hdmiSource)
+			assert.is_true(box:event("button_press"))
+			c4.advance(15000)
+			assert.equal("input1", ex(box).hdmiSource, "put back again: Control4's selection ended the hold")
+		end)
+
+		it("offers the cure where it does not run by itself; the click is Control4's start, kept by the plan stop, "
+			.. "and the bridge keeps the area through it with no guard intent (7.2, 7.6, 8.4)", function()
+			local env, c4, box = woke_on_1(true)
+			set_property(env, "When Sync Ends By Itself", "Leave it")
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2_)
+			c4.advance(40000)
+			local offer
+			for _, item in ipairs(env.SyncBoxSettingsList()) do
+				if item.value == "remedy:2" then offer = item end
+			end
+			assert.truthy(offer, "Wake the box again on HDMI 2 now")
+			assert.truthy(offer.text:find("^Wake the box again on HDMI 2 now"), offer.text)
+			local before = #puts(box)
+			local kept_from = #keepings(c4)
+			action(env, "Sync Box Settings", { What = "remedy:2" })
+			for _ = 1, 30 do c4.advance(1000) end
+			local slept = false
+			for i = before + 1, #puts(box) do
+				if puts(box)[i].json.mode == "powersave" then slept = true end
+			end
+			assert.is_true(slept)
+			local trues = 0
+			for i = kept_from + 1, #keepings(c4) do
+				if keepings(c4)[i] == "true" then trues = trues + 1 end
+			end
+			assert.truthy(trues >= 1, "keeping true for the window, with no guard intent")
+			assert.same({ "game", true, "input2" }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiSource })
+			only_cure_sleeps(box)
 		end)
 	end)
 

@@ -24,13 +24,11 @@ follows it.
   to an area starts or stops, whatever runs it (a Hue Play HDMI Sync Box
   or one of Hue's Sync apps); Last Action names the area (#514).
 - A new Hue Bridge property, After A Sync Ends. With `Put the lights
-  back`, the default, the bridge sets the lamps of an area back to the
-  state they had just before a sync, a few seconds after it ends, wherever
-  Hue's own end state differs; with `As Hue decides` it leaves them as
-  Hue's own setting for the area leaves them. Hue's setting is never
-  changed, and commands sent to the lamps during the sync are not applied
-  afterwards: the lamps go back to their state from before the sync
-  (#514).
+  back`, the default, the bridge sends every lamp that synced its last word
+  a few seconds after the sync ends: what was asked of it during the sync,
+  else the state it had just before the sync; with `As Hue decides` it
+  leaves them as Hue's own setting for the area leaves them. Hue's setting
+  is never changed (#514, #602).
 - A fifth driver, Hue Sync Box (`hue_syncbox.c4z`), a beta during 2.0, for
   the Hue Play HDMI Sync Boxes linked to a Hue bridge: the original box,
   the 8K box and the one-input 4K box of 2026. Each box is a Control4 HDMI
@@ -58,9 +56,9 @@ follows it.
   by the source's Control4 driver elsewhere (a console's guessed from its
   driver's name and shown as a guess), or `Do not sync`. New properties:
   HDMI 1 Sync Mode to HDMI 4 Sync Mode (in line), Follow Room and Source
-  Sync Modes (behind a receiver and on a second output), At Room Off
-  (`Power save` or `Stop syncing and keep the picture`) and When The
-  Source Leaves The Box; only the ones of the box's wiring are shown. A
+  Sync Modes (behind a receiver and on a second output); only the ones of
+  the box's wiring are shown. Room Off and a source that leaves the box
+  stop the sync and keep the box awake. A
   new action, Set Source Sync Mode, sets a source's mode. Changes made in
   the Hue app or by the box itself never move a Control4 room, and a
   driver restart sends the box nothing. While another app syncs to the
@@ -151,12 +149,66 @@ follows it.
   "Syncing with the TV" state, for the few seconds of a resync (#586).
 
 ### Changed
+- The Hue Sync Box now rests awake in every wiring and Control4 runs it:
+  Room Off stops syncing and keeps the picture, and the box no longer rests
+  in power save (a box woken from power save on another input could sync
+  with no picture). The At Room Off and When The Source Leaves The Box
+  properties are gone; an install that had Power save selected now stops
+  syncing at Room Off. Once the box is paired the driver turns its own
+  automations off and keeps them off for as long as the box is in the
+  project (its idle, CEC and USB power save, its CEC and hot-plug input
+  switching, its auto-sync), turning one off again whenever it comes back
+  on; Forget Pairing puts the box's own settings back, so run it before
+  deleting the device. "Let Control4 choose inputs" and its Restore are gone
+  from Sync Box Settings, since the driver now does it by itself. The
+  programming command Power Save is kept for old programming but does
+  nothing, and says so. A box that sleeps anyway is woken (within limits it
+  states on Last Action); its Powered On and Power Save events follow those
+  sleeps and wakes. While Control4 watches or listens through the box, an
+  input someone else selects (the box's button, the Hue Sync app) is
+  switched back at once, and a sync Control4 did not ask for while the room
+  is off is stopped (a sync Control4 started is never stopped). With the
+  box's own auto-sync off, the Resume Guard brings a sync back after every
+  HDMI resync, and a resume that holds no longer counts toward giving up;
+  When Sync Ends By Itself = Leave it now lets a resync end the sync; a box
+  on a receiver's second output with Follow Room None keeps its own
+  auto-sync. At rest the box is read once a minute, and at once on the Hue
+  Bridge's word that a sync started or stopped. Before a sync starts the
+  driver checks the box (awake,
+  on the input Control4 connects) and fixes what is off, before the start
+  where it can and by the repair below where it cannot; it cannot hold back
+  the receiver or the TV, so programming gets a Sync Ready variable, Sync
+  Ready and Sync Not Ready events, a Sync Ready conditional and a Get Ready
+  command for scenes that want to wait. A sync with no picture now shows on
+  Status, and the driver repairs it by putting the box in power save for a
+  few seconds on the wired input and waking it there, the one power save it
+  still sends, within limits: after 10 seconds without a picture when the
+  start followed a wake on another input, after 20 seconds otherwise. It
+  never leaves the box asleep, except in line or behind a receiver when the
+  room turns off or leaves the box during those seconds, where the box
+  wakes at the next start through it. A repair that brings the sync back
+  raises none of the sync box's Sync Interrupted, Power Save, Powered On or
+  Sync Ready events, and the Hue Bridge puts no light back during it (the
+  bridge's own Sync Stopped and Sync Started still fire, as for an HDMI
+  resync); a Sync Intensity or brightness press in those seconds is kept
+  for the repaired sync. The Resume Guard no longer
+  takes a stop for an HDMI resync when the sync never had a picture. With After A Sync Ends =
+  Put the lights back, the last word now wins: a Control4 command to a lamp
+  that syncs with the TV is kept by the Hue Bridge and applied when the sync
+  ends, as is a change made in the Hue app or by a Hue automation, and the
+  light's device shows a Control4 command at once; with nothing asked the
+  lamp goes back to its state from before the sync, a gradient's colours
+  included. The bridge now puts every lamp that
+  streamed back every time (it skipped a lamp whose Hue view already
+  matched, which then kept the TV's last colour) (#602).
 - Hue Lights, zone lights and Hue Scenes say when their lamps sync with a
-  TV. A Hue Light whose lamp syncs keeps the state from before the sync,
-  reads `Syncing with the TV (another app)` in Status and never goes
-  offline because of it; a command to it is no longer shown as done but
-  is answered at once with the state the light shows, and Last Action
-  says why. A zone light whose lamps all sync does the same; one with only
+  TV. A Hue Light whose lamp syncs reads `Syncing with the TV (another
+  app)` in Status and never goes offline because of it; with the Hue
+  Bridge's After A Sync Ends = Put the lights back a command to it is sent
+  and kept for after the sync, and Last Action reads `Kept for after the
+  sync: …`; with As Hue decides it is answered at once with the state the
+  light shows, and Last Action says why (#602). A zone light whose lamps
+  all sync does the same; one with only
   some lamps syncing reads, for example, `2 of 6 lamps syncing with the
   TV`, and shows and controls the others. A Hue Scene's Status adds how
   many lamps keep syncing, and Keypad Follows `Room/zone lights` counts

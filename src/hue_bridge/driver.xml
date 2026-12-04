@@ -227,7 +227,11 @@
 				<readonly>true</readonly>
 			</property>
 			<!-- O11: when a sync ends, put its lamps back as they were before it
-				 started, or leave them as Hue's own setting leaves them. -->
+				 started, or leave them as Hue's own setting leaves them. #602
+				 (docs/syncbox-awake-design.md 10.2, the owner's AQ4): Put the lights
+				 back gives each lamp its last word, what was asked of it during the
+				 sync, else its state from before it; a command to a syncing lamp is
+				 sent and kept for the sync's end. As Hue decides refuses it. -->
 			<property>
 				<name>After A Sync Ends</name>
 				<type>LIST</type>
@@ -237,7 +241,7 @@
 				</items>
 				<default>Put the lights back</default>
 				<readonly>false</readonly>
-				<tooltip>When a TV or music sync ends, put its lamps back as they were before it started, or leave them as Hue leaves them</tooltip>
+				<tooltip>When a TV or music sync ends: Put the lights back gives each of its lamps the last thing asked of it during the sync (from Control4 or the Hue app), else its state from before the sync; As Hue decides leaves them as Hue leaves them, and a command to a syncing lamp is not sent</tooltip>
 			</property>
 			<property>
 				<name>Stream Address</name>

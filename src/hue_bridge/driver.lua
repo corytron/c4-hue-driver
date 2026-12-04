@@ -558,6 +558,13 @@ local function restore_fields(body)
 	if type(body.color_temperature) == "table" then
 		fields.mirek = body.color_temperature.mirek
 	end
+	-- #602 (PB3, N2): a gradient's points and an effect that runs ride along
+	-- as `extra`, which the light queue's `set` keeps aside and its `send`
+	-- puts in the lamp's PUT (carry_extra; bridge/commands.lua keeps only
+	-- the fields HUE_SET sends).
+	if type(body.gradient) == "table" or type(body.effects) == "table" then
+		fields.extra = { gradient = body.gradient, effects = body.effects }
+	end
 	return fields
 end
 
@@ -759,10 +766,70 @@ local function refresh_lights_props()
 	end
 end
 
+-- #602 (PB3, N2): a put-back's gradient points and effect (restore_fields'
+-- `extra`). bridge/commands.lua keeps only the fields HUE_SET sends, so the
+-- light queue's `set` keeps them aside per lamp and its `send` puts them in
+-- the lamp's next state PUT (not an off, not a dim), as the put-back's body
+-- had them; a later colour or off for the lamp drops them (an asked colour
+-- wins alone), and so does the queue's own age limit (commands.MAX_AGE_S).
+local function carry_extra(q)
+	local kept = {}
+	local set = q.set
+	q.set = function(self, rid, fields)
+		if type(fields) == "table" then
+			if type(fields.extra) == "table" then
+				kept[rid] = { extra = fields.extra, at = C4:GetTime() }
+				local f = {}
+				for k, v in pairs(fields) do
+					if k ~= "extra" then
+						f[k] = v
+					end
+				end
+				fields = f
+			elseif fields.x ~= nil or fields.y ~= nil or fields.mirek ~= nil or fields.on == false then
+				kept[rid] = nil
+			end
+		end
+		return set(self, rid, fields)
+	end
+	-- The extra for `rid`'s `body`, added to it, or nil.
+	return function(rid, body)
+		local k = kept[rid]
+		if not k or type(body) ~= "table" or body.dimming_delta ~= nil
+			or (type(body.on) == "table" and body.on.on == false) then
+			return nil
+		end
+		if C4:GetTime() - k.at > commands.MAX_AGE_S * 1000 then
+			kept[rid] = nil
+			return nil
+		end
+		body.gradient, body.effects = k.extra.gradient, k.extra.effects
+		return function()
+			if kept[rid] == k then
+				kept[rid] = nil
+			end
+		end
+	end
+end
+
 local function new_queue()
-	return commands.new({
+	local with_extra
+	local q = commands.new({
+		-- #602 (PB1): an answered Control4 PUT to a lamp the entertainment
+		-- module holds stays its last word until the lamp's echo (PUT_SETTLE_S).
 		send = function(rid, body, done)
-			bridge_request({ method = "PUT", path = "/clip/v2/resource/light/" .. rid, body = body }, done)
+			local carried = with_extra and with_extra(rid, body)
+			bridge_request({ method = "PUT", path = "/clip/v2/resource/light/" .. rid, body = body }, function(result)
+				if type(result) == "table" and result.ok then
+					if carried then
+						carried()
+					end
+					if state.entertainment then
+						pcall(state.entertainment.sent, state.entertainment, rid, body)
+					end
+				end
+				done(result)
+			end)
 		end,
 		-- A PUT that failed answers the device with the bridge's last word (#428 D8).
 		on_undelivered = function(rid)
@@ -771,6 +838,8 @@ local function new_queue()
 			end
 		end,
 	})
+	with_extra = carry_extra(q)
+	return q
 end
 
 -- Grouped-light PUTs (scene OFF, dims, levels, zone lights) have their own
@@ -1531,9 +1600,17 @@ function debug_mode.arm()
 	end)
 end
 
--- After A Sync Ends (O11) is read when a sync ends; nothing to do now.
+-- After A Sync Ends (O11) is read when a sync ends; #602 (PB12): the
+-- devices of the lamps that stream now hear whether a command to them is
+-- sent (Put the lights back) or refused (As Hue decides).
 dispatch.properties["After_A_Sync_Ends"] = function(value)
 	log.info("After A Sync Ends: %s", util.echo(value, 40))
+	if state.lights then
+		pcall(state.lights.tell_stream_keeps, state.lights)
+	end
+	if state.zone_lights then
+		pcall(state.zone_lights.tell_stream_keeps, state.zone_lights)
+	end
 end
 
 dispatch.properties["Debug_Mode"] = function(value)
@@ -1764,8 +1841,32 @@ dispatch.commands["HUE_SCENE_HELLO"] = function(params)
 	end
 end
 
+-- #602 (PB12-F, N3), only while bridge/entertainment.lua's KEEP_COMMANDS is
+-- on (off until AM26): a recall whose scene holds a lamp the entertainment
+-- module keeps for after the sync is refused, the scene's device answered as
+-- for a recall that did not land.
 dispatch.commands["HUE_SCENE_RECALL"] = function(params)
-	state.scenes:recall(params or {})
+	local p = params or {}
+	local ent = state.entertainment
+	if require("bridge.entertainment").KEEP_COMMANDS and ent and ent:keeps() then
+		local group_rid = state.scenes:group_rid_of(p.rid)
+		local lamps = group_rid and state.scenes:group_lamps(group_rid, {}) or { set = {} }
+		local held = false
+		if lamps.all then
+			for rid in pairs(state.lights.models or {}) do
+				held = held or ent:held(rid) == true
+			end
+		end
+		for rid in pairs(lamps.set or {}) do
+			held = held or ent:held(rid) == true
+		end
+		if held then
+			log.info("HUE_SCENE_RECALL %s: not recalled, its lamps follow the TV while they sync",
+				util.echo(p.rid, util.LOG_MAX))
+			return state.scenes:send_state(p.rid, "undelivered")
+		end
+	end
+	state.scenes:recall(p)
 end
 
 dispatch.commands["HUE_SCENE_OFF"] = function(params)
@@ -1832,12 +1933,28 @@ dispatch.commands["HUE_SET"] = function(params)
 	if not linked then
 		return log.warn("HUE_SET for %s light %s", why, util.echo(rid, util.LOG_MAX))
 	end
-	-- A lamp that syncs with the TV keeps following it (O9): the device
-	-- answers its proxy itself; the bridge sends nothing and answers with the
-	-- state it knows (docs/hdmi-sync-stage1-design.md §4.5).
+	-- A lamp that syncs with the TV keeps following it (O9). #514, #602 (PB5,
+	-- PB12): under As Hue decides the bridge sends nothing and answers with
+	-- the state it knows (D21); under Put the lights back the command is
+	-- sent, and the bridge's view keeps it for the sync's end (PB1), with no
+	-- ramp time until AM26; under PB12-F the entertainment module keeps it
+	-- instead. A load group's request for a held lamp goes on its own.
 	if state.lights:is_streaming(rid) then
-		log.info("HUE_SET for %s: the lamp syncs with the TV; not sent", rid:sub(1, 8))
-		return state.lights:send_state(rid, "streaming")
+		if not (state.entertainment and state.entertainment:keeps()) then
+			log.info("HUE_SET for %s: the lamp syncs with the TV; not sent", rid:sub(1, 8))
+			return state.lights:send_state(rid, "streaming")
+		end
+		local held = load_groups_mod.set_fields(params)
+		held.rate = nil
+		if state.entertainment:keep_command(rid, held) then
+			log.info("HUE_SET for %s: the lamp syncs with the TV; kept for after the sync", rid:sub(1, 8))
+			return state.lights:send_state(rid, "streaming")
+		end
+		log.info("HUE_SET for %s: the lamp syncs with the TV; sent, the bridge keeps it for after the sync",
+			rid:sub(1, 8))
+		state.load_groups:release(rid)
+		set_light_limits(rid)
+		return state.queue:set(rid, held)
 	end
 	-- As bridge/load_groups.lua's set_fields maps them for a batch (#435):
 	-- finite numbers only, and `urgent` for a keypad tap's start, or a tap
@@ -1877,12 +1994,30 @@ dispatch.commands["HUE_DIM"] = function(params)
 	if not linked then
 		return log.warn("HUE_DIM for %s light %s", why, util.echo(rid, util.LOG_MAX))
 	end
-	-- A lamp that syncs with the TV keeps following it (O9): the device
-	-- answers its proxy itself; the bridge sends nothing and answers with the
-	-- state it knows (docs/hdmi-sync-stage1-design.md §4.5).
+	-- A lamp that syncs with the TV (O9; #602 PB5, PB12, as HUE_SET): under
+	-- As Hue decides nothing is sent; under Put the lights back a hold goes as
+	-- one state PUT at its stop's level, nothing for its start (until AM26).
 	if state.lights:is_streaming(rid) then
-		log.info("HUE_DIM for %s: the lamp syncs with the TV; not sent", rid:sub(1, 8))
-		return state.lights:send_state(rid, "streaming")
+		if not (state.entertainment and state.entertainment:keeps()) then
+			log.info("HUE_DIM for %s: the lamp syncs with the TV; not sent", rid:sub(1, 8))
+			return state.lights:send_state(rid, "streaming")
+		end
+		if params.direction ~= "stop" then
+			log.info("HUE_DIM %s %s: the lamp syncs with the TV; the hold goes as its end level at its stop",
+				rid:sub(1, 8), util.echo(params.direction, 40))
+			return
+		end
+		local level = require("common.num").clamp(params.level, 0, 100)
+		if level == nil then
+			return state.lights:send_state(rid, "streaming")
+		end
+		local held = { brightness = level, urgent = true }
+		if state.entertainment:keep_command(rid, held) then
+			return state.lights:send_state(rid, "streaming")
+		end
+		state.load_groups:release(rid)
+		set_light_limits(rid)
+		return state.queue:set(rid, held)
 	end
 	local dir = params.direction
 	if dir ~= "up" and dir ~= "down" and dir ~= "stop" then
@@ -2617,8 +2752,30 @@ local function new_entertainment()
 			state.queue:set(rid, restore_fields(body))
 			return true
 		end,
-		on_restored = function(area, count)
-			last_action(entertainment_mod.restored_text(area, count))
+		-- #602 PB1: the light queue's Control4 PUT for the lamp not yet answered.
+		queued = function(rid)
+			local light = state.queue and state.queue.lights[rid]
+			if not light then
+				return nil, nil
+			end
+			return light.pending, light.inflight
+		end,
+		-- #602 PB3b: a bound box names the area, syncing or not (label_for needs it syncing).
+		bound = function(area_id)
+			local sb = state.syncboxes
+			if not sb then
+				return false
+			end
+			local own = sb:own_bridge_id()
+			for _, box in pairs(sb.by_device) do
+				if box.area_id == area_id and sb:matches(box, own) then
+					return true
+				end
+			end
+			return false
+		end,
+		on_restored = function(area, count, how)
+			last_action(entertainment_mod.restored_text(area, count, how))
 		end,
 	}))
 end

@@ -993,6 +993,83 @@ describe("Hue Light driver", function()
 	-- an off, the report that settles a Control4 target and a full state go
 	-- out at once; every CHANGING drops a report still waiting; the cache
 	-- always holds the latest level.
+	-- #602 (docs/syncbox-awake-design.md PB12, PB5; 16.3's coordinator specs):
+	-- HUE_STATE's `stream_keeps` says what a command to a syncing lamp does.
+	-- "true" (the bridge's After A Sync Ends is Put the lights back): it is
+	-- sent, the bridge keeps it for the sync's end, and Last Action says so;
+	-- "false" (As Hue decides) or absent (a bridge before #602): refused as
+	-- before.
+	describe("a command to a syncing lamp (#602 PB12)", function()
+		local ZONE_RID = "b90ea7b4-aaaa-4bbb-8ccc-ddddeeeeffff"
+		local ZONE = { rid = ZONE_RID, kind = "group", group_type = "zone", name = "Bedside Lights", light_count = "2",
+			model = "Hue zone", hue_room = "Bedside Lights (zone)", id_v1 = "/groups/2", has_color = "true",
+			has_cct = "true", mirek_min = "153", mirek_max = "500", min_dim = "1" }
+
+		local function sync(env, rid, keeps)
+			env.ExecuteCommand("HUE_STATE", { rid = rid, streaming = "true", stream_label = "Living Room Sync Box",
+				stream_keeps = keeps, reason = "event" })
+		end
+
+		local function sets(c4)
+			local out = {}
+			for _, m in ipairs(c4.sent) do
+				if m.command == "HUE_SET" or m.command == "HUE_DIM" then out[#out + 1] = m.params end
+			end
+			return out
+		end
+
+		it("sends a command to a lamp that syncs under Put the lights back, and says it is kept for after the sync",
+			function()
+			local env, c4 = lit_light()
+			sync(env, "l1", "true")
+			assert.equal("Syncing with the TV (Living Room Sync Box)", env.Properties["Status"])
+			c4.sent = {}
+			env.ReceivedFromProxy(5001, "SET_BRIGHTNESS_TARGET", { LIGHT_BRIGHTNESS_TARGET = "70" })
+			local sent = sets(c4)
+			assert.equal(1, #sent, "sent to the bridge")
+			assert.equal("70", sent[1].brightness)
+			assert.equal("Kept for after the sync: the lamp follows the TV while it syncs (Living Room Sync Box)",
+				env.Properties["Last Action"])
+		end)
+
+		it("refuses it under As Hue decides, and with a bridge before #602, as before", function()
+			for _, keeps in ipairs({ "false", false }) do
+				local env, c4 = lit_light()
+				sync(env, "l1", keeps or nil)
+				c4.sent = {}
+				env.ReceivedFromProxy(5001, "SET_BRIGHTNESS_TARGET", { LIGHT_BRIGHTNESS_TARGET = "70" })
+				assert.same({}, sets(c4), "nothing to the bridge")
+				assert.equal("Not changed: the lamp follows the TV while it syncs (Living Room Sync Box)",
+					env.Properties["Last Action"])
+			end
+		end)
+
+		it("sends a command to a zone light whose lamps all stream, and says the lamps are kept for after the sync",
+			function()
+			local env, c4 = load_light({ rid = ZONE_RID })
+			env.ExecuteCommand("HUE_CONFIGURE", ZONE)
+			env.ExecuteCommand("HUE_STATE", { rid = ZONE_RID, on = "true", brightness = "40", x = "0.4", y = "0.35",
+				color_mode = "xy", online = "true", reason = "hello" })
+			env.ExecuteCommand("HUE_STATE", { rid = ZONE_RID, streaming = "true", stream_label = "Living Room Sync Box",
+				stream_keeps = "true", lamps = "2", streaming_lamps = "2", reason = "event" })
+			c4.sent = {}
+			env.ReceivedFromProxy(5001, "OFF", {})
+			local sent = sets(c4)
+			assert.equal(1, #sent)
+			assert.equal("false", sent[1].on)
+			assert.equal("Kept for after the sync: the lamps follow the TV while they sync (Living Room Sync Box)",
+				env.Properties["Last Action"])
+			-- As Hue decides: refused.
+			env.ExecuteCommand("HUE_STATE", { rid = ZONE_RID, streaming = "true", stream_keeps = "false",
+				lamps = "2", streaming_lamps = "2", reason = "event" })
+			c4.sent = {}
+			env.ReceivedFromProxy(5001, "ON", {})
+			assert.same({}, sets(c4))
+			assert.equal("Not changed: the lamps follow the TV while they sync (Living Room Sync Box)",
+				env.Properties["Last Action"])
+		end)
+	end)
+
 	describe("Hue-side level reports (#433)", function()
 		local ZONE_RID = "b90ea7b4-aaaa-4bbb-8ccc-ddddeeeeffff"
 		local ZONE = { rid = ZONE_RID, kind = "group", group_type = "zone", name = "Bedside Lights", light_count = "2",

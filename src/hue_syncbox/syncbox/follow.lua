@@ -408,12 +408,17 @@ function F:plan(st, m)
 	return nil   -- in line and behind a receiver: Director's commands and av.lua (contracts C4, stage 3 §3)
 end
 
--- #602 5.2, 5.3: the start's fields through the seat module's plan. → fields, after
-function F:_plan_start(fields, m, tag)
+-- #602 5.2, 5.3: the start's fields through the seat module's plan. → fields, after. Under SR3
+-- the seat sends the start with `tag` and answers `cb` (else f:done, as the queue's on_done
+-- would for this tag).
+function F:_plan_start(fields, m, tag, cb)
 	if type(self.start_plan_fn) ~= "function" then
 		return fields, nil
 	end
-	local ok, planned, after = pcall(self.start_plan_fn, copy(fields), m, tag)
+	cb = cb or function(t, ok, model, why)
+		self:done(t, ok, model, why)
+	end
+	local ok, planned, after = pcall(self.start_plan_fn, copy(fields), m, tag, cb)
 	if not ok then
 		self.log.warn("Sync box: Follow Room: the start's plan failed (%s); the start goes as it is", tostring(planned))
 		return fields, nil
@@ -760,6 +765,14 @@ function F:resume_now(done)
 	if what ~= "sync" then
 		return false, what == "off" and follow.RESUME.off or follow.RESUME.none
 	end
+	-- #602 8.2: the start names the put-back's target, the input Control4 last selected
+	-- (programming's Select HDMI Input, Get Ready) before the Composer connection's.
+	local target = self:_target()
+	if target and type(m) == "table" and m.input == target then
+		fields.hdmiSource = nil
+	elseif target then
+		fields.hdmiSource = "input" .. target
+	end
 	if safe(self, self.peer_syncing) then
 		return false, follow.RESUME.peer
 	end
@@ -786,7 +799,7 @@ function F:resume_now(done)
 		self.chosen = n
 	end
 	local after
-	fields, after = self:_plan_start(fields, m, tag)
+	fields, after = self:_plan_start(fields, m, tag, cb)
 	local ok, queued
 	if after == "seat" then
 		ok, queued = true, true

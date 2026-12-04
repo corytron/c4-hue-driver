@@ -2305,6 +2305,112 @@ signal (the fakes cover it).
      Hue Bridge. Paste **Sync Interruptions**.
      - **Done:** open.
 
+## V. 2.0 beta 7: the sync box rests awake (#602)
+
+Written on 2026-12-04 from the contract
+([`syncbox-awake-design.md`](syncbox-awake-design.md) §3, §4.9, §4.10,
+§5.4, §6.4, §8.2, §8.4, §13 and AM18 of §14), before the build; check every
+quoted text against the first build that brings it and paste what differs.
+The owner's manual says the same in prose: the Hue Sync Box device's
+Documentation tab, section 5 ("The box rests awake", "Control4 runs the
+box", "Ready before video", "A sync with no picture") and section 11, and
+the bridge's 16.3 and 16.4. Lua, properties removed, a command, two
+events, a conditional and a variable only: no `<capabilities>` change, so
+no controller reboot [assumed, AM18: step 178 settles it]. The Windows
+session reads Composer, runs the actions and the programming commands
+(standing approval: no need to ask); the owner presses the box's button,
+uses the Hue Sync app and watches the TV and the lamp. None of these steps
+blocks the beta. Each takes under a minute.
+
+Setup: the bedroom's Hue Sync Box device, as for section U. `Debug Mode`
+On on the box device for steps 182 to 186, Off at the end (step 187).
+**Forget Pairing is not run on the house** (it would unpair the box): the
+put-back of the box's own settings it starts is covered by the fakes.
+
+178. **Install: the two rows gone, no reboot** (§3.2, §3.3; AM18). Install
+     the build in place (step 1, or the deploy brief). Paste what Composer
+     asks, if anything (expected: nothing). On the box device: **Driver
+     Version** is the new build; **At Room Off** and **When The Source
+     Leaves The Box** are gone from Properties; **Input Switching** reads
+     `Kept off by Control4` (or names what it is still turning off, for a
+     minute at most). The box device's Lua output holds no error and no
+     `OnDriverRemovedFromProject` line for the update. Paste the
+     Properties page.
+     - **Done:** open.
+179. **The box's own automations turned off** (§4.9, §4.10; AF15). Read
+     only. Within a minute of the install, **Last Action** (and its
+     continuation rows) read `Turned off <box name>'s own automations so
+     Control4 decides: auto-sync on HDMI 1, CEC switching on HDMI 1 (#602)`
+     on the house box; if the box was asleep at the install, a line `At
+     Room Off: the box now stays awake and only stops syncing (#602)` and a
+     `Woke the sync box from power save (…)` line come too. In the Hue Sync
+     app (owner): HDMI 1's auto-sync and CEC switching read off. Paste the
+     lines.
+     - **Done:** open.
+180. **Sync Box Settings without the input-switching choices** (§4.9,
+     §2.6). Read only. **Sync Box Settings** ▸ **What**: paste the list.
+     `Let Control4 choose inputs` and `Restore the box's input switching`
+     are gone; the wiring choices remain (on the house, `Set the box to In
+     line …` and `Set the box to Behind a receiver …`), and `Resume Sync
+     Now`, `Wake the box again on HDMI 1 now`, `Repair a sync with no
+     picture by itself again` and `Wake the box while the room is off
+     again` appear only when they apply. Cancel.
+     - **Done:** open.
+181. **Programming: the new items, and the old ones still resolve** (§3.4,
+     §5.4; AM18). Read only. In Programming, select the box device: its
+     commands include **Get Ready** after **Select HDMI Input**, and
+     **Power Save** is still listed, its description `Kept for old
+     programming: does nothing, the box stays awake`; its events end with
+     **Sync Ready** and **Sync Not Ready**, after **Sync Resume Given Up**;
+     its conditionals include **Sync Ready**; its variables end with
+     `SYNC_READY`, after `SYNC_INTERRUPTED`, reading true. List the house
+     programming that names **Power Save** (the command), **Wake**,
+     **Powered On** or the **Power Save** event, and paste whether each
+     still resolves. Paste whether Composer's programming offers a delay
+     action (§5.4's dealer gate). If an item is missing, select another
+     device and come back once; if still missing, paste what Composer
+     shows: it needs the reboot after all.
+     - **Done:** open.
+182. **Room Off leaves the box awake** (§3.1, AD1). The bedroom watching
+     the Apple TV through the box, the owner turns the room off. Within a
+     few seconds the box device's **Sync** row reads `Off (passthrough)`,
+     not `Power save`, and still does a minute later; the Hue Sync app shows
+     the box on and not syncing (owner). Paste **Sync**, **Status** and
+     **Last Action**, and what Navigator shows for the box.
+     - **Done:** open.
+183. **Power Save is refused** (§3.4; AC5). In Programming, run the box
+     device's **Power Save** command once (the session's own test, removed
+     afterwards). **Last Action** reads `Not done: <box name> stays awake;
+     the driver no longer lets it rest in power save (#602)`; **Sync** does
+     not change; the box device's Lua output has one warning naming the
+     command. Paste them.
+     - **Done:** open.
+184. **The box's button during a film** (§8.2, AQ3; AM28). The bedroom
+     watching the Apple TV through the box, the owner presses the box's
+     button once, short, and says when. Within about 3 seconds **Last
+     Action** reads `The box was moved to HDMI 2 outside Control4; put it
+     back on HDMI 1…`, and the picture and the lamp's sync come back on
+     HDMI 1 (owner). The Control4 app's Watch screen never changes. Paste
+     **Last Action**, the box's `seat:` lines and how long the picture took
+     (owner).
+     - **Done:** open.
+185. **A setting turned back on** (§4.9; AC65). In the Hue Sync app the
+     owner turns HDMI 1's auto-sync back on. Within a minute (the next read
+     at rest) **Last Action** reads `Turned <box name>'s auto-sync on HDMI 1
+     off again (it was turned on outside Control4)`, and the Hue Sync app
+     shows it off again (owner). Paste both.
+     - **Done:** open.
+186. **Get Ready and Sync Ready** (§5.4, §5.5). Room off, run the box
+     device's **Get Ready** command. **Last Action** reads `Getting the sync
+     box ready on HDMI 1` (or without the input where the wiring names
+     none); `SYNC_READY` reads true, and **Sync Ready** did not fire again
+     if it already was. Paste the variable and **Last Action**.
+     - **Done:** open.
+187. **Clean up.** Remove the test programming of step 183, if any. Set
+     `Debug Mode` Off on the box device. Paste **Status** and **Input
+     Switching**.
+     - **Done:** open.
+
 ## What to paste back
 
 For each step: the property texts as shown, what the Navigator, keypad or

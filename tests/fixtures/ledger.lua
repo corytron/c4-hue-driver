@@ -1014,20 +1014,23 @@ ledger.rows = {
 				test = "syncs in each input's own mode, and only switches an input set to Do not sync" } },
 		},
 	},
+	-- #602 (docs/syncbox-awake-design.md 3.1, 3.2), a decision of the owner
+	-- (2026-12-03, AQ2 of 2026-12-04): the box rests awake. The At Room Off
+	-- and When The Source Leaves The Box properties were removed (2.0 has
+	-- shipped only as betas; properties may go in an update), and Room Off and
+	-- a source that leaves the box stop syncing and keep the picture.
 	{
 		id = "E16",
-		capability = "What Room Off and a source that leaves the box do to the sync box: power save, or stop "
-			.. "syncing and keep the picture",
-		gate = { "prop" },
+		capability = "What Room Off and a source that leaves the box do to the sync box: stop syncing and keep the "
+			.. "picture, the box awake (the At Room Off and When The Source Leaves The Box properties removed, #602)",
+		gate = { "auto" },
 		paths = {
-			{ property = "At Room Off", type = "LIST", items = { "Power save", "Stop syncing and keep the picture" },
-				driver = "hue_syncbox" },
-			{ property = "When The Source Leaves The Box", type = "LIST",
-				items = { "Stop syncing and keep the picture", "Power save" }, driver = "hue_syncbox" },
 			{ auto = "Room Off", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
-				test = "puts the box in power save at Room Off, or keeps the picture as At Room Off says" } },
+				test = "stops syncing and leaves the box awake at Room Off, in either order of OFF and DISCONNECT_OUTPUT" } },
 			{ auto = "a source that leaves the box", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
 				test = "stops syncing and keeps the picture when the source leaves the box" } },
+			{ auto = "an install that had Power save", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "drops At Room Off and When The Source Leaves The Box: no rows, and an old stored Power save" } },
 		},
 	},
 	{
@@ -1038,7 +1041,7 @@ ledger.rows = {
 		paths = {
 			{ property = "Follow Room", type = "DYNAMIC_LIST", driver = "hue_syncbox" },
 			{ auto = "the followed room's power and source", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
-				test = "follows the room on a receiver's second output: wakes and syncs on a source, power save at "
+				test = "follows the room on a receiver's second output: wakes and syncs on a source, stops syncing at "
 					.. "Room Off" } },
 			{ auto = "the followed room's source behind a receiver", proof = {
 				spec = "tests/spec/syncbox_driver_spec.lua",
@@ -1088,8 +1091,8 @@ ledger.rows = {
 	{
 		id = "E21",
 		capability = "Program the sync box: start, stop or toggle sync, its mode, intensity (set or next) and "
-			.. "brightness (set or adjust), its entertainment area, several at once in one write, power save, wake, "
-			.. "and an HDMI input the room does not follow",
+			.. "brightness (set or adjust), its entertainment area, several at once in one write, wake, and an HDMI "
+			.. "input the room does not follow; Power Save kept for old programming, refused since #602",
 		gate = { "prog" },
 		paths = {
 			{ command = "Start Sync", driver = "hue_syncbox" },
@@ -1142,7 +1145,7 @@ ledger.rows = {
 			{ auto = "every read of the box", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
 				test = "sets each variable before the event that reports its change, and fires none again at a restart" } },
 			{ auto = "the first read", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
-				test = "adds the ten variables in C1.9's order in OnDriverInit, and takes the first read as a baseline" } },
+				test = "adds the eleven variables in C1.9's order in OnDriverInit, and takes the first read as a baseline" } },
 			{ auto = "an outage", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
 				test = "fires Offline after 5 minutes without an answer and Online when the box answers again" } },
 		},
@@ -1186,22 +1189,24 @@ ledger.rows = {
 				test = "applies the period at sync start and at each boundary while syncing; a manual change holds" } },
 		},
 	},
+	-- #602 (docs/syncbox-awake-design.md 4.9), a decision of the owner (AQ1,
+	-- AQ5 of 2026-12-04): the box's own automations are kept off by the driver
+	-- itself, no click; "Let Control4 choose inputs" and its Restore left Sync
+	-- Box Settings, which keeps the wiring offer and the names' choices.
 	{
 		id = "E25",
-		capability = "The sync box's own input switching and CEC power save shown, on Attention while Control4 "
-			.. "routes through it, turned off and restored only by a click; the box's name offered both ways while "
-			.. "the names wait for one",
-		gate = { "offered", "click" },
+		capability = "The sync box's own automations (its power save triggers, input switching and auto-sync) "
+			.. "kept off by the driver and shown on Input Switching, put back by Forget Pairing; the wiring and the "
+			.. "box's name offered in Sync Box Settings while they wait for a click",
+		gate = { "auto", "offered", "click" },
 		paths = {
 			{ action = "Sync Box Settings", params = { "What" }, driver = "hue_syncbox" },
-			{ action = "Sync Box Settings", params = { "What" }, pick = { What = "inputs:control4" },
-				driver = "hue_syncbox" },
-			{ action = "Sync Box Settings", params = { "What" }, pick = { What = "inputs:restore" },
-				driver = "hue_syncbox" },
 			{ property = "Input Switching", type = "STRING", driver = "hue_syncbox" },
-			{ auto = "every read while Control4 routes through the box", proof = {
+			{ auto = "two reads after pairing or a start, and any read that shows one back on", proof = {
 				spec = "tests/spec/syncbox_driver_spec.lua",
-				test = "puts the box's own input switching on Attention while Control4 routes through it" } },
+				test = "turns the box's own automations off by itself after two reads, and again when one comes back on" } },
+			{ auto = "Forget Pairing", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "puts the box's own settings back at Forget Pairing, read back, before the registration goes" } },
 		},
 	},
 	{
@@ -1264,6 +1269,34 @@ ledger.rows = {
 				test = "lets a stop with no sign of an HDMI change go after one silent read, offers Resume Sync Now" } },
 			{ auto = "a Control4 stop", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
 				test = "hears a Control4 stop at once: keeping false to the bridge before the box stops" } },
+		},
+	},
+	-- #602 (docs/syncbox-awake-design.md 4 to 8): the box rests awake.
+	{
+		id = "E30",
+		capability = "The sync box rests awake (#602): a box that sleeps anyway is woken; a sync with no picture is "
+			.. "shown and repaired by a few seconds of power save on the wired input; an input someone else selects "
+			.. "during a film is put back; a sync Control4 did not ask for while the room is off is stopped; Sync "
+			.. "Ready, its events, its conditional and Get Ready for scenes that wait for the box",
+		gate = { "auto", "prog", "offered" },
+		paths = {
+			{ command = "Get Ready", driver = "hue_syncbox" },
+			{ event = "Sync Ready", id = 16, driver = "hue_syncbox" },
+			{ event = "Sync Not Ready", id = 17, driver = "hue_syncbox" },
+			{ conditional = "BOOL_SYNC_READY", id = 7, driver = "hue_syncbox" },
+			{ action = "Sync Box Settings", params = { "What" }, driver = "hue_syncbox" },
+			{ auto = "a box asleep", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "wakes a box asleep at the driver's start after two reads 10 s apart, alone, and says why" } },
+			{ auto = "a sync with no picture", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "cures a sync with no picture after a start into an input at risk" } },
+			{ auto = "an input moved during a session", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "puts back an input someone else selects during a session, in one line with the guard's" } },
+			{ auto = "a sync against an off plan", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "stops a sync Control4 did not ask for while the room is off, and never one Control4 started" } },
+			{ auto = "Ready", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "raises Sync Ready on two reads 2 s apart, and Sync Not Ready for a sleep outside Control4" } },
+			{ auto = "Get Ready", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "gets the box ready on Get Ready: the wake alone, then Control4's input, no sync" } },
 		},
 	},
 

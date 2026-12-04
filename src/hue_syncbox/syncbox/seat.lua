@@ -18,16 +18,22 @@
 --   s:at_risk(n) -> bool         5.3: no picture on n since the wake, and n differs from
 --                                slept_on or a read since the wake showed another input
 --   s:slept_on() -> n | nil      the seat record (5.3)
---   s:start_plan(fields, model[, tag]) -> fields, after
+--   s:start_plan(fields, model[, tag[, cb]]) -> fields, after
 --                                the pre-flight's hook (5.2): after = "cure" when SR0 will
 --                                cure on the at-risk verdict; under SR3 the fields shrink to
---                                the wake (or nothing) and after = "seat"
+--                                the wake (or nothing) and after = "seat", and the seat's
+--                                start carries the plan's tag and answers its cb(tag, ok,
+--                                model, why, detail) once
 --   s:remedy_now(n, done)        the offered click: the cure (the re-seat under REMEDY
 --                                "reseat"); done(ok, text) once the try ends
 --   s:fold(fields, tag, cb) -> bool   tko.set inside a cure window (7.4 step 10)
 --   s:window() -> { kind, input, away, back, until_ms, since } | nil   (7.6)
 --   s:view(model) -> model       the programming view inside a window (7.5)
---   s:selected(n)                a Control4 input selection (8.2's target)
+--   s:selected(n)                a Control4 input selection (8.2's target): programming's,
+--                                Get Ready's, and every Control4 write that names an input
+--                                (the driver's tko.set); ends a fight hold
+--   s:puts_back(model) -> bool   whether this read shows a move the put-back will undo (the
+--                                driver's "one line for the pair", 8.2); reads only
 --   s:status() -> table          see the end of this header
 --   s:clear_cure_watch()         Sync Box Settings' "Repair a sync with no picture by itself
 --                                again" (7.2; an addition to 16.2)
@@ -49,6 +55,12 @@
 --     start_plan was given it, else { kind = "cure", step = "start", plan = true };
 --   cancel(kind) -> true when it removed a write of that kind not yet sent (the cure's
 --     sleep: then nothing more is sent, 7.4 step 10); anything else means it is out;
+--   drop(kind), optional (an addition to 16.2): ends every waiting write of that kind, out or
+--     not, so the queue never sends it again nor merges it with a later write: the cure's
+--     sleep once a Control4 write aborts the cure after it went out (AR1: the cure's power save
+--     goes alone; a Room Off merged with it would put the box to sleep with the stop);
+--   takeover(), optional (an addition to 16.2): true while a take-over asks or waits; neither
+--     the put-back nor the plan stop is sent then (7.5);
 --   hurry(ms or nil): poller:hurry, while a remedy runs (at most CURE_WINDOW_MS plus
 --     CURE_WAIT_MS for a cure, RESEAT_WAIT_MS after the back write for a re-seat) and for
 --     the confirming read of a put-back or a plan stop; soon(why), optional: p:soon for that
@@ -79,7 +91,8 @@
 -- reseating, tries (this episode), at_risk (the box's input is at risk), note (the Status
 -- words after the sync text, 6.4), attention, offers ({ id = "remedy" | "cure_watch",
 -- label, input }), fixes (put-backs landed), fight_held, plan_stopped ({ input, at } while
--- the once-per-link record holds), cure_watch (latched), seat_pending (SR4 will follow:
+-- the once-per-link record of a stop that landed holds; a stop the box did not take holds
+-- the record too, said and left running, AR8), cure_watch (latched), seat_pending (SR4 will follow:
 -- Ready waits for its close, 5.5), gave_up, held (a cure's wake held by R5).
 
 local seat = {}
@@ -382,6 +395,7 @@ function S:_clear()
 	self.status_sig, self.view_sig = nil, nil
 	self.held = nil             -- a cure's wake held by R5 (display wirings)
 	self.hint = nil
+	self.own_resume = nil       -- the put-back's own resume is running (8.2: no Control4 start)
 end
 
 -- Dependencies -------------------------------------------------------------------------------------
@@ -442,6 +456,11 @@ end
 
 function S:_pending_input()
 	return self:_dep("pending_input") == true
+end
+
+-- 7.5: a take-over asks or waits (the driver's st.take).
+function S:_takeover()
+	return self:_dep("takeover") == true
 end
 
 function S:_guard()
@@ -1009,7 +1028,8 @@ end
 
 -- The remedy: a job -------------------------------------------------------------------------------
 
--- how: "verdict" | "click" | "sr3" | "sr4". opts: dark_ms, risk, done, away, plan_fields, plan_tag.
+-- how: "verdict" | "click" | "sr3" | "sr4". opts: dark_ms, risk, done, away, plan_fields, plan_tag,
+-- plan_cb.
 function S:_begin(how, B, opts)
 	opts = opts or {}
 	local now = self.now()
@@ -1018,7 +1038,7 @@ function S:_begin(how, B, opts)
 		id = self.jobs, kind = seat.REMEDY == "reseat" and how ~= "sr3" and how ~= "sr4" and "reseat" or "cure",
 		how = how, input = B, phase = "pending", t0 = now, reads = {}, folds = {}, sess0 = self:_in_session(),
 		sig0 = how ~= "sr3" and self:_plan_sig() or nil, dark_ms = opts.dark_ms, risk = opts.risk, done = opts.done,
-		away = opts.away, plan_fields = opts.plan_fields, plan_tag = opts.plan_tag,
+		away = opts.away, plan_fields = opts.plan_fields, plan_tag = opts.plan_tag, plan_cb = opts.plan_cb,
 		woke_on = self.since and self.since.woke_on or nil,
 	}
 	if how == "verdict" and self.run then
@@ -1279,7 +1299,8 @@ function S:_start(m)
 	if j.how == "sr3" then
 		tag = j.plan_tag ~= nil and j.plan_tag or { kind = "cure", step = "start", plan = true }
 	end
-	local ok = self:_send(fields, tag, function(s, _, okk, model, why, detail)
+	local ok = self:_send(fields, tag, function(s, t, okk, model, why, detail)
+		s:_plan_answer(j, t, okk, model, why, detail) -- SR3: the plan's own start answers its writer
 		if s.job ~= j then
 			return
 		end
@@ -1296,6 +1317,21 @@ function S:_start(m)
 			s:_end_job("failed", "no picture within " .. secs(s.c.CURE_WAIT_MS) .. " s of the start")
 		end
 	end)
+end
+
+-- SR3 (5.3): the plan's writer (av's chain, follow's done) hears its start once, from the cure's
+-- start, the start sent as planned when the cure could not carry it, or "superseded" when a
+-- Control4 write took the plan's place.
+function S:_plan_answer(j, tag, ok, model, why, detail)
+	local cb = j.plan_cb
+	if type(cb) ~= "function" then
+		return
+	end
+	j.plan_cb = nil
+	local fine, err = pcall(cb, tag ~= nil and tag or j.plan_tag, ok, model, why, detail)
+	if not fine then
+		self.log.warn("seat: the plan's callback failed: %s", tostring(err))
+	end
 end
 
 function S:_answer_folds(j, ok, model, why, detail)
@@ -1388,7 +1424,9 @@ function S:_job_read(m, awake)
 		if awake == false and j.phase == "sleep" then
 			j.phase, j.t_asleep = "asleep", now
 			self:_cancel("cure_step")
-			if j.abort and self:_wiring() == "second_output" then
+			if j.abort then
+				-- Aborted before this read (7.4 step 10): the wake now, alone, unless R5 holds it
+				-- (then the try ends "held" at once).
 				return self:_wake("abort")
 			end
 			self:_arm("cure_sleep", self.c.CURE_SLEEP_MS, function(s)
@@ -1407,16 +1445,22 @@ function S:_job_read(m, awake)
 			j.t_woke = now
 			self:_arm_watch(j, now)
 		end
+		if j.abort then
+			-- Control4 acted during the cure (7.4 step 10): its own write follows the wake, its input
+			-- included, and nothing of the cure's goes after it (AR4, AR7: never back to B over
+			-- Control4's selection).
+			return self:_end_job("aborted", j.abort)
+		end
 		if m.input ~= j.input then
-			-- An input switching setting back on moved it (7.4 step 7): Control4's input again.
-			self:_send({ hdmiSource = "input" .. j.input }, { kind = "cure", step = "seat" })
+			-- An input switching setting back on moved it (7.4 step 7): Control4's input again,
+			-- unless a Control4 input write is on its way (that write is Control4's input).
+			if not self:_pending_input() then
+				self:_send({ hdmiSource = "input" .. j.input }, { kind = "cure", step = "seat" })
+			end
 			return self:_end_job("failed", "the box woke on " .. hdmi(m.input))
 		end
 		if action_busy(m) then
 			return self:_end_job("failed", "a firmware action began")
-		end
-		if j.abort then
-			return self:_end_job("aborted", j.abort)
 		end
 		if j.how == "sr4" or (j.how ~= "sr3" and not j.pre.syncing) then
 			return self:_end_job("success")
@@ -1525,7 +1569,15 @@ function S:_end_job(outcome, detail)
 		-- The plan's start goes as planned when the cure could not carry it.
 		local f = shallow(j.plan_fields)
 		f.hdmiActive = nil
-		self:_send(f, j.plan_tag ~= nil and j.plan_tag or { kind = "cure", step = "start", plan = true })
+		local sent = self:_send(f, j.plan_tag ~= nil and j.plan_tag or { kind = "cure", step = "start", plan = true },
+			function(s, t, okk, model, why, d)
+				s:_plan_answer(j, t, okk, model, why, d)
+			end)
+		if not sent then
+			self:_plan_answer(j, nil, false, self.prev, "not sent")
+		end
+	elseif j.how == "sr3" and not j.t_start then
+		self:_plan_answer(j, nil, false, self.prev, "superseded") -- a Control4 write took the plan's place
 	end
 	if type(j.done) == "function" then
 		local ok, err = pcall(j.done, outcome == "success", text or detail or outcome)
@@ -1735,11 +1787,43 @@ function S:_fix_read(m, awake, now)
 	if now - seen.at < self.c.INPUT_CONFIRM_MS then
 		return
 	end
+	if self:_takeover() then
+		return -- 7.5: nothing of the driver's while a take-over asks or waits; the next read acts
+	end
 	self.fix_seen = nil
 	if self:_fight_move(target) then
 		return
 	end
 	self:_put_back(m, target, now)
+end
+
+-- Whether a read like `m` shows a move this module will put back (8.2), by _fix_read's own
+-- tests, for the driver's "one line for the pair": the guard sees a read before this module
+-- does, and its input_changed line is left out only when this module will say the pair.
+function S:puts_back(m)
+	local ok, v = pcall(function()
+		if type(m) ~= "table" or (self.job and self.job.window) or (self.fix and self.fix.out) then
+			return false
+		end
+		self:_load()
+		local w, sess = self:_wiring(), self:_watching()
+		local at_rest = w == "second_output" and (sess == "rest" or sess == "off") and self:_plan() ~= "unknown"
+		if awake_of(m) ~= true or not m.input or not (IN_SESSION[sess] or at_rest) then
+			return false
+		end
+		local target = self:_target()
+		if not target or m.input == target or self:_pending_input() then
+			return false
+		end
+		if self.baseline_left > 0 or (self.base and self.base.input == m.input) then
+			return false -- the baseline: reported, not undone (N7)
+		end
+		if self.fight.held or input_count(m) < 2 or m.model == "HSB3" then
+			return false
+		end
+		return not (self.refused and self.refused.n == target and self.refused.model == m.model)
+	end)
+	return ok and v == true
 end
 
 -- One more read soon: p:soon where the driver gives it, else the poller hurried until it.
@@ -1751,7 +1835,9 @@ function S:_confirm_read()
 	end
 end
 
--- Counts a move toward the fight bound; true when the put-backs now stop.
+-- Counts a move toward the fight bound; true when the put-backs now stop. Each confirmed
+-- sighting of the box off the target is one move; a put-back that does not land counts once,
+-- through the sighting that follows it (8.2), never a second time at its answer.
 function S:_fight_move(target)
 	local now, f = self.now(), self.fight
 	if f.at and now - f.at <= self.c.FIGHT_WINDOW_MS then
@@ -1809,15 +1895,19 @@ function S:_put_back(m, target, now)
 			s:_say(string.format("%s refuses %s: connect the receiver's second output to an input it has in Composer",
 				ucfirst(n2.box), hdmi(target)), nil, true)
 		end
-		s:_fight_move(target)
+		-- Not counted here: the box still off the target is the next sighting's move (8.2).
 	end
 	if plan == "sync" and m.syncing ~= true then
-		-- The move ended the sync: the route's own start names the target and arms the guard.
+		-- The move ended the sync: the route's own start names the target and arms the guard. It is
+		-- the seat's own, not Control4's start or selection: the fight count it would clear in
+		-- start_plan and selected stands (AR8, 8.2).
 		fix.resumed = true
 		fix.landed = landed
+		self.own_resume = true
 		local ok, why = self:_dep("resume", function(okk, w)
 			self:_run(landed, okk ~= false, w)
 		end)
+		self.own_resume = nil
 		if ok == false then
 			self:_run(landed, false, why)
 		end
@@ -1896,6 +1986,9 @@ function S:_stop_read(m, now)
 	if now - seen.at < self.c.PLAN_STOP_CONFIRM_MS then
 		return
 	end
+	if self:_takeover() then
+		return -- 7.5: nothing of the driver's while a take-over asks or waits; the next read acts
+	end
 	self.ps_seen = nil
 	local names = self:_names()
 	local why = plan == "off" and (names.room .. " is off")
@@ -1909,12 +2002,23 @@ function S:_stop_read(m, now)
 		s.ps_out = nil
 		if okk then
 			s:_say(text)
-		else
-			s.log.info("seat: the plan stop did not land (%s)", tostring(w))
-			if s.plink == link then
-				s.plink = nil -- not stopped: a later read is no start "again on the same link"
-			end
+			return
 		end
+		s.log.info("seat: the plan stop did not land (%s)", tostring(w))
+		if s.plink ~= link then
+			return
+		end
+		if w == "superseded" or w == "cancelled" then
+			s.plink = nil -- a Control4 write took its place, or the queue was cleared: no stop was ours
+			return
+		end
+		-- Not stopped (not landed, refused, not sent, busy): once per link all the same, so a box or
+		-- client that keeps the sync on meets one stop, not a loop (AR8); said once, left running.
+		link.failed = tostring(w)
+		local said = string.format("Could not stop a sync Control4 did not ask for (%s; the box did not take the "
+			.. "stop on %s): left running", why, hdmi(input))
+		link.reported, link.attention = true, said
+		s:_say(said, said, true)
 	end)
 	if ok then
 		self.plink = link
@@ -2005,6 +2109,9 @@ function S:_observe(m)
 	end
 	self.was_syncing = m.syncing == true
 	self:_track(m, awake)
+	if self.plink and self:_last_word() == "start" then
+		self.plink = nil -- 8.4: Control4 started the box since: a later sync is a new one, stopped once again
+	end
 	self:_link_read(m)
 	self:_watch_read(m)
 	self.prev, self.prev_at = m, now
@@ -2032,22 +2139,26 @@ end
 
 -- start_plan (5.2, 5.3) -----------------------------------------------------------------------------
 
-function S:start_plan(fields, model, tag)
-	local out, after = self:_run(self._start_plan, fields, model, tag)
+function S:start_plan(fields, model, tag, cb)
+	local out, after = self:_run(self._start_plan, fields, model, tag, cb)
 	if out == nil then
 		return fields, nil
 	end
 	return out, after
 end
 
-function S:_start_plan(fields, model, tag)
+function S:_start_plan(fields, model, tag, cb)
 	if type(fields) ~= "table" then
 		return fields, nil
 	end
 	self:_load()
 	local m = type(model) == "table" and model or self.prev
-	-- A Control4 start: a new plan, the end of a fight hold (8.2) and of a give-up (7.4).
-	self.fight = { count = 0, at = nil, held = false }
+	-- A Control4 start: a new plan, the end of a fight hold (8.2) and of a give-up (7.4); the
+	-- put-back's own resume is no Control4 start, and leaves the fight count as it stands.
+	if not self.own_resume then
+		self.fight = { count = 0, at = nil, held = false }
+	end
+	self.plink = nil -- 8.4: Control4 started the box: a later sync it did not ask for is stopped once again
 	self:_end_episode("start")
 	self.run = nil
 	local B = input_number(fields.hdmiSource) or (m and m.input)
@@ -2080,16 +2191,19 @@ function S:_start_plan(fields, model, tag)
 		end
 		local plan_fields = shallow(fields)
 		self.log.info("seat: SR3 on %s: the wake, the input, then the cure carries the start", hdmi(B))
-		self:_begin("sr3", B, { plan_fields = plan_fields, plan_tag = tag, risk = true })
+		self:_begin("sr3", B, { plan_fields = plan_fields, plan_tag = tag, plan_cb = cb, risk = true })
 		return shrunk, "seat"
 	end
 	self.log.info("seat: a start into %s, at risk: the cure follows on its verdict (SR0)", hdmi(B))
 	return out, "cure"
 end
 
--- A Control4 selection, from the start's hdmiSource or programming (8.2).
+-- A Control4 selection, from the start's hdmiSource, programming or any Control4 input write (8.2):
+-- it ends a fight hold, except the put-back's own resume naming the target.
 function S:_selection(n)
-	self.fight = { count = 0, at = nil, held = false }
+	if not self.own_resume then
+		self.fight = { count = 0, at = nil, held = false }
+	end
 	self.fix_seen = nil
 	if self.base then
 		self.base.input = nil
@@ -2209,8 +2323,17 @@ function S:_abort(j, fields, why)
 			return self:_end_job("aborted", j.abort)
 		end
 	end
-	if (j.phase == "sleep" or j.phase == "asleep") and self:_wiring() == "second_output" then
-		return self:_wake("abort") -- the wake goes first, alone; the Control4 write follows it
+	if j.phase == "sleep" or j.phase == "asleep" then
+		-- The sleep is out: its write ends here, so the queue neither sends it again nor merges it
+		-- with the Control4 write (AR1: the cure's power save goes alone; a Room Off merged with it
+		-- would sleep the box with the stop, an input with it select while asleep, AF17).
+		self:_dep("drop", "cure")
+		if self:_r5_hold(j) then
+			return -- R5 (display wirings): no wake; the try ends "held" at its step (7.4 step 10)
+		end
+		-- The wake goes first, alone, in every wiring; the Control4 write waits for the first read
+		-- after its answer (the queue's alone, AR2), so it never reaches the sleeping box first.
+		return self:_wake("abort")
 	end
 	if j.phase == "start" then
 		return self:_end_job("aborted", j.abort)
@@ -2377,7 +2500,8 @@ function S:_status()
 		offers = self:_offers(),
 		fixes = self.fixes,
 		fight_held = self.fight.held == true,
-		plan_stopped = self.plink and not self.plink.left and { input = self.plink.input, at = self.plink.at } or nil,
+		plan_stopped = self.plink and not self.plink.left and not self.plink.failed
+			and { input = self.plink.input, at = self.plink.at } or nil,
 		cure_watch = self.rec ~= nil and self.rec.cure_watch == true,
 		seat_pending = self.sr4_want ~= nil or (j ~= nil and j.how == "sr4"),
 		gave_up = ep ~= nil and ep.gave_up == true,

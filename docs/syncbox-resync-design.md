@@ -8,6 +8,13 @@ finding of the reviews is resolved in the text below or answered in the
 Review log (section 18). Status: **built on branch `feature/resync-hold-586` (PR #587), awaiting the owner's probe visits and the house test.** Every
 builder works against this text; a change goes through the coordinator.
 
+**Amended 2026-12-04 (#602).** The box now rests awake and its auto-sync
+is kept off, a sync with no picture gets a short sleep and wake on the
+wired input (the cure), and the owner reversed "never switch back"
+([`syncbox-awake-design.md`](syncbox-awake-design.md), its 2.6 and section
+9). The rows and rules that contract changes keep their text and carry a
+dated note.
+
 It builds on the 2.0 design ([`hdmi-sync-design.md`](hdmi-sync-design.md) 5.2
 to 5.8, O1 to O18), the contracts ([`hdmi-sync-contracts.md`](hdmi-sync-contracts.md)
 C1 to C5), the stage contracts for routing and for programming
@@ -274,6 +281,23 @@ stop to be seen).
 Rung 6 sits below 4 and 5 because an open Hue Sync app reads the box
 constantly: its trace may only break a tie, never veto a resync.
 
+**Amended 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) section 9, 7.6, 8.2):
+- **Rung 0.** Inside the seat module's cure window (`seat_window()` of
+  kind `cure`) the sleep and the stop are the driver's own: no `power`
+  release, no classification, no event, no count; the stop is held
+  silently, as a provisional hold is. Outside the window rung 0 stands.
+- **Rung 2.** The `input_changed` release stands, and during a session the
+  seat module then puts the input back (AQ3) and calls
+  `guard:adopt("input_fix")`, or the route's own start brings the sync back
+  when the move ended it; one Last Action line covers the pair. Inside a
+  re-seat's window rung 2 accepts its away and back inputs.
+- **Rung 4.** A missing link on the selected input is evidence only once a
+  picture was seen under the intent (`picture_seen`), or while the sync is
+  young (`LINK_GRACE_MS`, 20 s from the arming, a heal or a resume): a sync
+  that never had a picture is a condition, not a change (AF12). The output
+  and bridge clauses are unchanged.
+
 **The bridge's `AREA` message is not evidence.** `syncboxes:on_stream`
 (`hue_bridge/bridge/syncboxes.lua`) sets `streamer` to `this_box` when the
 box's own area is the one that changed and `other` otherwise: it compares
@@ -375,6 +399,24 @@ nothing else changes. The budget is the other limit: 6 tries in 10 minutes;
 when it is spent the guard releases `budget`, Attention says so, and the
 Resume Sync Now click is offered.
 
+**Amended 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) section 9, 7.6):
+- **The budget.** With the box's auto-sync kept off, the guard's own resume
+  heals every resync, so a resume that is **confirmed** (held through
+  `CONFIRM_MS`) is taken off the budget's list; one that does not land, or
+  ends with evidence inside `CONFIRM_MS`, still counts. The storm rule is
+  unchanged.
+- **The cure's window.** While the seat module's cure runs, the HOLDING
+  rows above do not apply to its stop: the guard holds silently (no Sync
+  Interrupted, `SYNC_INTERRUPTED` unchanged, `keeping` true, the view held),
+  resumes nothing and counts nothing for the storm or the budget, and the
+  sync's return inside the window is an uncounted heal back to ARMED. A
+  window that closes with no sync leaves no hold time: `HOLD_MS` is counted
+  from the cure's sleep, the stop is classified with evidence `cure` (Sync
+  Interrupted fires), one resume goes at once from the first read that
+  shows the box awake, and the guard goes SUSPENDED with `keeping` false if
+  it does not land.
+
 **Bounded.** `GIVE_UP_MS` runs from the first stop of an episode (the entry
 into HOLDING or SUSPENDED from ARMED or IDLE) and is reset only by a
 **confirmed** resume or a release. A failed try inside `CONFIRM_MS` does
@@ -396,7 +438,7 @@ specs. The probe may change them (13.4).
 |---|---|---|
 | `READ_ARMED_MS` | 2000 | a 2 to 8 s resync is seen as stop and relink, not an unexplained gap; 2 s is Home Assistant's former interval (api-research 2.12) and no floor is published (2.13); only while a sync is intended and shown. The probe watches the box's service time (13.0) |
 | `READ_HOLD_MS` | 1000 | the poller's floor (`poller.AFTER_COMMAND_MS`); the driver's client sends one request at a time |
-| `HOLD_MS` | 20000 | re-lock 1 to 10 s [assumed] plus the stable window plus a start; longer is an honest stop |
+| `HOLD_MS` | 20000 | re-lock 1 to 10 s [assumed] plus the stable window plus a start; longer is an honest stop. Since #602 ([`syncbox-awake-design.md`](syncbox-awake-design.md) section 9): after a cure's window that closes with no sync, counted from the cure's sleep, not from the close |
 | `STABLE_MS` | 3000 | at least two reads 1 s apart with every gate true and the parsed specs equal; a transient `linked` before HDCP finishes would start sync into a blank screen. The probe sets it from the shortest accepted start (13.4) |
 | `STABLE_STORM_MS` | 6000 | during a storm |
 | `CONFIRM_MS` | 3000 | a start accepted and then off again after a couple of seconds is reported by users (HA-FORUM 95, 102); two reads of syncing end it |
@@ -408,7 +450,7 @@ specs. The probe may change them (13.4).
 | `TRANSIENT_16_MS` | 10000, twice | code 16 with the bridge `connected` or `streaming` and no `busy`: a stale stream slot [assumed]; a third 16 releases `backoff` |
 | `PROBATION_MS` | 60000 | longer than any flap train (D9) |
 | storm | 3 evidenced stops in 60 s | |
-| budget | 6 tries in 600 s | |
+| budget | 6 tries in 600 s | Since #602 ([`syncbox-awake-design.md`](syncbox-awake-design.md) section 9): a confirmed resume is taken off the list; failed tries stay |
 | `HURRY_MIN_MS` | 1000 | `poller:hurry` never reads faster |
 
 ### 3.5 The wirings' plans, and the gates
@@ -578,6 +620,15 @@ These extend the eight rules of [`edge-cases-syncbox.md`](edge-cases-syncbox.md)
    after evidence of an HDMI change, under a plan that still says sync. The
    coordinator adds that sentence to the first two places and agent C to the
    header of `follow.lua` (15).
+   **Superseded 2026-12-04** in its "one exception" and its "never
+   overrules an outside choice" (#602,
+   [`syncbox-awake-design.md`](syncbox-awake-design.md) AD8, AD10, 8.2,
+   8.4): the owner reversed "never switch back" (AQ3) and decided AQ5, so
+   the exception widens. During a session an input Control4 did not select
+   is put back at once, in every wiring, and a sync whose last Control4
+   word is not a start is stopped while Control4's plan says off or Do not
+   sync. The guard itself still only resumes a sync Control4 started; the
+   put-back and the stop belong to the seat module.
 3. **Evidence, not guesses.** Verdicts come from the box's reads, the
    queue's tags, Director's commands and the bridge's state as the box
    reads it. The bridge's `AREA` message is a hint to read, never evidence.
@@ -589,6 +640,15 @@ These extend the eight rules of [`edge-cases-syncbox.md`](edge-cases-syncbox.md)
    2), switch an input, write `behavior`, `hue` or `device`, resume into a
    room that is off or on a source Control4 left, resume before the link is
    stable, flash lamps per flap, show `SYNC_ACTIVE` 1 past `HOLD_MS`.
+   **Amended 2026-12-04** (#602,
+   [`syncbox-awake-design.md`](syncbox-awake-design.md) sections 4 and 7,
+   4.9): scoped to the guard. The guard still never wakes a box, writes
+   `behavior`, switches an input or resumes after a sleep. Other owners now
+   do some of these by the owner's decision, each with its own rules:
+   keep-awake wakes a box that sleeps (AQ2, section 4), the cure sleeps and
+   wakes it on the wired input (R7, 7.4), the seat module puts an input
+   back (AQ3, 8.2), and `own.lua` writes `behavior` to keep the box's own
+   automations off, the idle timer included (AQ1, 4.9).
 6. **Raw truth stays visible**; Control4's view may lag by `HOLD_MS` and
    says so.
 7. **Everything is bounded**: a clock for every wait (`HOLD_MS`, `WAIT_MS`,
@@ -612,8 +672,8 @@ Verified in the code of build 723 (`src/hue_syncbox/`, `src/hue_bridge/`):
 | V5 | A stop to `SYNC_ACTIVE` 0 fires Sync Stopped and releases the hand-set holds; `prg.icons` follows `programming:icon_state`; programming reads the model through `model_now` | `syncbox/programming.lua` (`_after`, `events_of`, `_effective`), `driver.lua` `prg.icons` |
 | V6 | `av` keeps a route and no "sync wanted" flag; `follow` acts on room, wiring and contact changes only and skips an intent the box already shows (`differs`) | `syncbox/av.lua`, `syncbox/follow.lua` |
 | V7 | `state.lua` reads each input's name, type and status, not `hdmi.output`, `contentSpecs`, the two support flags or `registrations`; it keeps `link_auto_sync` and `model.wiring` (`in_line`, `behind_receiver`, `second_output`) | `syncbox/state.lua` `read_inputs`, `read_behavior` |
-| V8 | The bridge puts lamps back `RESTORE_AFTER_S` = 3 s after the last lamp of an area stops streaming, and a stream that starts again cancels it; `HUE_SYNCBOX_STATE` carries `syncing` and feeds the W10 guard and the stream label (`label_owners`: a box that reports `syncing` false labels nothing); the lamps' `streaming` is the lamp model's flag that the command guard, the zone lights and the scenes read | `hue_bridge/bridge/entertainment.lua` `transition`, `check_restores`, `stream_label`; `bridge/syncboxes.lua` `state`, `label_owners`; `bridge/lights.lua` `is_streaming`; `bridge/zone_lights.lua` `stream_view` |
-| V9 | "Let Control4 choose inputs" writes `linkAutoSync` 0 | `syncbox/offers.lua` `PER_INPUT` |
+| V8 | The bridge puts lamps back `RESTORE_AFTER_S` = 3 s after the last lamp of an area stops streaming, and a stream that starts again cancels it; `HUE_SYNCBOX_STATE` carries `syncing` and feeds the W10 guard and the stream label (`label_owners`: a box that reports `syncing` false labels nothing); the lamps' `streaming` is the lamp model's flag that the command guard, the zone lights and the scenes read | `hue_bridge/bridge/entertainment.lua` `transition`, `check_restores`, `stream_label`; `bridge/syncboxes.lua` `state`, `label_owners`; `bridge/lights.lua` `is_streaming`; `bridge/zone_lights.lua` `stream_view`. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2 PB3, PB3b): the put-back always sends every lamp that streamed its last word, not only where Hue's view differs; the wait is 3 s where a bound box names the area, 12 s otherwise |
+| V9 | "Let Control4 choose inputs" writes `linkAutoSync` 0 | `syncbox/offers.lua` `PER_INPUT`. **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD10, 4.9): the choice is gone; `syncbox/own.lua` writes `linkAutoSync` 0 by itself, except on a second output with Follow Room None (N4) |
 | V10 | Order of a good read: `hello(false)` (the bridge's STATE) runs before `route.on_read` (where `av:confirm` ends the queue's writes) and before `prg.on_read`; `route.set_wiring` clears the queue and `av` on a wiring change, `per.boundary` returns while the raw model does not sync, `per.av_settings` reads the raw model | `driver.lua` `poll.on_state`, `route.set_wiring`, `per.boundary`, `per.av_settings` |
 | V11 | The box driver has no Attention row: Attention is the end of the Status row plus one log warning | `driver.lua` `ofr.attention_note`, `route.build`'s `follow` notify |
 | V12 | The driver stores its own `registration_id` | `syncbox/store.lua` |
@@ -881,6 +941,12 @@ because the box's STATE would otherwise lag a read behind (V10). The bridge
 therefore knows a deliberate stop before the area goes inactive. `syncing`
 stays the raw value.
 
+**Amended 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) 7.6): `keeping` is
+also true while the seat module's cure window runs, with or without a
+guard intent, so the cure's few seconds of stop put no lamp back and the
+stream's return cancels nothing.
+
 The bridge: while a bound box that streams, or last streamed, to an area
 says `keeping` true, the area is **kept** and three things hold:
 
@@ -934,7 +1000,7 @@ every resync darkens or changes the lamps for its duration.
 
 | Item | Detail |
 |---|---|
-| Property **When Sync Ends By Itself** (LIST) | `Resume after an HDMI change only` (default, the safe one), `Resume unless someone stopped it` (opt-in: also resumes an unexplained stop once, then probation), `Leave it`. "Leave it" is today's behaviour exactly: no guard, 5 s reads, no hold, Sync Stopped at once. A change of the property takes effect at the next read; "Leave it" releases `policy_off` at once |
+| Property **When Sync Ends By Itself** (LIST) | `Resume after an HDMI change only` (default, the safe one), `Resume unless someone stopped it` (opt-in: also resumes an unexplained stop once, then probation), `Leave it`. "Leave it" is today's behaviour exactly: no guard, 5 s reads, no hold, Sync Stopped at once. A change of the property takes effect at the next read; "Leave it" releases `policy_off` at once. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) N5, section 9): "today's behaviour" relied on the box's auto-sync healing every resync, which is now kept off; so `Leave it` means a resync ends the sync and nothing resumes it, and its help text says so: `Leave it: a sync that ends by itself, an HDMI resync included, stays off` |
 | Property **Sync Interruptions** (STRING, read-only) | 7.3 |
 | Sync Box Settings choice **Resume Sync Now** | listed only while the guard has released for one of the reasons of 7.4 and the wiring's `wanted()` still says `sync`; it calls `av:resume_now()` or `F:resume_now()`, an ordinary start |
 | Events 13 to 15, variable 10 | 7.2 |
@@ -986,7 +1052,7 @@ research of 2026-12-03.
 | R5 | Receiver input changed by hand | a flap with the key unchanged | auto with evidence: resume in the mode shown | correct the receiver or the room |
 | R6 | TV picture or HDMI mode change; the TV power-cycled | output flap (in line, behind a receiver), then inputs | auto while the box stays out of power save; when the TV's CEC or USB standby puts the box in power save (`cecPowersave`, `usbPowersave`) rung 0 releases `power`; on a second output the output is ignored | switch input; wake |
 | R7 | HDCP or EDID renegotiation, a cable glitch | a short flap; may fall between reads | auto with evidence; else unexplained (released and offered by default) | resume on no evidence by default |
-| R8 | A storm, 3 or more evidenced stops in 60 s | the stop count | auto, quiet (stable window x2); at 6 tries in 10 min, release `budget`; offered: Resume Sync Now | one resume per flap; Attention spam |
+| R8 | A storm, 3 or more evidenced stops in 60 s | the stop count | auto, quiet (stable window x2); at 6 tries in 10 min, release `budget`; offered: Resume Sync Now. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) section 9): a confirmed resume no longer counts as a try; seven failed tries in ten minutes still release `budget` | one resume per flap; Attention spam |
 | R9 | A long dropout: source asleep, off by its own remote (SB74), standby | the link stays down past `HOLD_MS` | auto within `WAIT_MS` of link absence; the honest stop shows at `HOLD_MS` | `SYNC_ACTIVE` 1 past `HOLD_MS`; wake blind |
 | R10 | The source returns after `WAIT_MS` | no intent | click: Director's `SET_INPUT`, the Hue Sync button, Resume Sync Now | resume a stale intent |
 | R11 | A resync within the queue's retry window after a start | the start has not landed | the queue's own resends (today); the pending start (3.1) is dormant until it lands or, for `av` and `follow`, R14 | two writers on one start |
@@ -1002,8 +1068,8 @@ research of 2026-12-03.
 | D1 | The Hue Sync app stops sync | build step 2: another registration changed; otherwise unexplained | released `person` once rung 6 sees it; else the policy: default released `unexplained` and offered | resume after a trace; `STOP_AREA` |
 | D2 | The app changes mode, intensity or area while syncing | still syncing | none: report; the intent's mode follows | revert it |
 | D3 | Another app takes the area | `busy` on the box's read for `BUSY_RELEASE_MS` | click: release `other_app`, offered | `STOP_AREA` from a resume (O12 is for a start asked now); release on the first `busy` read |
-| D4 | Control4 stops: Stop, Toggle, Hue Sync button, Power Save, Apply with Start=Stop, `av` OFF, leave, disconnect, follow's off and leave | the write | cleared at enqueue | a guard write behind a stop |
-| D5 | Room Off, DISCONNECT_OUTPUT, a source set to Do not sync | a write, or `wanted()` at the next read | cleared; At Room Off applies as today | sync in an off room |
+| D4 | Control4 stops: Stop, Toggle, Hue Sync button, Power Save, Apply with Start=Stop, `av` OFF, leave, disconnect, follow's off and leave | the write | cleared at enqueue. Since #602 ([`syncbox-awake-design.md`](syncbox-awake-design.md) AD7, 3.4) Power Save is refused and sends nothing, so it clears nothing | a guard write behind a stop |
+| D5 | Room Off, DISCONNECT_OUTPUT, a source set to Do not sync | a write, or `wanted()` at the next read | cleared; At Room Off applies as today. **Superseded 2026-12-04** in its "At Room Off" (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD1, 3.1): the property is gone; Room Off stops syncing and the box stays awake | sync in an off room |
 | D6 | The box's button, IR remote, or a Control4 IR code that matches a box code | no trace, steady | default: released `unexplained` and offered; opt-in: one resume, then D9 | claim certainty; resume by default |
 | D7 | Voice assistant, Hue cloud, the box's own HomeKit | no local trace | as D6 | claim certainty |
 | D8 | A Hue scene or automation on the area's lamps | the stream is unaffected [assumed] | none | stop the stream |
@@ -1020,17 +1086,17 @@ research of 2026-12-03.
 | S4 | Box reboot, firmware update, power loss | silence about 30 s (SB120), then passthrough | auto: at contact, after the identity check, within the five-minute rule | replay commands |
 | S5 | Director restarts, or Update Driver | the first read | adoption (3.8): behind a receiver and on a second output when the box syncs and the plan names a source; in line, not until the next Director command (the row says so); sends nothing; mid-dropout nothing resumes | any write at start (C14, W15) |
 | S6 | The box's address changes | timeouts, the same id found | auto: found by id, then S4 | send the token to another host |
-| S7 | Power save in a long dropout (`inactivePowersave`, the TV's CEC off, USB off) | `power` powersave | none: release `power` | wake blind; write the idle timer |
+| S7 | Power save in a long dropout (`inactivePowersave`, the TV's CEC off, USB off) | `power` powersave | none: release `power`. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) sections 4 and 7, 4.9): for the guard, as written; the triggers are now kept off by `own.lua` (AQ1), keep-awake wakes a box that sleeps anyway (AQ2), and inside a cure's window the sleep is the driver's own (no release) | wake blind; write the idle timer (the guard; keep-awake and `own.lua` do so by the owner's decision) |
 | S8 | A music route | `audioSyncSupported` true, video false | auto: judged by audio | resume as video |
 | S9 | Game mode | the shown mode | auto: the intent's mode, not another input's `lastSyncMode` | |
-| S10 | `linkAutoSync` starts a sync Control4 means off | no intent | offered, outside this contract (17); not guarded | auto-stop |
+| S10 | `linkAutoSync` starts a sync Control4 means off | no intent | offered, outside this contract (17); not guarded. **Decided 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD10, 4.9, 8.4, R3): the box's auto-sync is turned off by the driver, and a sync whose last Control4 word is not a start, while Control4's plan says off or Do not sync, is stopped once per link (the seat module, not the guard) | auto-stop (the guard; the seat module's plan stop is the owner's decision) |
 | S11 | The box resumes by itself | back to syncing | auto: adopt, no start sent | race the box |
-| S12 | The box switched input itself (I1) | the box's input is not the intent's, at any read | none: release `input_changed`; report | resume on the wrong input; switch back; let the intent's input follow the box |
+| S12 | The box switched input itself (I1) | the box's input is not the intent's, at any read | none: release `input_changed`; report. **Superseded 2026-12-04** in its "switch back" (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD8, 8.2): reversed by the owner (AQ3). The guard still releases `input_changed`; during a session the seat module then puts Control4's input back at once, whatever the other input holds, and calls `guard:adopt("input_fix")`, or starts the route again when the move ended the sync; one Last Action line replaces the guard's | resume on the wrong input; switch back (the guard; since #602 the seat module does, AQ3); let the intent's input follow the box |
 | S13 | A period boundary during the pause | | auto: applied after the resume, unless held | overwrite a hand hold |
 | S14 | Hue's end state at each stop (E13) | not ours | none | write it |
 | S15 | The box unreachable past five minutes | the poller's offline rule | release `offline` | resume on return without the identity check |
 | S16 | The box's token revoked in the Hue app (SB87, 401 or 403) | the poller's refusal | click: release `refused`; pair again | resume with a refused token |
-| S17 | A start plan skipped because the box already shows it (`follow.differs`) | `F:act` skips | auto: `guard:adopt("follow")`; a sync the Hue app or `linkAutoSync` started on the plan's source is kept | keep a sync on a source the plan does not name |
+| S17 | A start plan skipped because the box already shows it (`follow.differs`) | `F:act` skips | auto: `guard:adopt("follow")`; a sync the Hue app or `linkAutoSync` started on the plan's source is kept. **Unchanged 2026-12-04, and rarer** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) 4.9, N4, section 9): `linkAutoSync` is kept off except on a second output with Follow Room None, so after a resync the guard's own resume brings the sync back, not the box (S11 likewise) | keep a sync on a source the plan does not name |
 | S18 | The followed room's kind reads `unknown` for a moment (a listener hiccup) | `wanted()` `unknown` | auto: the intent is held for `UNKNOWN_MS`, then released `route` | release on a hiccup; hold forever |
 | S19 | The box's wiring changes mid-hold (the offer click, the Hue app) | `route.set_wiring` | auto: `guard:reset("wiring")`, released `wiring`; the new path starts clean | resume on the old path |
 
@@ -1107,7 +1173,7 @@ Each case names what must happen.
 | K2 | The flap fell between reads, the specs changed | rung 5: HOLDING, a resume |
 | K3 | Stop Sync (Control4) while HOLDING | no PUT; Sync Stopped once; the view honest |
 | K4 | An app stop with a steady link | default: a silent provisional hold (no variable, no event), then released `unexplained`: no PUT, Last Action, Resume Sync Now listed, Sync Stopped once; "Resume unless someone stopped it": one PUT, a second stop inside 60 s released `probation`, no second PUT |
-| K5 | A storm of 3 in 60 s, then 7 tries in 10 min | the stable window doubles; then `budget`, Attention, Resume Sync Now listed |
+| K5 | A storm of 3 in 60 s, then 7 tries in 10 min | the stable window doubles; then `budget`, Attention, Resume Sync Now listed. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) section 9): for failed tries; seven resyncs in ten minutes, each resumed and confirmed, are all resumed |
 | K6 | A 12-minute dropout | the stop shows at `HOLD_MS` (20 seconds as shipped; `SYNC_INTERRUPTED` 1), `wait` at 10 min of absence, no PUT on return |
 | K7 | The source returns at 4 minutes | SUSPENDED resumes: Sync Started and Sync Resumed |
 | K8 | Code 16 with `busy`; `connecting` | no `STOP_AREA`; no PUT while busy; `busy` for 12 s releases `other_app`; `connecting`: no PUT, not a try |
@@ -1123,9 +1189,9 @@ Each case names what must happen.
 | K18 | Music route; video not supported | resume as music by audio; unsupported content waits and resumes when supported |
 | K19 | A write that reverts inside `CONFIRM_MS` with evidence | a failed try; Sync Resumed does not fire |
 | K20 | A period boundary during the pause | applied after the resume unless held |
-| K21 | The property "Leave it" | today's behaviour exactly, including `syncbox_driver_spec.lua`'s Last Action check |
+| K21 | The property "Leave it" | today's behaviour exactly, including `syncbox_driver_spec.lua`'s Last Action check. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) N5): with the box's auto-sync off, a resync under `Leave it` ends the sync and nothing resumes it |
 | K22 | Power save in the hold | released, no wake |
-| K23 | The box switched input itself | released, no switch back |
+| K23 | The box switched input itself | released, no switch back. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD8, 8.2): no switch back by the guard; during a session the seat module puts the input back and the guard adopts it (`input_fix`) |
 | K24 | The bridge and `keeping` | no restore while true; a Control4 stop sends false before the area stops; the cap of `KEEP_CAP_S` = `HOLD_MS` + 5 s (25 s as shipped); an old bridge ignores the field; the label stays the box's name and the lamps keep `streaming` true while kept, a command to a kept lamp is answered with the known state, and both end with `keeping` false, the cap or the stream's return |
 | K25 | Lint: the one raw-queue path | the source scan and the raw-queue double of 3.1 |
 | K26 | `poller:hurry` | 2 s armed, 1 s holding, never under 1 s, ignored in power save, hint gap 1 s |
@@ -1379,6 +1445,14 @@ the Lighting menu. What applies:
   stop the sync; it ends when the box says `keeping` false, at the cap or when
   the stream returns. The coordinator adds a note under D21 in
   `docs/c4-lighting-guidelines.md`; no row changes status.
+  **Superseded 2026-12-04** in its commands and its put-back (#602,
+  [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2, 12):
+  with After A Sync Ends = Put the lights back a command to a held lamp is
+  sent and kept in the bridge's view (PB12), and the lamps are put back to
+  their last word, a command or a Hue-side change made during the sync
+  included, and to their state from before the sync only when nothing was
+  asked. The keep itself is unchanged, and a cure's stop is kept the same
+  way (PB7).
 - **Dealer view**: every state the guard holds is visible in a row, and
   nothing happens that the Documentation tab does not say.
 

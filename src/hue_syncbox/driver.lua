@@ -46,6 +46,18 @@
 -- (R 7.1), the bridge hears its keeping flag (R 7.5), and the rows, Status
 -- and Last Action say what it does (R 7.3, 7.4).
 --
+-- 2.0 beta 7 (#602, docs/syncbox-awake-design.md, "A" below) rests the box
+-- awake: Room Off stops syncing (A 3), keep-awake wakes a box that sleeps
+-- anyway (syncbox/awake.lua, A 4), the box's own automations are kept off
+-- (syncbox/own.lua, A 4.9), a start from rest waits for a fresh read (the
+-- pre-flight, A 5.2), and the seat module (syncbox/seat.lua) watches for a
+-- sync with no picture and cures it with a few seconds of power save on the
+-- wired input, puts back an input Control4 did not select and stops a sync
+-- Control4 did not ask for (A 5.3, 6 to 8). The driver only wires them (A
+-- 16.2): tko.set keeps Control4's last word and hands a write inside a cure
+-- to the seat, the views compose (the seat's over the guard's), and the
+-- bridge hears keeping through a cure.
+--
 -- The box's token never leaves syncbox/store.lua and syncbox/client.lua: no
 -- log line, row, Last Action or message here carries it (S2 §3.1), and the
 -- raw state Diagnostics prints has every secret field redacted (R1 §2.9).
@@ -99,6 +111,12 @@ local mod = {
 	names = require("syncbox.names"),
 	-- 2.0 beta 5 (#586): the Resume Guard.
 	guard = require("syncbox.guard"),
+	-- #602 (docs/syncbox-awake-design.md, "A" below): keep-awake (A 4), the
+	-- seat (A 5.3, 6 to 8: the cure, the input put-back, the plan stop) and
+	-- the box's own settings kept off (A 4.9).
+	awake = require("syncbox.awake"),
+	seat = require("syncbox.seat"),
+	own = require("syncbox.own"),
 }
 
 -- Dev builds only (#547, docs/fakebox-design.md §7): syncbox/devhooks.lua
@@ -167,10 +185,8 @@ local K = {
 	-- The settings rows (driver.xml; contracts C1.4) and their LIST items,
 	-- the default first: a value Composer did not offer reads as the default.
 	SYNC_MODE_ITEMS = { "Automatic", "Video", "Game", "Music", "Do not sync" },
-	ROOM_OFF_ITEMS = { "Power save", "Stop syncing and keep the picture" },
-	LEAVES_ITEMS = { "Stop syncing and keep the picture", "Power save" },
-	ROOM_OFF = "At Room Off",
-	LEAVES = "When The Source Leaves The Box",
+	-- (#602 A 3.2: At Room Off and When The Source Leaves The Box are gone;
+	-- the box rests awake and Room Off stops syncing.)
 	FOLLOW_ROOM = "Follow Room",
 	SOURCE_MODES = "Source Sync Modes",
 	INPUTS = 4,
@@ -227,7 +243,15 @@ local K = {
 		stop = "stopped from Control4", route = "source changed", room_off = "room off", power = "power save",
 		input_changed = "input changed", bridge_lost = "Hue Bridge lost", person = "stopped", unexplained = "stopped",
 		probation = "stopped", other_app = "another app", offline = "box offline", unpaired = "unpaired",
-		refused = "key refused", wiring = "wiring changed", policy_off = "Leave it" },
+		refused = "key refused", wiring = "wiring changed", policy_off = "Leave it", cure = "picture repair" },
+	-- #602 A 3.3 (AC6): once per install of this build, at its first good read
+	-- of a paired box: a box that reads asleep then rested in power save at
+	-- Room Off before the update (the stored property itself is never read).
+	REST_AWAKE_KEY = "syncbox_rest_awake",
+	REST_AWAKE_TEXT = "At Room Off: the box now stays awake and only stops syncing (#602)",
+	-- #602 A 4.9: Forget Pairing waits this long at most for the box's own
+	-- settings to go back (a PUT and a read, 6 s each, and the client's grace).
+	FORGET_OWN_MS = 30000,
 }
 
 -- "HDMI 1 Sync Mode" ... "HDMI 4 Sync Mode".
@@ -596,14 +620,18 @@ local function status_text()
 	if d.refusal then
 		return d.refusal
 	end
-	-- The Resume Guard's pause or wait (#586, R 7.3), after the raw state.
+	-- The Resume Guard's pause or wait (#586, R 7.3), after the raw state;
+	-- keep-awake's and the seat module's words (#602 A 4.10, 6.4: a box
+	-- being woken or held asleep, a sync with no picture and its cure).
 	-- Behind a receiver and on a second output, the room it follows (W1,
 	-- W2, W4, W16); in line nothing more. Stage 4: an area gone in Hue,
 	-- invalid or not chosen (areas.lua, design 8), and what waits for a
 	-- person (ofr.attention_note).
-	local words = d.sync
-	for _, note in ipairs({ route.guard_note() or false, fr.note() or false, ofr.area_note() or false,
-		ofr.attention_note() or false }) do
+	-- A box asleep: keep-awake's words stand for the raw "Power save" (A
+	-- 4.10: "Waking the box from power save", "Power save (overheating)").
+	local words = route.awake_words(st.model) or d.sync
+	for _, note in ipairs({ route.guard_note() or false, route.seat_note() or false, fr.note() or false,
+		ofr.area_note() or false, ofr.attention_note() or false }) do
 		if note then
 			words = words .. "; " .. note
 		end
@@ -685,8 +713,8 @@ local function refresh_box_rows()
 		if st.link_match == false then
 			link_text = link_text .. " (not the Hue Bridge bound in Control4)"
 		end
-		-- Input Switching: the offers' row, with Attention while Control4
-		-- routes through a box that switches inputs by itself (S4 §1.4).
+		-- Input Switching: the box's own settings as syncbox/own.lua keeps
+		-- them off (#602 A 4.9: "Kept off by Control4").
 		texts = { Wiring = d.wiring, Sync = d.sync, Inputs = d.inputs, ["Bridge Link"] = link_text,
 			["Input Switching"] = ofr.switching_row(d.input_switching) }
 	else
@@ -732,13 +760,28 @@ local function call(module, method, ...)
 	return nil
 end
 
+-- #602 (A 16.2: "every entry is pcall-wrapped by the driver"): the new
+-- modules' entry points, as `call`, under pcall; a failure logs and gives
+-- nil, so a read or a write goes on as before.
+local function try(module, method, ...)
+	if not (module and type(module[method]) == "function") then
+		return nil
+	end
+	local ok, a, b = pcall(module[method], module, ...)
+	if not ok then
+		log.error("%s failed: %s", method, tostring(a))
+		return nil
+	end
+	return a, b
+end
+
 -- The settings rows (stage 3) ------------------------------------------------------------
 -- The LIST rows av.lua and follow.lua read by name (S3 §3; contracts C1.4):
 -- the value Composer set, else the row's default (a value no item matches,
 -- or none yet). Composer calls OnPropertyChanged on a Set [verified: API
 -- 24_properties/_3-OnPropertyChanged.md]; late init replays every row.
 
-local LISTS = { [K.ROOM_OFF] = K.ROOM_OFF_ITEMS, [K.LEAVES] = K.LEAVES_ITEMS, [K.POLICY] = K.POLICY_ITEMS }
+local LISTS = { [K.POLICY] = K.POLICY_ITEMS }
 for n = 1, K.INPUTS do
 	LISTS[K.input_mode(n)] = K.SYNC_MODE_ITEMS
 end
@@ -778,8 +821,8 @@ end
 -- Which rows the wiring shows (S3 §5; W §7.2) ------------------------------------------
 -- In line the HDMI n Sync Mode rows (as many as the box has inputs: one on
 -- an HSB3, contracts C1.4); behind a receiver and on a second output Follow
--- Room and Source Sync Modes. At Room Off and When The Source Leaves The Box
--- apply in every wiring and are never hidden. Hidden with
+-- Room and Source Sync Modes; When Sync Ends By Itself applies in every
+-- wiring and is never hidden. Hidden with
 -- C4:SetPropertyAttribs(name, 1), shown with 0 [verified: API
 -- 24_properties/_4-SetPropertyAttribs.md: not in OnDriverInit], at once and
 -- again with the Last Action rows' re-assertion (wrap.assert_soon), since
@@ -1049,9 +1092,74 @@ function route.on_read(model)
 	-- queue's writes (their landings armed it), before programming hears
 	-- its view (prg.on_read).
 	route.guard_call("observe", model)
+	-- #602 (A 4.2, 4.7, 4.9, 16.2): a contact after a silence makes the
+	-- seat's next two reads a baseline; then the seat, keep-awake and the
+	-- box's own settings see the read, in that order, after the guard.
+	if route.silence_ended() then
+		try(m.seat, "contact")
+	end
+	try(m.seat, "observe", model)
+	try(m.awake, "observe", model)
+	try(m.own, "observe", model)
 	fr.check()
 	call(m.follow, "wiring_changed", st.wiring)
 	vis.update()
+	-- B's session and the pre-flight's fresh read judge the read the
+	-- modules above judged (A 5.2).
+	try(m.follow, "observe", model)
+	try(m.preflight, "observe", model)
+	route.rest_awake_said(model)
+	route.set_idle()
+end
+
+-- #602 A 4.4, 4.7: two or more failed reads in a row spanning SILENCE_MS
+-- (poll.on_failed counts them) end at this good read: a contact.
+function route.silence_ended()
+	local silent = (st.fails or 0) >= 2 and st.fail_first_at ~= nil
+		and now_ms() - st.fail_first_at >= mod.awake.C.SILENCE_MS
+	st.fails, st.fail_first_at = 0, nil
+	return silent
+end
+
+-- #602 A 3.3 (AC6): the first good read of a paired box after this build's
+-- install says once that Room Off now leaves the box awake, for an install
+-- that had At Room Off = Power save. The removed row's value is read while
+-- Director still keeps it [assumed either way: 3.3 expects it gone, AM18
+-- reads it]; once it is gone, a box asleep at that read stands for it (it
+-- rested in power save at Room Off before).
+K.OLD_ROOM_OFF, K.OLD_POWER_SAVE = "At Room Off", "Power save"
+
+function route.rest_awake_said(model)
+	if not st.paired or st.rest_awake_done then
+		return
+	end
+	st.rest_awake_done = true
+	local ok, done = pcall(C4.PersistGetValue, C4, K.REST_AWAKE_KEY)
+	if ok and done ~= nil then
+		return
+	end
+	pcall(C4.PersistSetValue, C4, K.REST_AWAKE_KEY, 1)
+	local old = Properties and Properties[K.OLD_ROOM_OFF]
+	if old == K.OLD_POWER_SAVE or ((old == nil or old == "") and mod.awake.of(model) == false) then
+		last_action(K.REST_AWAKE_TEXT)
+	end
+end
+
+-- #602 A 4.8: the at-rest cadence (p:set_idle) while no session runs, the
+-- box does not sync, the guard is IDLE and no remedy runs. A session is
+-- "start" or "watching" (av's or follow's); "unknown" after a restart is no
+-- session until Director routes or the room acts, each of which reads at
+-- once.
+function route.set_idle()
+	if not m.poller then
+		return
+	end
+	local s = route.session()
+	local seat_s = route.seat_status()
+	local rest = s.state ~= "start" and s.state ~= "watching" and not (st.model and st.model.syncing == true)
+		and (route.guard_status().state or mod.guard.IDLE) == mod.guard.IDLE and not try(m.seat, "window")
+		and not seat_s.curing and not seat_s.reseating
+	try(m.poller, "set_idle", rest == true)
 end
 
 -- W22: the box's wiring changed (soloMode or arcBypassMode, set in the Hue
@@ -1070,9 +1178,12 @@ function route.set_wiring(wiring)
 		tko.cancel(nil, "cancelled")
 		call(m.queue, "clear")
 		call(m.av, "reset")
-		-- #586 (R 3.7, S19): the new path starts clean.
-		st.own_start = nil
+		-- #586 (R 3.7, S19): the new path starts clean; #602 (AC20): the seat
+		-- record, the cure watch and keep-awake's latch describe the cables.
+		st.own_start, st.c4_word = nil, nil
 		route.guard_call("reset", "wiring")
+		try(m.seat, "reset", "wiring")
+		try(m.awake, "reset", "wiring")
 		local words = { in_line = "Control4 routes through the box and each input sets its sync mode",
 			behind_receiver = "Control4 routes through the box and the followed room's source sets the sync mode",
 			second_output = "the followed room's power and source drive the box" }
@@ -1112,7 +1223,13 @@ function route.room_change(state, prev)
 	if route.wiring() == "behind_receiver" then
 		call(m.av, "room_changed", state, prev)
 	end
+	-- #602 (A 4.4, 4.6): the followed room's Room Off is keep-awake's (in
+	-- line Director's OFF says it, route.received).
+	if type(state) == "table" and state.kind == "off" and route.wiring() ~= "in_line" then
+		try(m.awake, "room_off")
+	end
 	route.sources_row()
+	route.set_idle()
 	refresh_status()
 end
 
@@ -1144,7 +1261,10 @@ function route.received(command, params)
 	elseif (command == "SET_INPUT" or command == "SET_OUTPUT_INPUT") and route.wiring() == "behind_receiver" then
 		-- W20: once Director has set the rooms' paths.
 		arm("path_offer", K.PATH_OFFER_MS, route.path_offer)
+	elseif command == "OFF" then
+		try(m.awake, "room_off") -- #602 A 4.4, 4.6: Control4's Room Off
 	end
+	route.set_idle()
 	refresh_status()
 end
 
@@ -1185,8 +1305,11 @@ function route.forget()
 	tko.cancel(nil, "cancelled")
 	call(m.queue, "clear")
 	call(m.av, "reset")
-	st.own_start = nil
+	st.own_start, st.c4_word = nil, nil
 	route.guard_call("reset", "unpaired")
+	-- #602: keep-awake's and the seat's records of the box go with it.
+	try(m.seat, "reset", "forget")
+	try(m.awake, "reset", "forget")
 	st.wiring = nil
 	C4:PersistDeleteValue(K.WIRING_KEY)
 	fr.apply()
@@ -1258,8 +1381,13 @@ local function link_ids()
 	local model = st.model or {}
 	local bridge_id = type(model.bridge) == "table" and model.bridge.id or nil
 	-- #586 (R 7.5): `syncing` stays the raw state; the guard's keeping flag
-	-- rides beside it (nil, left out, while there is no guard).
-	return st.box_id, bridge_id, model.area, model.syncing, st.keeping
+	-- rides beside it (nil, left out, while there is no guard). #602 (A 7.6,
+	-- 16.2): true through a cure's window too, with or without a guard intent.
+	local keeping = st.keeping
+	if route.cure_window() then
+		keeping = true
+	end
+	return st.box_id, bridge_id, model.area, model.syncing, keeping
 end
 
 -- HELLO at late init, on binding and after pairing (C5); after a read, only
@@ -1427,7 +1555,7 @@ end
 -- syncbox/programming.lua owns the commands, the variables, their events
 -- and the conditionals; the driver hands it every read and every press.
 
--- Made in OnDriverInit, where its ten variables are added (C1.9); the parts
+-- Made in OnDriverInit, where its eleven variables are added (C1.9); the parts
 -- late init builds (the take-over's view of the queue, the periods, the
 -- areas) are handed over as functions. PersistData without the encrypted
 -- flag (#547). Programming reads Control4's view of the box: while the
@@ -1445,6 +1573,14 @@ function prg.build()
 		log = log,
 		persist_get = function(name) return C4:PersistGetValue(name) end,
 		persist_set = function(name, value) return C4:PersistSetValue(name, value) end,
+		-- #602: a start-type intent wakes through keep-awake's back-off and
+		-- holds (A 4.6); Get Ready (5.4); a selection is the put-back's
+		-- target (8.2); Power Save's refusal names the device (3.4).
+		started = function(origin) try(m.awake, "started", origin) end,
+		get_ready = function(done) return route.get_ready(done) end,
+		selected = function(n) route.selected(n) end,
+		name = function() return route.box_name() end,
+		now = now_ms,
 	})
 	m.programming:init()
 end
@@ -1510,10 +1646,50 @@ function prg.on_read(model, before)
 	if taken then
 		call(m.programming, "observe", view, nil, "takeover")
 	end
+	prg.ready(view)
 	prg.icons()
 	tko.on_read(model)
 	per.row()
 	ofr.on_read(model, before)
+end
+
+-- #602 A 5.4, 5.5: Ready from Control4's view (the seat module's inside a
+-- cure window, so a cure moves neither SYNC_READY nor events 16 and 17),
+-- settled over two reads READY_SETTLE_MS apart (programming's ready_seen;
+-- the confirming read asked then, 4.8), held low while SR4 will follow.
+function prg.ready(view)
+	if not m.programming then
+		return
+	end
+	local waiting = try(m.programming, "ready_seen", route.ready(view))
+	if waiting and not st.timers.ready then
+		arm("ready", mod.programming.READY_SETTLE_MS, function()
+			if trusted() and not st.trouble then
+				m.poller:soon("ready")
+			end
+		end)
+	end
+end
+
+-- 5.5: paired, trusted, online and not refused; awake; the bridge link
+-- connected, streaming or busy, or not reported; an area set; no firmware
+-- action; on Control4's input where the wiring names one (behind a receiver
+-- and on a second output, the session's target); no SR4 pending. A picture
+-- and an input at risk are not part of it.
+function route.ready(view)
+	if not (st.paired and trusted() and not st.trouble and not st.offline_since and type(view) == "table") then
+		return false
+	end
+	local link = type(view.bridge) == "table" and view.bridge.state or nil
+	if mod.awake.of(view) ~= true or view.area == nil or (view.action ~= nil and view.action ~= "none")
+		or not (link == nil or link == "connected" or link == "streaming" or link == "busy") then
+		return false
+	end
+	if route.seat_status().seat_pending then
+		return false
+	end
+	local target = route.wiring() ~= "in_line" and route.session().target or nil
+	return target == nil or view.input == target
 end
 
 -- Programming's commands (C1.6), sent by Director by name; one that comes
@@ -1580,8 +1756,8 @@ end
 -- queue's own.
 function tko.wrap(q)
 	return setmetatable({
-		set = function(_, fields, tag, cb)
-			return tko.set(q, fields, tag, cb)
+		set = function(_, fields, tag, cb, opts)
+			return tko.set(q, fields, tag, cb, opts)
 		end,
 	}, {
 		__index = function(_, key)
@@ -1611,7 +1787,48 @@ end
 -- guard too (K31). A write q:set refuses is g:refused. The guard's own
 -- resume (tag kind "guard", R 3.6) passes none of these hooks, and a code
 -- 16 on it is never taken over: the guard hears it (section 10).
-function tko.set(q, fields, tag, cb)
+--
+-- #602 (A 7.5, 16.2): the driver's own five tag kinds (keep_awake, cure,
+-- reseat, input_fix, plan_stop) pass none of these hooks: no take-over is
+-- cancelled for them or asked for them, and neither st.own_start nor
+-- Control4's last word moves; under SR3 the cure's start that stands for
+-- the plan's start ({ kind = "cure", step = "start", plan = true }) is the
+-- plan's own. For a Control4 write (any other tag): inside a cure window it
+-- is offered to the seat module first (s:fold, 7.4 step 10), which keeps it
+-- for the cure's start; a keep-awake wake that no PUT has carried yet is
+-- cancelled (4.3); and Control4's last word (8.4) is kept: "start" after a
+-- write that starts a sync, "stop" after one that stops it, untouched by an
+-- input-only write. The keep-awake wake, the cure's wake and programming's
+-- Wake (Get Ready's included) go `alone` (AR2: never in a PUT with an input
+-- or a start). The keep-awake cancel is for a Control4 write that wakes the
+-- box (a wake or a start, which carries its own wake, 4.3); a Control4 write
+-- that names an input tells the seat module, whose fight hold it ends (8.2).
+local function driver_tag(tag)
+	return mod.guard.origin_of(tag) == "driver" and not (tag.kind == "cure" and tag.plan == true)
+end
+
+local function alone_of(tag)
+	return type(tag) == "table" and (tag.kind == "keep_awake" or (tag.kind == "cure" and tag.step == "wake")
+		or (tag.kind == "programming" and tag.write == "wake"))
+end
+
+-- Control4's last word for the box (8.4), beside st.own_start.
+local function last_word(fields)
+	if starts_sync(fields) and not stops_sync(fields) then
+		st.c4_word = "start"
+	elseif stops_sync(fields) then
+		st.c4_word = "stop"
+	end
+end
+
+function tko.set(q, fields, tag, cb, opts)
+	local driver = driver_tag(tag)
+	if opts == nil and alone_of(tag) then
+		opts = { alone = true }
+	end
+	if driver then
+		return q:set(fields, tag, cb or q.on_done, opts)
+	end
 	if st.take and st.take.phase ~= "retrying" then
 		tko.cancel(st.take, "superseded")
 	end
@@ -1620,7 +1837,29 @@ function tko.set(q, fields, tag, cb)
 	end
 	local guarded = type(fields) == "table" and not (type(tag) == "table" and tag.kind == "guard")
 	local original = cb or q.on_done
+	if guarded and route.cure_window() and try(m.seat, "fold", fields, tag, original) == true then
+		last_word(fields)
+		if starts_sync(fields) and not stops_sync(fields) then
+			st.own_start = true
+		end
+		log.info("a Control4 write folded into the cure's start")
+		return true
+	end
 	if guarded then
+		-- 4.3: a Control4 write that wakes the box (a wake, a start) carries
+		-- its own wake, so keep-awake's, not yet out, is cancelled; any other
+		-- write (a level, a stop, an input) waits behind it (AR2), and Room
+		-- Off still leaves the box awake (AD1).
+		if fields.hdmiActive == true or (starts_sync(fields) and not stops_sync(fields)) then
+			route.cancel_unsent("keep_awake", "superseded")
+		end
+		-- 8.2: a Control4 write that names an input is Control4's selection
+		-- (Director's SET_INPUT, a start, programming): it ends the seat's
+		-- fight hold. The seat's own resume says so itself (no Control4 one).
+		if fields.hdmiSource ~= nil then
+			try(m.seat, "selected", fields.hdmiSource)
+		end
+		last_word(fields)
 		if starts_sync(fields) and not stops_sync(fields) then
 			st.own_start = true
 		elseif stops_sync(fields) or fields.hdmiSource ~= nil then
@@ -1642,7 +1881,7 @@ function tko.set(q, fields, tag, cb)
 		if type(original) == "function" then
 			return original(t, ok, model, reason, detail)
 		end
-	end)
+	end, opts)
 	if queued == false and guarded then
 		route.guard_call("refused", fields, tag)
 	end
@@ -1901,6 +2140,12 @@ end
 -- settings while the box syncs, what differs from the box and is not held.
 function per.boundary(period, _, why)
 	per.row()
+	-- #602 A 7.6: a boundary inside a cure's window is applied at its close
+	-- (route.window_changed), so the cure's start keeps the levels it had.
+	if route.cure_window() then
+		st.boundary_due = { period = period, why = why }
+		return log.debug("periods: %s inside the picture repair: applied at its end", tostring(period))
+	end
 	local model = st.model
 	if not (st.paired and m.tq and model and model.syncing) then
 		return
@@ -1980,12 +2225,42 @@ end
 function ofr.build(timer)
 	local persist_get = function(name) return C4:PersistGetValue(name) end
 	local persist_set = function(name, value) return C4:PersistSetValue(name, value) end
+	local persist_delete = function(name) return C4:PersistDeleteValue(name) end
 	m.offers = mod.offers.new({ client = m.client, poller = m.poller, now = now_ms, log = log,
-		persist_get = persist_get, persist_set = persist_set,
-		persist_delete = function(name) return C4:PersistDeleteValue(name) end,
+		persist_get = persist_get, persist_set = persist_set, persist_delete = persist_delete,
 		-- #586 (R 7.4, 8): Resume Sync Now while the guard offers it.
 		resume_offer = function() return st.paired and route.guard_status().offer or nil end,
 		resume = route.resume_click,
+		-- #602 (A 7.2, 4.6, 16.2): the cure's click (a Control4 start-type
+		-- intent, 8.4), the cure watch's and the sink watch's choices; no
+		-- wiring PUT while the box's own settings are on their way (4.9).
+		remedy_offer = ofr.remedy_offer,
+		remedy = ofr.remedy,
+		cure_watch_offer = function() return route.seat_status().cure_watch == true end,
+		cure_watch_clear = function() return try(m.seat, "clear_cure_watch") ~= false end,
+		sink_offer = function() return route.awake_status().offer ~= nil end,
+		sink_clear = function()
+			try(m.awake, "reset", "sink_latch")
+			return true
+		end,
+		behavior_busy = function() return m.own ~= nil and m.own.busy == true end,
+	})
+	-- #602 (A 4.9): the box's own automations, kept off by the driver. Its
+	-- PUT waits while a Control4 write waits, a take-over runs, the wiring
+	-- offer's PUT is out, a firmware action runs or a cure's window is open
+	-- (the client serves one request at a time: a settings PUT between the
+	-- cure's sleep and wake would lengthen the sleep, 7.4); on a second
+	-- output with Follow Room None the box keeps its own auto-sync (N4).
+	m.own = mod.own.new({ client = m.client, now = now_ms, log = log,
+		persist_get = persist_get, persist_set = persist_set, persist_delete = persist_delete,
+		box_id = function() return st.paired and st.box_id or nil end,
+		gated = function()
+			return route.c4_pending() or st.take ~= nil or (m.offers ~= nil and m.offers.busy == true)
+				or route.firmware_gated() or route.cure_window() ~= nil
+		end,
+		autosync_own = function() return route.wiring() == "second_output" and st.followed == nil end,
+		name = function() return route.box_name() end,
+		notify = ofr.own_said,
 	})
 	m.areas = mod.areas.new({ queue = m.tq, log = log, persist_get = persist_get, persist_set = persist_set })
 	-- The device's Composer name is the AV switch proxy's: Composer renames
@@ -2031,52 +2306,98 @@ function ofr.check_routed()
 	end
 end
 
--- The Input Switching row (S4 §7: "Input Switching on Attention"): the
--- offers' Attention while Control4 routes through a box that switches
--- inputs by itself, else what the box does by itself (offers.lua's row;
--- before it is built, the state's text). Status points at it.
+-- The Input Switching row (S4 §7; #602 A 4.9, contracts C1.4): the box's
+-- own settings as syncbox/own.lua keeps them ("Kept off by Control4",
+-- naming a key the box refused); before it is built, the state's text.
 function ofr.switching_row(fallback)
-	if not m.offers then
-		return fallback
-	end
-	local attention = call(m.offers, "attention", st.routed)
-	if attention then
-		return "Attention: " .. attention
-	end
-	return call(m.offers, "row") or fallback
+	local own_row = try(m.own, "row")
+	return type(own_row) == "string" and own_row ~= "" and own_row or fallback
 end
 
--- What waits for a person (the offers' input switching while Control4
--- routes through the box, the names' click): the box driver has no
--- Attention row of its own, so Status ends with it (the input switching's
--- in short: its whole text is Input Switching's), and the log has it once
--- when it starts. Last Action stays the actions' and the outcomes'.
-function ofr.attention_text()
-	local texts = {}
-	for _, t in ipairs({ m.offers and call(m.offers, "attention", st.routed) or false,
-		m.names and call(m.names, "attention") or false, route.guard_status().attention or false }) do
-		if t then
-			texts[#texts + 1] = t
+-- What syncbox/own.lua tells the driver (A 4.9, 4.10): its Last Action
+-- lines, its row and its Attention, and a settings PUT that landed (the
+-- read a second later, 4.8).
+function ofr.own_said(what, words)
+	if st.destroyed or not st.late then
+		return
+	end
+	if what == "say" then
+		last_action(words)
+	elseif what == "wrote" then
+		if trusted() and not st.trouble then
+			m.poller:soon("command")
+		end
+	else -- "row", "attention"
+		refresh_box_rows()
+		ofr.attention()
+		refresh_status()
+	end
+end
+
+-- #602 (A 7.2, 16.2): the seat's offered remedy as offers.lua asks it.
+function ofr.remedy_offer()
+	for _, o in ipairs(route.seat_status().offers or {}) do
+		if type(o) == "table" and o.id == "remedy" and o.input then
+			return { input = o.input, remedy = mod.seat.REMEDY }
 		end
 	end
+	return nil
+end
+
+-- The click "Wake the box again on HDMI n now" (A 7.2): a Control4
+-- start-type intent (Control4's last word "start", 8.4; keep-awake wakes
+-- through its holds, 4.6). The seat's later words go to Last Action; a
+-- refusal it gives at once is offers.lua's answer.
+function ofr.remedy(n)
+	local now_said, said = true, nil
+	local ok = try(m.seat, "remedy_now", n, function(_, words)
+		if now_said then
+			said = words
+		elseif type(words) == "string" and words ~= "" then
+			last_action(words)
+		end
+	end)
+	now_said = false
+	if ok ~= true then
+		return false, type(said) == "string" and ("Not done: " .. said) or nil
+	end
+	st.c4_word = "start"
+	try(m.awake, "started", "click")
+	return true
+end
+
+-- What waits for a person (the box's own settings that something keeps
+-- turning on or the box refuses, the names' click, the guard's give-up,
+-- the seat's and keep-awake's): the box driver has no Attention row of its
+-- own, so Status ends with it (the box's own settings in short: their whole
+-- text is Input Switching's), and the log has it once when it starts. Last
+-- Action stays the actions' and the outcomes'.
+function ofr.attention_parts(short)
+	local parts = {}
+	local own_att = try(m.own, "attention")
+	if own_att then
+		parts[#parts + 1] = short and "the box's own settings (see Input Switching)" or own_att
+	end
+	-- #586 (R 7.4): the Resume Guard gave up on a sync that keeps dropping,
+	-- or the box refused its start, until the offer ends. #602: the seat's
+	-- (a give-up, a fight, a refused input, the cure watch) and keep-awake's
+	-- (the back-off, the sink watch).
+	for _, t in ipairs({ m.names and call(m.names, "attention") or false, route.guard_status().attention or false,
+		route.seat_status().attention or false, route.awake_status().attention or false }) do
+		if t then
+			parts[#parts + 1] = t
+		end
+	end
+	return parts
+end
+
+function ofr.attention_text()
+	local texts = ofr.attention_parts(false)
 	return #texts > 0 and table.concat(texts, "; ") or nil
 end
 
 function ofr.attention_note()
-	local parts = {}
-	if m.offers and call(m.offers, "attention", st.routed) then
-		parts[#parts + 1] = "the box switches inputs by itself (see Input Switching)"
-	end
-	local names = m.names and call(m.names, "attention") or nil
-	if names then
-		parts[#parts + 1] = names
-	end
-	-- #586 (R 7.4): the Resume Guard gave up on a sync that keeps dropping,
-	-- or the box refused its start, until the offer ends.
-	local guard = route.guard_status().attention
-	if guard then
-		parts[#parts + 1] = guard
-	end
+	local parts = ofr.attention_parts(true)
 	return #parts > 0 and ("Attention: " .. table.concat(parts, "; ")) or nil
 end
 
@@ -2216,8 +2537,7 @@ function ofr.settings(params)
 		return last_action("Sync Box Settings: not paired; run Pair Sync Box first")
 	end
 	if not value then
-		return last_action(string.format("Sync Box Settings: pick one under What (%s; %s)", mod.offers.LABEL_LET,
-			mod.offers.LABEL_RESTORE))
+		return last_action(m.offers:hint())
 	end
 	local function done(_, words)
 		last_action(words)
@@ -2287,9 +2607,13 @@ function prg.start()
 	-- with no event, since SetVariable is not for OnDriverInit [verified: API
 	-- 36_variable/_7-SetVariable.md; read through the Variables table, API
 	-- 36_variable/_3-DriverWorksVariablesTable.md].
-	if type(Variables) == "table" and tostring(Variables.SYNC_INTERRUPTED) == "1" then
-		local ok, err = pcall(C4.SetVariable, C4, "SYNC_INTERRUPTED", "0")
-		log.info("SYNC_INTERRUPTED from before the restart reset to 0%s", ok and "" or (": " .. tostring(err)))
+	-- #602 (A 5.4): SYNC_READY is volatile the same way; its first value
+	-- after the start is set at the first read, as a baseline.
+	for _, name in ipairs({ "SYNC_INTERRUPTED", "SYNC_READY" }) do
+		if type(Variables) == "table" and tostring(Variables[name]) == "1" then
+			local ok, err = pcall(C4.SetVariable, C4, name, "0")
+			log.info("%s from before the restart reset to 0%s", name, ok and "" or (": " .. tostring(err)))
+		end
 	end
 	per.row()
 	if st.paired then
@@ -2340,7 +2664,12 @@ function route.view(model)
 		return model
 	end
 	local v = route.guard_call("view", model)
-	return type(v) == "table" and v or model
+	v = type(v) == "table" and v or model
+	-- #602 (A 7.5, 16.2): the seat module's view over the guard's: through a
+	-- cure's window POWER on, the sync as it was and HDMI_INPUT at its input;
+	-- through a re-seat HDMI_INPUT held.
+	local s = try(m.seat, "view", v)
+	return type(s) == "table" and s or v
 end
 
 -- g:status(), or an empty table.
@@ -2374,10 +2703,20 @@ function route.wanted()
 end
 
 -- What the guard tells the driver (R 6.2). Late callbacks of a destroyed
--- driver change nothing.
-function route.guard_notify(what, a, b)
+-- driver change nothing. #602 (A 8.2): a release line carries its reason
+-- (`c`); the guard's input_changed line is left out (logged) when the seat
+-- module puts the move back, whose own line says both (one line for the
+-- pair).
+function route.guard_notify(what, a, b, c)
 	if st.destroyed or not st.late then
 		return
+	end
+	if what == "say" and c == "input_changed" and route.seat_puts_back() then
+		log.info("%s (the input goes back to Control4's)", tostring(a))
+		if b then
+			ofr.attention()
+		end
+		return refresh_status()
 	end
 	if what == "keeping" then
 		-- To the bridge at once (R 7.5): at arming, and at a release at
@@ -2423,6 +2762,313 @@ function route.guard_notify(what, a, b)
 		end
 		refresh_status()
 	end
+end
+
+-- #602: the driver's side of keep-awake, the seat and the box's own settings
+-- (docs/syncbox-awake-design.md 16.2) ------------------------------------------------
+
+-- The box's Composer name (the AV switch proxy's), for the modules' texts.
+function route.box_name()
+	local id = route.proxy_id()
+	local ok, name = pcall(C4.GetDeviceDisplayName, C4, id)
+	return id and ok and type(name) == "string" and name ~= "" and https.peer_text(name, 64) or nil
+end
+
+-- The seat's names: { box, room, source } (source left to the seat's words).
+function route.seat_names()
+	local room = st.followed_name
+	if not room then
+		local ok, name = pcall(C4.GetDeviceDisplayName, C4, fr.own_room())
+		room = ok and type(name) == "string" and name ~= "" and https.peer_text(name, 64) or nil
+	end
+	return { box = route.box_name(), room = room }
+end
+
+-- A status table of the seat or keep-awake, or an empty one.
+function route.seat_status()
+	local s = try(m.seat, "status")
+	return type(s) == "table" and s or {}
+end
+
+function route.awake_status()
+	local s = try(m.awake, "status")
+	return type(s) == "table" and s or {}
+end
+
+-- The seat's window while it is a cure's (A 7.6), else nil.
+function route.cure_window()
+	local w = try(m.seat, "window")
+	return type(w) == "table" and w.kind == "cure" and w or nil
+end
+
+-- Status words: keep-awake's for a box asleep (being woken, held or gated,
+-- 4.10), in place of the raw state's; the seat's after the sync text (a
+-- sync with no picture, a cure, 6.4).
+function route.awake_words(model)
+	local t = route.awake_status().text
+	if type(t) ~= "string" or t == "" or mod.awake.of(model) ~= false then
+		return nil
+	end
+	return t
+end
+
+function route.seat_note()
+	local t = route.seat_status().note
+	return type(t) == "string" and t ~= "" and t or nil
+end
+
+-- Control4's session for the box (A 8.2, 8.4; B's av:session() or
+-- follow:session()): behind a receiver with no room followed the plan is
+-- Control4's own last sync start (the coordinator's decision 1, as
+-- route.wanted).
+function route.session()
+	local s = route.wiring() == "second_output" and try(m.follow, "session") or try(m.av, "session")
+	s = type(s) == "table" and s or { state = "unknown", plan = "unknown", room = "unknown" }
+	if route.wiring() == "behind_receiver" and not st.followed and s.plan == "unknown" and st.own_start then
+		s.plan = "sync"
+	end
+	return s
+end
+
+-- A selection Control4 made (programming's Select HDMI Input, Get Ready):
+-- the put-back's target in av, follow and the seat (8.2).
+function route.selected(n)
+	try(m.av, "selected", n)
+	try(m.follow, "selected", n)
+	try(m.seat, "selected", n)
+end
+
+-- The queue's writes that are Control4's (any tag but the driver's five,
+-- A 7.5), waiting or in flight.
+function route.c4_entries()
+	local out = {}
+	local entries = m.tq and type(m.tq.entries) == "table" and m.tq.entries or {}
+	for _, e in ipairs(entries) do
+		if type(e) == "table" and not driver_tag(e.tag) then
+			out[#out + 1] = e
+		end
+	end
+	return out
+end
+
+-- Their merged fields (the guard's gate 7, the start plan's input check).
+function route.c4_target()
+	local out = {}
+	for _, e in ipairs(route.c4_entries()) do
+		for k, v in pairs(type(e.fields) == "table" and e.fields or {}) do
+			out[k] = v
+		end
+	end
+	return out
+end
+
+-- A Control4 write waits (gate 4 of 4.5).
+function route.c4_pending()
+	return #route.c4_entries() > 0
+end
+
+-- A Control4 input write is queued or in flight (8.2).
+function route.pending_input()
+	return route.c4_target().hdmiSource ~= nil
+end
+
+-- Cancels the driver's own writes of `kind` that no PUT has carried yet:
+-- true when it cancelled one; false when there was none, or when one is out
+-- (the seat's sleep then needs its wake, 7.4 step 10; a keep-awake wake out
+-- holds the Control4 write until the read after it, AR2).
+function route.cancel_unsent(kind, why)
+	local q = m.tq
+	if not (q and type(q.entries) == "table") then
+		return false
+	end
+	local found = false
+	for _, e in ipairs(q.entries) do
+		if type(e) == "table" and type(e.tag) == "table" and e.tag.kind == kind then
+			if e.round ~= nil then
+				return false
+			end
+			found = true
+		end
+	end
+	if not found then
+		return false
+	end
+	local n = try(q, "cancel_kind", kind, why or "cancelled")
+	return (tonumber(n) or 0) > 0
+end
+
+-- The poller's one hurry, shared by the guard and the seat: the fastest
+-- wins, and a through-failures wish holds while any owner has one.
+function route.hurry_for(who, ms, through)
+	st.hurries = st.hurries or {}
+	st.hurries[who] = type(ms) == "number" and { ms = ms, through = through } or nil
+	local best, thr
+	for _, h in pairs(st.hurries) do
+		if not best or h.ms < best then
+			best = h.ms
+		end
+		if h.through then
+			thr = (thr == true or h.through == true) and true or math.max(tonumber(thr) or 0, tonumber(h.through) or 0)
+		end
+	end
+	local sig = tostring(best) .. "|" .. tostring(thr)
+	if sig ~= st.hurry_sig and m.poller then
+		st.hurry_sig = sig
+		m.poller:hurry(best, thr)
+	end
+end
+
+-- Gate 5 of 4.5: a firmware action, or a firmware or build change seen in
+-- the last FIRMWARE_SETTLE_MS (poll.on_state).
+function route.firmware_gated()
+	local model = st.model
+	if model and model.action ~= nil and model.action ~= "none" then
+		return true
+	end
+	return st.fw_changed_at ~= nil and now_ms() - st.fw_changed_at < mod.awake.C.FIRMWARE_SETTLE_MS
+end
+
+-- Gates 4 to 6 of 4.5 for a remedy (the seat's gated).
+function route.remedy_gated()
+	local model = st.model or {}
+	return route.c4_pending() or st.take ~= nil or route.firmware_gated() or model.overheating == true
+		or model.undervolt == true
+end
+
+-- Keep-awake's words (A 4.10): Last Action, Attention, Status.
+function route.awake_notify(what, a, b)
+	if st.destroyed or not st.late then
+		return
+	end
+	if what == "say" then
+		last_action(a)
+		if b then
+			ofr.attention()
+		end
+	end
+	refresh_status()
+end
+
+-- The seat's words and its window (A 6.4, 7.5, 8.2, 8.4): "say" Last Action
+-- and Attention, "status" the Status row, "view" the window opened or
+-- closed, "adopt" the guard adopts a put-back.
+function route.seat_notify(what, a, b)
+	if st.destroyed or not st.late then
+		return
+	end
+	if what == "say" then
+		last_action(a)
+		if b then
+			ofr.attention()
+		end
+	elseif what == "view" then
+		return route.window_changed()
+	elseif what == "adopt" then
+		route.guard_call("adopt", a, st.model)
+	elseif what == "status" then
+		ofr.attention()
+	end
+	refresh_status()
+end
+
+-- The seat's window opened or closed: the bridge hears keeping (7.6),
+-- programming hears the view (7.5) unless an AV command is being handled
+-- (route.received shows it after), a boundary inside a cure is applied at
+-- its close (7.6), and the cadence follows (4.8).
+function route.window_changed()
+	hello(false)
+	if st.av_view then
+		st.view_due = true
+	elseif st.model then
+		local ok, err = pcall(call, m.programming, "observe", route.view(), nil, "seat")
+		if not ok then
+			log.error("programming after the picture repair failed: %s", tostring(err))
+		end
+		prg.icons()
+	end
+	local due = st.boundary_due
+	if due and not route.cure_window() then
+		st.boundary_due = nil
+		per.boundary(due.period, nil, due.why)
+	end
+	route.set_idle()
+	refresh()
+end
+
+-- 8.2's "one line for the pair": the seat module will put the box back on
+-- Control4's input, by its own tests (a session or R4's rest, a target the
+-- box is not on, no Control4 input on its way, past the baseline, no fight
+-- hold, a box with more than one input, a target it does not refuse); else
+-- the guard's own line is said.
+function route.seat_puts_back()
+	return st.model ~= nil and try(m.seat, "puts_back", st.model) == true
+end
+
+-- av's and follow's deps.start_plan (A 5.2, 5.3): the seat module's. The
+-- seat drops the hdmiSource of an input an asleep box already reads; a
+-- Control4 write still queued that names another input is newer than that
+-- read, so the start keeps its own selection, which supersedes it.
+function route.start_plan(fields, model, tag, cb)
+	if not m.seat or type(fields) ~= "table" then
+		return fields
+	end
+	local ok, out, after = pcall(m.seat.start_plan, m.seat, fields, model, tag, cb)
+	if not ok or type(out) ~= "table" then
+		log.warn("the start's plan failed: %s", tostring(out))
+		return fields
+	end
+	if fields.hdmiSource ~= nil and out.hdmiSource == nil and after ~= "seat" then
+		local queued = route.c4_target().hdmiSource
+		if queued ~= nil and tostring(queued) ~= tostring(fields.hdmiSource) then
+			out.hdmiSource = fields.hdmiSource
+		end
+	end
+	return out, after
+end
+
+-- Get Ready (A 5.4; programming's deps.get_ready): the wake alone where the
+-- box sleeps (AR2), then Control4's input where the wiring names one (8.1;
+-- the queue holds it until the read after the wake), a Control4 selection
+-- (8.2; SR4 follows where seat.SEAT_AT_REST is on); no sync starts.
+-- Programming tells keep-awake of the start-type intent after it.
+-- -> ok, text (said at once); done(ok, text) once when the writes ended.
+function route.get_ready(done)
+	if not (st.paired and m.tq) then
+		return false, "Not made ready: not paired; run Pair Sync Box first"
+	end
+	local model = st.model or {}
+	local s = route.session()
+	local n = route.wiring() ~= "in_line" and s.target or nil
+	local left, failed = 0, nil
+	local function ended(_, ok, _, why)
+		left = left - 1
+		if ok ~= true and why ~= "superseded" then
+			failed = failed or tostring(why or "not landed")
+		end
+		if left == 0 and type(done) == "function" then
+			done(failed == nil, failed and ("Not made ready: the box did not answer as expected (" .. failed .. ")")
+				or nil)
+		end
+	end
+	local tag = { kind = "programming", command = "Get Ready" }
+	if mod.awake.of(model) ~= true then
+		left = left + 1
+		tag.write = "wake"
+		if m.tq:set({ hdmiActive = true }, tag, ended) == false then
+			left = left - 1
+		end
+	end
+	if n then
+		route.selected(n)
+		if model.input ~= n then
+			left = left + 1
+			if m.tq:set({ hdmiSource = "input" .. n }, { kind = "programming", command = "Get Ready", write = "input" },
+				ended) == false then
+				left = left - 1
+			end
+		end
+	end
+	return true, n and string.format("Getting the sync box ready on HDMI %d", n) or "Getting the sync box ready"
 end
 
 -- The Sync row while the guard holds a classified resync: the raw state,
@@ -2533,6 +3179,11 @@ function poll.on_state(model, changes)
 	if before and before.firmware ~= model.firmware then
 		log.info("%s firmware %s to %s", paired_label(), tostring(before.firmware), tostring(model.firmware))
 	end
+	-- #602 gate 5 (A 4.5): a firmware or build change holds the driver's own
+	-- writes for FIRMWARE_SETTLE_MS (route.firmware_gated).
+	if before and (before.firmware ~= model.firmware or before.build ~= model.build) then
+		st.fw_changed_at = now_ms()
+	end
 	if log.enabled("debug") and type(changes) == "table" and #changes > 0 then
 		log.debug("state: %s changed", table.concat(changes, ", "))
 	end
@@ -2551,12 +3202,26 @@ function poll.on_state(model, changes)
 	refresh()
 end
 
+-- #602 (A 4.4, 4.7): a read that brought no state. Keep-awake counts a
+-- silence from these only; the driver counts it too, for the seat's
+-- contact at the next good read (route.silence_ended).
+function poll.on_failed()
+	if st.destroyed then
+		return
+	end
+	st.fails = (st.fails or 0) + 1
+	st.fail_first_at = st.fail_first_at or now_ms()
+	try(m.awake, "failed")
+end
+
 function poll.on_offline(since_ms)
 	if st.destroyed then
 		return
 	end
-	-- #586 (R 3.7, 10, S15): the intent does not outlive the five-minute rule.
+	-- #586 (R 3.7, 10, S15): the intent does not outlive the five-minute rule;
+	-- #602: nor does a remedy (keep-awake's silence rule covers the rest).
 	route.guard_call("reset", "offline")
+	try(m.seat, "reset", "offline")
 	set_offline(num.finite(since_ms) or now_ms())
 	refresh()
 	search("the box does not answer")
@@ -2614,7 +3279,10 @@ function poll.on_refused(status)
 	end
 	m.poller:stop()
 	-- #586 (R 3.7, S16): no resume with a refused token; the reads stopped.
+	-- #602: no remedy and no wake either (EC B5).
 	route.guard_call("reset", "refused")
+	try(m.seat, "reset", "refused")
+	try(m.awake, "reset", "refused")
 	if not (st.paired and st.address) then
 		return
 	end
@@ -2687,8 +3355,17 @@ local function pairing_done(address, result)
 	set_online()
 	disarm("refused")
 	disarm("recheck")
+	-- #602: a new pairing starts the box's own settings, keep-awake and the
+	-- seat afresh (their records are keyed by the box id: another box's
+	-- never applies, AC16, AC29).
+	try(m.own, "reset", "paired")
+	try(m.awake, "reset", "box")
+	try(m.seat, "reset", "box")
 	m.link:reset()
 	start_polling()
+	-- #602 A 3.3: a new pairing never had At Room Off's power save to report.
+	st.rest_awake_done = true
+	pcall(C4.PersistSetValue, C4, K.REST_AWAKE_KEY, 1)
 	last_action(string.format("Paired with %s at %s", box_label(st.box_id, model_code(d)), st.address))
 	hello(true)
 	refresh()
@@ -2781,10 +3458,47 @@ function actions.forget(params)
 		refresh()
 		return last_action("Not paired: nothing to forget")
 	end
+	if st.forgetting then
+		return last_action("Forget Pairing: already under way")
+	end
 	local label, address = paired_label(), st.address
 	m.poller:stop()
 	disarm("recheck")
 	disarm("refused")
+	-- #602 (A 4.9, AC68): the box's own settings go back first, while the
+	-- token and the trust still stand, then the registration goes. A box
+	-- that cannot be reached keeps them off (said in Last Action).
+	if not (m.own and trusted() and not st.trouble and not st.offline_since) then
+		return actions.forget_now(label, address, nil)
+	end
+	st.forgetting = true
+	last_action(string.format("Forgetting the pairing with %s at %s: putting back the box's own settings first", label,
+		tostring(address)))
+	local finished = false
+	local function go(ok, words)
+		if finished or st.destroyed then
+			return
+		end
+		finished = true
+		disarm("forget_own")
+		actions.forget_now(label, address, (ok == false or (type(words) == "string" and words:find("^put back")))
+			and words or nil)
+	end
+	arm("forget_own", K.FORGET_OWN_MS, function()
+		go(false, "the box did not answer, so its own settings stay off (the Hue Sync app can turn them on)")
+	end)
+	local ok, err = pcall(m.own.restore, m.own, go)
+	if not ok then
+		log.warn("the box's own settings could not be sent back: %s", tostring(err))
+		go(false, "its own settings could not be sent back (see the Lua output)")
+	end
+end
+
+-- The rest of Forget Pairing (S2 §4 step 4): the registration deleted on the
+-- box when it answers, the token gone, the rows cleared but Box Address.
+-- `own_words`: what went back of the box's own settings, or nil.
+function actions.forget_now(label, address, own_words)
+	st.forgetting = nil
 	if st.bridge then
 		m.link:goodbye(st.box_id)
 	end
@@ -2793,6 +3507,10 @@ function actions.forget(params)
 	clear_offline()
 	saved.forget()
 	route.forget()
+	try(m.own, "reset", "forgot")
+	-- A 4.10: "Forgot ...: put back its own settings (...); its registration
+	-- on the box is removed".
+	local own = own_words and (own_words .. "; ") or ""
 	last_action(string.format("Forgetting the pairing with %s at %s", label, tostring(address)))
 	m.pairing:forget(function(result)
 		result = type(result) == "table" and result or {}
@@ -2801,10 +3519,10 @@ function actions.forget(params)
 			m.store:save({ address = address })
 		end
 		if result.deleted_on_box then
-			last_action(string.format("Forgot the pairing with %s: its registration on the box is removed", label))
+			last_action(string.format("Forgot the pairing with %s: %sits registration on the box is removed", label, own))
 		else
-			last_action(string.format("Forgot the pairing with %s: the box did not answer, so its registration stays "
-				.. "on the box until removed in the Hue Sync app", label))
+			last_action(string.format("Forgot the pairing with %s: %sthe box did not answer, so its registration stays "
+				.. "on the box until removed in the Hue Sync app", label, own))
 		end
 		refresh()
 	end)
@@ -2913,9 +3631,17 @@ diagnose["Show the box's raw state in the Lua output"] = function()
 			log.always("%s", json:sub(i, i + K.RAW_LINE - 1))
 		end
 		-- #586 (R 8, 13.4): the Resume Guard's state, its counts per rung and
-		-- its last transitions.
+		-- its last transitions; #602: keep-awake's.
 		local lines = route.guard_call("describe")
-		for _, line in ipairs(type(lines) == "table" and lines or {}) do
+		lines = type(lines) == "table" and lines or {}
+		local awake_lines = try(m.awake, "describe")
+		if type(awake_lines) == "string" then
+			awake_lines = { awake_lines }
+		end
+		for _, line in ipairs(type(awake_lines) == "table" and awake_lines or {}) do
+			lines[#lines + 1] = line
+		end
+		for _, line in ipairs(lines) do
 			log.always("%s", https.peer_text(line, K.RAW_LINE))
 		end
 		last_action(string.format("Show the box's raw state: %d bytes in the Lua output, secret fields redacted",
@@ -3185,7 +3911,8 @@ end
 -- refuses a dev loop left behind by an earlier dev build (common/device.lua).
 function OnDriverInit()
 	dev.init()
-	-- C1.9: the ten variables, in their order, in OnDriverInit (the tenth, SYNC_INTERRUPTED, #586).
+	-- C1.9: the eleven variables, in their order, in OnDriverInit (the tenth, SYNC_INTERRUPTED, #586;
+	-- the eleventh, SYNC_READY, #602).
 	prg.build()
 end
 
@@ -3231,7 +3958,7 @@ local function build()
 		end })
 	m.poller = mod.poller.new({ client = m.client, timer = timer, now = now_ms, log = log,
 		on_state = poll.on_state, on_offline = poll.on_offline, on_online = poll.on_online,
-		on_refused = poll.on_refused })
+		on_refused = poll.on_refused, on_failed = poll.on_failed })
 	local probe = mod.identity.new({ client = mod.client.new({ log = log, timer = timer, now = now_ms }), log = log })
 	m.discovery = mod.discovery.new({ timer = timer, now = now_ms, log = log, identity_for = function(address, cb)
 		return probe:check(address, nil, cb)
@@ -3285,16 +4012,33 @@ function route.build(timer)
 		persist_set = function(name, value) return C4:PersistSetValue(name, value) end,
 		log = log,
 	})
+	-- #602 (A 5.2): the pre-flight's fresh read before a start from rest,
+	-- shared by av.lua and follow.lua; their starts pass the seat module's
+	-- plan (5.3) and tell keep-awake (4.6).
+	local after = function(ms, fn)
+		return timer(ms, function()
+			if not st.destroyed then
+				fn()
+			end
+		end)
+	end
+	m.preflight = mod.av.waiter({ now = now_ms, log = log, after = after,
+		soon = function(why)
+			if m.poller and trusted() and not st.trouble then
+				m.poller:soon(why)
+			end
+		end })
+	local preflight = function(go) return m.preflight:wait(go) end
+	local started = function(origin) try(m.awake, "started", origin) end
 	m.av = mod.av.new({ queue = m.tq, state_now = route.model, wiring_now = route.wiring, sources = m.sources,
 		room = m.room, notify = route.notify, last_action = last_action, properties = route.setting, timer = timer,
-		now = now_ms, log = log, period = per.av_settings })
+		now = now_ms, log = log, period = per.av_settings,
+		preflight = preflight, start_plan = route.start_plan, started = started })
 	m.follow = mod.follow.new({
 		queue = m.tq, sources = m.sources, box_id = route.proxy_id, wiring = route.follow_wiring,
 		model = route.model, log = log, peer_syncing = tko.peer_syncing,
 		online = function() return st.online ~= false and not st.offline_since end,
-		settings = function()
-			return { at_room_off = route.setting(K.ROOM_OFF), source_leaves = route.setting(K.LEAVES) }
-		end,
+		preflight = preflight, start_plan = route.start_plan, started = started,
 		own_name = function()
 			local ok, name = pcall(C4.GetDeviceDisplayName, C4)
 			return ok and type(name) == "string" and name ~= "" and https.peer_text(name, 64) or paired_label()
@@ -3315,28 +4059,97 @@ function route.build(timer)
 	-- The Resume Guard (#586, R 6.2): its writes go through tko.set like
 	-- every other (m.tq), its timers are the driver's (none after
 	-- OnDriverDestroyed), and nothing is sent at start (R 3.1; EC C14).
+	-- #602 (A 7.6, section 9, 16.2): the guard reads the seat's window (a
+	-- re-seat's back input as the input it returns to) and shares its
+	-- picture grace with the seat's no-picture clock; gate 7 waits only for
+	-- Control4's own writes, not the driver's.
 	m.guard = mod.guard.new({
-		now = now_ms, log = log,
-		after = function(ms, fn)
-			return timer(ms, function()
-				if not st.destroyed then
-					fn()
-				end
-			end)
+		now = now_ms, log = log, after = after,
+		constants = { LINK_GRACE_MS = mod.seat.C.NO_PICTURE_MS, CURE_WAIT_MS = mod.seat.C.CURE_WAIT_MS,
+			CURE_WINDOW_MS = mod.seat.C.CURE_WINDOW_MS },
+		seat_window = function()
+			-- The seat's `back` says whether the back write is out; the guard
+			-- reads it as the input the re-seat returns to, which is the
+			-- window's input (rung 2 accepts it, gate 4 waits for it).
+			local w = try(m.seat, "window")
+			if type(w) == "table" and w.kind == "reseat" then
+				w.back_out, w.back = w.back, w.input
+			end
+			return w
 		end,
 		policy = route.policy, wiring = route.wiring, wanted = route.wanted,
 		send = function(fields, tag, cb) return m.tq:set(fields, tag, cb) end,
 		cancel = function() return m.tq:cancel_kind("guard") end,
-		target = function() return m.tq:target() end,
+		target = route.c4_target,
 		takeover = function() return st.take ~= nil end,
-		hurry = function(ms, through)
-			if m.poller then
-				m.poller:hurry(ms, through)
-			end
-		end,
+		hurry = function(ms, through) route.hurry_for("guard", ms, through) end,
 		notify = route.guard_notify,
 	})
-	st.keeping, st.own_start, st.av_view = false, nil, nil
+	-- #602 (A 5.3, 6 to 8, 16.2): the seat module, after the guard (it reads
+	-- the guard's state; the guard reads its window).
+	local persist_get = function(name) return C4:PersistGetValue(name) end
+	local persist_set = function(name, value) return C4:PersistSetValue(name, value) end
+	m.seat = mod.seat.new({
+		now = now_ms, log = log, after = after, persist_get = persist_get, persist_set = persist_set,
+		box_id = function() return st.paired and st.box_id or nil end,
+		send = function(fields, tag, cb, opts) return m.tq:set(fields, tag, cb, opts) end,
+		cancel = function(kind) return route.cancel_unsent(kind) end,
+		-- A cure's sleep aborted once out: ended in the queue, in flight or
+		-- answered, so it is never sent again nor merged (AR1, 7.4 step 10).
+		drop = function(kind) return try(m.tq, "cancel_kind", kind, "cancelled") end,
+		takeover = function() return st.take ~= nil end,
+		hurry = function(ms) route.hurry_for("seat", ms) end,
+		soon = function(why)
+			if m.poller and trusted() and not st.trouble then
+				m.poller:soon(why or "seat")
+			end
+		end,
+		gated = route.remedy_gated, wiring = route.wiring,
+		target = function()
+			local s = route.session()
+			return s.target, s.why
+		end,
+		bound = function() return call(m.av, "bound_inputs") or {} end,
+		watching = function() return route.session().state end,
+		plan = function() return route.session().plan end,
+		last_word = function() return st.c4_word end,
+		resume = function(done)
+			if route.wiring() == "second_output" then
+				return call(m.follow, "resume_now", done)
+			end
+			return call(m.av, "resume_now", done)
+		end,
+		pending_input = route.pending_input,
+		guard = function()
+			local g = route.guard_status()
+			return g.state, g.confirming
+		end,
+		adopt = function(origin) return route.guard_call("adopt", origin, st.model) end,
+		names = route.seat_names,
+		notify = route.seat_notify,
+	})
+	-- #602 (A 4, 16.2): keep-awake, after the seat (it stays out of a cure's
+	-- window). Its wake goes through tko.set, alone (AR2).
+	m.awake = mod.awake.new({
+		now = now_ms, log = log, after = after, persist_get = persist_get, persist_set = persist_set,
+		box_id = function() return st.paired and trusted() and st.box_id or nil end,
+		send = function(fields, tag, cb, opts) return m.tq:set(fields, tag, cb, opts) end,
+		pending = route.c4_pending,
+		takeover = function() return st.take ~= nil end,
+		wiring = route.wiring,
+		room = function() return route.session().room end,
+		seat = m.seat,
+		soon = function(why)
+			if m.poller and trusted() and not st.trouble then
+				m.poller:soon(why)
+			end
+		end,
+		notify = route.awake_notify,
+		name = function() return route.box_name() end,
+	})
+	st.keeping, st.own_start, st.av_view, st.c4_word = false, nil, nil, nil
+	st.hurries, st.hurry_sig, st.fails, st.fail_first_at = {}, nil, 0, nil
+	st.boundary_due, st.forgetting, st.rest_awake_done = nil, nil, nil
 end
 
 -- Late init, once the pairing is known: the wiring the last read showed,
@@ -3469,8 +4282,18 @@ OnBindingChanged = dev.binding_changed(function(idBinding, _, bound, otherDevice
 end)
 
 -- Composer is deleting the device: the bridge forgets it (C5 GOODBYE). The
--- registration stays on the box, named after the device (EC C4).
+-- registration stays on the box, named after the device (EC C4). #602 (A
+-- 4.9, AC67): the box's own settings go back once first, best effort and
+-- unconfirmed, as the client's `final` request, which OnDriverDestroyed's
+-- cancel_all spares [verified: API 22_miscellaneous/_26-OnDriverRemovedFromProject.md:
+-- for final commands to a device].
 function OnDriverRemovedFromProject()
+	if m.own and st.paired then
+		local ok, err = pcall(m.own.restore_blind, m.own)
+		if not ok then
+			log.warn("the box's own settings could not be sent back: %s", tostring(err))
+		end
+	end
 	if m.link and st.bridge then
 		m.link:goodbye(st.box_id)
 	end
@@ -3489,8 +4312,11 @@ function OnDriverDestroyed()
 	end
 	-- Stage 3: no write waits, no room is listened to; stage 4: no period
 	-- timer, no take-over, no offer's PUT heard; #586: the Resume Guard lets
-	-- go and leaves no timer (its notifications reach nothing any more).
-	for _, module in ipairs({ m.queue, m.av, m.follow, m.room }) do
+	-- go and leaves no timer (its notifications reach nothing any more);
+	-- #602: no start waits for the pre-flight's read, and keep-awake's and
+	-- the seat's timers find st.destroyed. The client's cancel_all spares a
+	-- `final` request (OnDriverRemovedFromProject's, A 4.9).
+	for _, module in ipairs({ m.queue, m.av, m.follow, m.room, m.preflight }) do
 		pcall(call, module, "stop")
 	end
 	route.guard_call("reset", "unpaired")

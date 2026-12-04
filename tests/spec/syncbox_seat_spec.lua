@@ -86,7 +86,7 @@ describe("syncbox/seat.lua (#602)", function()
 
 	local function new_harness()
 		local hs = {
-			sent = {}, notes = {}, hurries = {}, store = {}, cancels = {}, resumes = {}, adopts = {}, soons = {},
+			sent = {}, notes = {}, hurries = {}, store = {}, cancels = {}, resumes = {}, adopts = {}, soons = {}, drops = {},
 			wiring_now = "second_output", target_n = 1, bound_set = {}, watch_now = "watching", plan_now = "sync",
 			word = "start", gated_now = false, pending_now = false, guard_state = "ARMED", confirming = false,
 			cancel_result = false, send_result = true, box = BOX, last = nil,
@@ -104,6 +104,8 @@ describe("syncbox/seat.lua (#602)", function()
 				return hs.send_result
 			end,
 			cancel = function(kind) hs.cancels[#hs.cancels + 1] = kind; return hs.cancel_result end,
+			drop = function(kind) hs.drops[#hs.drops + 1] = kind; return 1 end,
+			takeover = function() return hs.take_now == true end,
 			hurry = function(ms) hs.hurries[#hs.hurries + 1] = ms or false end,
 			gated = function() return hs.gated_now end,
 			wiring = function() return hs.wiring_now end,
@@ -817,12 +819,64 @@ describe("syncbox/seat.lua (#602)", function()
 			baseline(dark(1))
 			dark_verdict(1)
 			read(with(on(1), ASLEEP), 1000)
-			assert.is_false(s:fold({ syncActive = false }, { kind = "off" }))
+			-- av turns its session off before it queues Room Off's stop (av.lua _off).
 			h.watch_now, h.plan_now = "off", "off"
+			assert.is_false(s:fold({ syncActive = false }, { kind = "off" }))
+			assert.same({ "cure" }, h.drops, "the sleep's write ended: never merged with the stop")
 			c4.advance(5000)
 			assert.same({ "cure:sleep" }, h.steps())
 			assert.is_nil(s:window())
 			assert.equals(1, s:status().held)
+		end)
+
+		it("ends the sleep's write once it is out, so Room Off's stop never carries it (AR1, AC100)", function()
+			-- The sleep's PUT answered, no read shows the box asleep yet, Room Off in line: the queue must
+			-- not send {"syncActive": false, "mode": "powersave"} (the sleep merged into the stop).
+			h.wiring_now = "in_line"
+			baseline(dark(1))
+			dark_verdict(1)
+			assert.same({ "cure:sleep" }, h.steps())
+			h.watch_now, h.plan_now = "off", "off"
+			assert.is_false(s:fold({ syncActive = false }, { kind = "off" }))
+			assert.same({ "cure" }, h.cancels, "not unsent: the sleep is out")
+			assert.same({ "cure" }, h.drops)
+			read(with(on(1), ASLEEP), 1000)
+			c4.advance(5000)
+			assert.same({ "cure:sleep" }, h.steps(), "R5: no wake after Room Off in line")
+			assert.equals(1, s:status().held)
+		end)
+
+		it("in the display wirings, wakes at once, alone, at a zap during the sleep: the Control4 input never "
+			.. "reaches the sleeping box first (7.4 step 10, AF18)", function()
+			for _, wiring in ipairs({ "in_line", "behind_receiver" }) do
+				h = new_harness()
+				h.wiring_now = wiring
+				new_seat()
+				baseline(dark(1))
+				dark_verdict(1)
+				-- Director's SET_INPUT to HDMI 2: the route changed, still a session.
+				h.target_n = 2
+				assert.is_false(s:fold({ hdmiActive = true, hdmiSource = "input2", mode = "video", syncActive = true },
+					{ kind = "input" }))
+				assert.same({ "cure:sleep", "cure:wake" }, h.steps(), wiring)
+				assert.same({ alone = true }, h.sent[2].opts, wiring)
+				assert.same({ "cure" }, h.drops, wiring)
+			end
+		end)
+
+		it("never sends B over a Control4 input chosen during the cure, whatever the first read after the wake shows "
+			.. "(AR4, AR7)", function()
+			baseline(dark(1))
+			dark_verdict(1)
+			read(with(on(1), ASLEEP), 1000)
+			h.target_n = 2
+			assert.is_false(s:fold({ hdmiSource = "input2" }, { kind = "programming" }))
+			assert.same({ "cure:sleep", "cure:wake" }, h.steps())
+			read(with(on(1), ASLEEP), 1000) -- still asleep: the queue lets Control4's write go after this read
+			read(with(on(2), PASS), 1000)   -- awake on Control4's HDMI 2
+			read(with(on(2), PASS), 1000)
+			assert.equals(0, #h.of("cure", "seat"), "no {hdmiSource = B} after Control4's input")
+			assert.is_nil(s:window())
 		end)
 
 		it("in line, still wakes after a Control4 stop that keeps the room on, and sends no start", function()
@@ -1126,6 +1180,47 @@ describe("syncbox/seat.lua (#602)", function()
 			assert.same({ mode = "video", syncActive = true }, start.fields)
 		end)
 
+		it("SR3: answers the plan's callback once, when the cure's start lands or a Control4 write takes its place "
+			.. "(av's chained writes, resume_now's done)", function()
+			seat.RECIPE = "SR3"
+			h.guard_state = "IDLE"
+			baseline(with(on(2), PASS))
+			read(with(on(2), ASLEEP), 2000)
+			local heard = {}
+			local function cb(tag, ok, _, why) heard[#heard + 1] = { tag = tag, ok = ok, why = why } end
+			local fields = { hdmiActive = true, hdmiSource = "input1", mode = "video", syncActive = true }
+			s:start_plan(fields, h.last, { kind = "sync" }, cb)
+			read(with(on(2), PASS), 1000)
+			read(with(on(2), PASS), 1000)
+			h.ack(1, true)
+			read(with(on(1), PASS_DARK), 1000)
+			cure_through_start(1)
+			assert.equals(0, #heard)
+			h.ack(nil, true)
+			assert.equals(1, #heard)
+			assert.is_true(heard[1].ok)
+			h.ack(nil, true)
+			assert.equals(1, #heard, "once")
+			-- A Control4 write that aborts SR3 before its start: the plan's writer hears "superseded".
+			h = new_harness()
+			h.guard_state = "IDLE"
+			new_seat()
+			baseline(with(on(2), PASS))
+			read(with(on(2), ASLEEP), 2000)
+			heard = {}
+			s:start_plan(fields, h.last, { kind = "sync" }, cb)
+			read(with(on(2), PASS), 1000)
+			read(with(on(2), PASS), 1000)
+			h.ack(1, true)
+			read(with(on(1), PASS_DARK), 1000)
+			assert.is_false(s:fold({ hdmiSource = "input3" }, { kind = "programming" }))
+			read(with(on(1), ASLEEP), 1000)
+			read(with(on(1), PASS_DARK), 1000)
+			assert.equals(1, #heard)
+			assert.is_false(heard[1].ok)
+			assert.equals("superseded", heard[1].why)
+		end)
+
 		it("SR3 applies only on a second output; in line it is SR0", function()
 			seat.RECIPE = "SR3"
 			h.wiring_now = "in_line"
@@ -1340,6 +1435,80 @@ describe("syncbox/seat.lua (#602)", function()
 			assert.equals(3, #h.of("input_fix"))
 		end)
 
+		it("holds at the third move within a minute when each move ends the sync and its put-back is the route's "
+			.. "resume: the seat's own start ends no hold (AR8)", function()
+			h.deps.resume = function(done)
+				h.resumes[#h.resumes + 1] = done
+				-- What av's and follow's resume_now do: the start through start_plan, its input through
+				-- tko.set, which tells the seat of a Control4 input write.
+				s:start_plan({ hdmiSource = "input1", mode = "video", syncActive = true }, h.last)
+				s:selected(1)
+				return true
+			end
+			baseline({})
+			for i = 1, 2 do
+				read(with(on(2), PASS), 2000) -- moved, and the move ended the sync
+				read(with(on(2), PASS), 1000)
+				assert.equals(i, #h.resumes)
+				h.resumes[i](true)
+				read({}, 1000)
+			end
+			read(with(on(2), PASS), 2000)
+			read(with(on(2), PASS), 1000)
+			assert.equals(2, #h.resumes)
+			assert.is_true(s:status().fight_held)
+		end)
+
+		it("counts a put-back that does not land as one move, not two (8.2)", function()
+			baseline({})
+			read(on(2), 2000)
+			read(on(2), 1000)
+			assert.equals(1, #h.of("input_fix"))
+			h.ack(1, false, "not landed")
+			read(on(2), 2000)
+			read(on(2), 1000)
+			assert.equals(2, #h.of("input_fix"), "the box still off the target: put back again")
+			assert.is_false(s:status().fight_held)
+		end)
+
+		it("sends no put-back while a take-over asks or waits, then at the next read (7.5)", function()
+			baseline({})
+			h.take_now = true
+			read(on(2), 2000)
+			read(on(2), 1000)
+			read(on(2), 2000)
+			assert.equals(0, #h.of("input_fix"))
+			h.take_now = false
+			read(on(2), 1000)
+			assert.equals(1, #h.of("input_fix"))
+		end)
+
+		it("tells the driver when a read shows a move it will put back, by its own tests (one line for the pair)",
+			function()
+				assert.is_false(s:puts_back(model(on(2))), "the baseline's reads")
+				baseline({})
+				assert.is_true(s:puts_back(model(on(2))))
+				assert.is_false(s:puts_back(model({})), "on the target")
+				h.pending_now = true
+				assert.is_false(s:puts_back(model(on(2))), "a Control4 input write on its way")
+				h.pending_now = false
+				assert.is_false(s:puts_back(model(with(on(2), { model = "HSB3" }))), "one input")
+				h.watch_now = "rest"
+				h.wiring_now = "in_line"
+				assert.is_false(s:puts_back(model(on(2))), "at rest in line (R4)")
+				h.watch_now, h.wiring_now = "watching", "second_output"
+				read(on(2), 2000)
+				read(on(2), 1000)
+				h.ack(1, false, "refused")
+				assert.is_false(s:puts_back(model(on(2))), "a refused target")
+				local fresh = new_harness()
+				h = fresh
+				new_seat()
+				read(on(2))
+				read(on(2), 1000)
+				assert.is_false(s:puts_back(model(on(2))), "the baseline's own input")
+			end)
+
 		it("ends a fight hold at a Control4 start too, at rest as in a session", function()
 			h.watch_now, h.plan_now = "rest", "off"
 			baseline(PASS)
@@ -1451,15 +1620,61 @@ describe("syncbox/seat.lua (#602)", function()
 			assert.equals(2, #h.of("plan_stop"))
 		end)
 
-		it("tries again after a plan stop that did not land, rather than leaving the sync running", function()
+		it("stops once per link even when the stop does not land or is refused: said, left running, no loop (AR8)",
+			function()
+			for _, why in ipairs({ "not landed", "refused" }) do
+				h = new_harness()
+				h.watch_now, h.plan_now, h.word, h.guard_state = "off", "off", "stop", "IDLE"
+				new_seat()
+				baseline(PASS)
+				read({}, 2000)
+				read({}, 1000)
+				h.ack(1, false, why)
+				local said = "Could not stop a sync Control4 did not ask for (Living Room is off; the box did not take the "
+					.. "stop on HDMI 1): left running"
+				assert.equals(said, h.last_say(), why)
+				for _ = 1, 20 do
+					read({}, 2000)
+				end
+				assert.equals(1, #h.of("plan_stop"), why)
+				assert.equals(said, s:status().attention, why)
+			end
+		end)
+
+		it("stops again after a stop a Control4 write superseded", function()
 			baseline(PASS)
 			read({}, 2000)
 			read({}, 1000)
-			h.ack(1, false, "not landed")
+			h.ack(1, false, "superseded")
 			read({}, 2000)
 			read({}, 1000)
 			assert.equals(2, #h.of("plan_stop"))
-			assert.is_nil(s:status().attention)
+		end)
+
+		it("stops a later sync on the same link once Control4 started and stopped the box since (8.4)", function()
+			baseline(PASS)
+			read({}, 2000)
+			read({}, 1000)
+			h.ack(1, true, nil, model(PASS))
+			h.word = "start" -- Room On, the source kept linked
+			read({}, 2000)
+			h.word = "stop" -- Room Off
+			read(PASS, 2000)
+			read({}, 2000) -- the box's own sync again, on the same link
+			read({}, 1000)
+			assert.equals(2, #h.of("plan_stop"))
+		end)
+
+		it("sends no plan stop while a take-over asks or waits, then stops at the next read (7.5)", function()
+			baseline(PASS)
+			h.take_now = true
+			read({}, 2000)
+			read({}, 1000)
+			read({}, 2000)
+			assert.equals(0, #h.of("plan_stop"))
+			h.take_now = false
+			read({}, 1000)
+			assert.equals(1, #h.of("plan_stop"))
 		end)
 
 		it("names a Do-not-sync source", function()

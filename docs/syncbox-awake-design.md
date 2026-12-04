@@ -682,6 +682,11 @@ poller reads every 5 s while the box is awake and every 30 s in power save
   its answer, so the wake never shares a PUT with Control4's input or
   start (the queue's merge would otherwise join them, since a wake opposes
   only a power off [code: `syncbox/queue.lua:185-210`]).
+  **Deviation (2026-12-04, the build's review):** only a Control4 write
+  that wakes the box (`hdmiActive` true, or a start) cancels it, since only
+  such a write carries its own wake; any other (a level, a stop, Room Off, an
+  input alone) waits behind it as one set while it is out does, so Room Off
+  still leaves the box awake (AD1) without a second wake.
 - It neither arms nor clears the guard; the guard's rung 0 still releases
   `power` and never resumes after a sleep (AR2, section 9).
 - No input is selected before the wake (AR2): the first revision's recipe
@@ -947,6 +952,10 @@ driver never relies on that list: it sends only keys the last read showed.
    (the wiring offer's included); none while a take-over asks or waits (the
    box serves one request at a time, ST2). A settings PUT already out delays
    a Control4 write that arrives then by at most its own request.
+   **Deviation (2026-12-04, the build's review):** none either while a
+   cure's window is open (7.6): the client serves one request at a time, so
+   a settings PUT between the cure's sleep and wake would lengthen the
+   sleep; the key is written at the first read after the window.
 4. **Refusals:** a 13 means a key the box lacks after all: one PUT per key,
    once, finds it; that key is remembered per box id and firmware build and
    not sent again on that build, and the others go. A 15 is logged and

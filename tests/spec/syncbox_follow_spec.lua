@@ -780,6 +780,22 @@ describe("syncbox/follow.lua (#557)", function()
 				assert.same({ hdmiSource = "input1", mode = "video", syncActive = true }, q.sets[1].fields)
 			end)
 
+			it("names the input Control4 last selected, not the Composer connection's (#602 8.2: the put-back's "
+				.. "resume)", function()
+				model = { power = "on", mode = "passthrough", syncing = false, input = 2 }
+				watch(BEDROOM, APPLE)
+				settle()
+				f:selected(3) -- programming's Select HDMI Input during the session
+				q.sets = {}
+				assert.is_true(f:resume_now())
+				assert.same({ hdmiSource = "input3", mode = "video", syncActive = true }, q.sets[1].fields)
+				assert.equal(3, f:session().target)
+				model = { power = "on", mode = "passthrough", syncing = false, input = 3 }
+				q.sets = {}
+				assert.is_true(f:resume_now())
+				assert.same({ mode = "video", syncActive = true }, q.sets[1].fields, "already on it: no selection")
+			end)
+
 			it("adopts and sends nothing when the box already shows the sync", function()
 				watch(BEDROOM, APPLE)
 				settle()

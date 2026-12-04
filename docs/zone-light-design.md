@@ -271,6 +271,20 @@ changed: the lamps follow the TV while they sync (<stream_label>)`; with
 some streaming, Status reads `<streaming_lamps> of <lamps> lamps syncing
 with the TV` and commands go out as before.
 
+Current (#602, 2026-12-04; [`syncbox-awake-design.md`](syncbox-awake-design.md)
+AD9, PB12; [`lights-design.md`](lights-design.md), "Messages"): while every
+lamp streams, the group's `HUE_STATE` also carries `stream_keeps`
+("true"/"false", part of its change signature), "true" while the bridge's
+After A Sync Ends is `Put the lights back`. Then the zone light no longer
+behaves as a refusing light: its command **is sent** and lands in each
+lamp's view at the bridge, and the put-back applies the last word when the
+sync ends. A `set` goes with no ramp time; a hold sends nothing at its
+start and its level as one state PUT at its stop (until AM26). Last Action
+reads `Kept for after the sync: the lamps follow the TV while they sync
+(<stream_label>)`. While `stream_keeps` is "false" (`As Hue decides`), the
+refusal above stands. A zone light with only some lamps streaming is
+unchanged.
+
 ### Naming
 
 Device name at creation: zone → `metadata.name` verbatim; room → "<Room>
