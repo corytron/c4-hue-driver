@@ -10,12 +10,23 @@ polling; this revision of the same day carries all of it into every section
 it reaches (the decisions in 2.1 and 2.2, the rules in 2.5, the amended
 rules in 2.6, the cadence in 4.8, the settings in 4.9, the input and the
 plan stop in 8.2 and 8.4, the resync budget in section 9, the put-back in
-10.2, the cases in 11, the measurements in 14, the record in 15). The code
-that depends on a measurement marked "before" in section 14 waits for it;
-the build itself does not (17.2). The coordinator's readings R3 to R6 and
-the nearest behaviours N1 to N7 (2.2) are built as written and posted to
-#606 for the owner's look. Every builder works against this text; a change
-goes through the coordinator.
+10.2, the cases in 11, the measurements in 14, the record in 15). In the
+night of 2026-12-04 (01:25 to 01:42) the VM probe measured AM1 to AM5,
+AM20, AM22, AM23 and #603's LM1 on the house box (#602); the revision of
+the same day carries them: the facts AF15 to AF21 and U1 (1.2, 1.3), the
+remedy for a sync with no picture, which becomes **a short sleep and wake
+on the wired input** (the cure, section 7), the start recipes (5.3), the
+reading R7 (2.2), the cases (11), the measurements (14), the split (16)
+and the CHANGELOG line (16.5); a review of that revision the same day set
+the cure's wake apart from Control4's writes, held it where R5 holds a wake,
+defined its end when the sync does not come back, and moved the cure at a
+start into an input at risk to AF20's measured 10 s (5.3, 7.4, 7.6). The
+code that depends on a measurement
+marked "before" in section 14 waits for it; the build itself does not
+(17.2). The coordinator's readings R3 to R7 and the nearest behaviours N1
+to N7 (2.2) are built as written and posted to #606 for the owner's look.
+Every builder works against this text; a change goes through the
+coordinator.
 
 The contract is on branch `design/syncbox-rest-awake-602`, cut from `main`;
 the build lands on the same branch (one branch and one PR per feature), and
@@ -44,7 +55,10 @@ GitHub Discussions.
 evening: the box's own fields read once a second by a read-only VM script,
 the bridge's event stream recorded on the VM, and Composer's log of both
 drivers (the raw notes stay on the VM; the tables are in the #598 comment of
-2026-12-03). [code: file:line] is `main` at 4892af2. [verified: SDK file]
+2026-12-03). [house #602 hh:mm:ss] is a measurement on the house's box in
+the night of 2026-12-04 by the VM probe's scripts, one read a second on the
+VM's clock, receiver playing (the raw logs stay on the VM; the table is the
+#602 comment "Box measurements, 2026-12-04"). [code: file:line] is `main` at 4892af2. [verified: SDK file]
 cites the DriverWorks documentation under `~/c4-tools/reference/` (prefixes
 in Sources). SBnn is a rule of [`syncbox-behaviour.md`](syncbox-behaviour.md)
 with its own marker. [assumed] is not measured and not documented.
@@ -61,9 +75,9 @@ white, or frozen. #598 records three faults behind it. Two are ours (the
 bridge driver's put-back); the third is the box: woken from power save while
 it sat on another input, it syncs with no picture.
 
-### 1.2 What was measured (2026-12-03)
+### 1.2 What was measured (2026-12-03 and 2026-12-04)
 
-Starts, receiver on and playing unless noted. Times are from the box's own
+**2026-12-03.** Starts, receiver on and playing unless noted. Times are from the box's own
 log (one read a second), which is the clock every constant below uses
 (1.3, U5).
 
@@ -88,6 +102,26 @@ Remedies on the stuck box, each watched for 15 s [house #598 22:18:57 to
 | `syncActive` false, 3 s, true | no picture |
 | `hdmiSource` to another input, 3 s, back | specs 6.8 s, 4.4 s and 5.2 s after the read that showed the box back (n=3 timed by the box's log, four runs in all); the box kept `syncActive` true and the area active throughout |
 
+**2026-12-04, 01:25 to 01:42** (VM probe, the house box on the receiver's
+second output, receiver playing 4K60 Dolby Vision; "power save on input n"
+is `{"hdmiSource": n}`, 4 to 5 s, `{"mode": "powersave"}`, 30 s; "the start"
+is `{"mode": "video", "syncActive": true}`; picture is non-zero specs and
+`videoSyncSupported` true; every time is the log's, one clock, counted from
+the PUT named; the script's own waits show there about a second longer):
+
+| Id | Sequence | Result |
+|---|---|---|
+| AM1 | read only | AF15 |
+| AM2, AM22 | power save on input 1; `{"hdmiActive": true}` alone; 22 s; the start [house #602 01:26:16 to :39] | passthrough on input 1 at the first read (0.6 s); specs 5.4 s, `linked` 8.6 s after the wake; the box synced by itself at 13.0 s (`linkAutoSync` 1); the start's first read 1.7 s later shows the picture |
+| AM3 | power save on input 2; `{"hdmiSource": "input1"}` while asleep (200; the box stays asleep and reads input 1); the wake; the start [01:26:56 to 01:27:52] | **no picture** in 15 s |
+| AM4 | power save on input 2; the wake; 4 s; input 3; 4 s; input 1 and the start [01:28:27 to 01:29:20] | **no picture** in 15 s |
+| AM5 | power save on input 2; one PUT wake, input 1 and start; 2 s later input 2 for 3 s and back [01:29:57 to 01:30:52] | **no picture** in 20 s |
+| re-seat after AM3, AM4, AM5 | input 2 for 4 s by the log, then input 1 [01:27:54, 01:29:22, 01:30:54] | **no picture** in 20 s, three times |
+| AM20 | stuck by the one-PUT start; input 2, then input 1 after 1 s and after 2 s by the log (the script's away 0 s and 1 s) [01:32:08, 01:33:08] | picture after 5.7 s and 5.8 s |
+| re-seat | stuck by AM3's sequence (the selection while asleep), input 2 for 4 s, back [01:38:40, 01:42:03] | picture after 5.7 s, twice |
+| AM23, the cure | stuck on input 1, by the one-PUT start (three runs) or by the wake, input 3, input 1 and the start (two), for 10 to 12 s; `{"mode": "powersave"}`; 3 to 4 s; `{"hdmiActive": true}` alone; 2 to 3 s; the start [01:34:09, 01:36:21, 01:37:31, 01:39:43, 01:40:53] | **picture 2.4 s after the start, 5 runs of 5**: 5 s after the wake, 8 to 9 s after the power save; the sync stopped 6 to 7 s, from the power save's PUT to the start's |
+| LM1 (#603) | in video mode `{"game": {...}, "music": {...}}`, then the one levels PUT with all three modes and brightness [01:34:27, 01:34:32] | both taken (SB47 holds) |
+
 Facts the sections below rest on:
 
 | # | Fact | Status |
@@ -99,37 +133,54 @@ Facts the sections below rest on:
 | AF5 | The picture's fields come first: `contentSpecs` and `videoSyncSupported` change, and the input reads `linked` 2.7 to 5.9 s later | [house #598, n=9: 22:09:25, 22:10:37, 22:14:11, 22:14:30, 22:20:03, 22:23:04, 22:28:35, 22:30:48, 22:32:15] |
 | AF6 | A sync with no picture is neither refused nor reverted: `syncActive` true, `hue.connectionState` streaming, the area active, the input `plugged`, specs as AF4, for up to 12 minutes | [house #598 21:41 to 21:53]; a fourth case for SB125 |
 | AF7 | A short press of the box's button selects the next input and keeps the sync mode (input 1 to 2; `syncActive` stayed true) | [house #598 22:04:43] |
-| AF8 | The Hue app's "off" put the box in power save; a wake 11 s later on the same, wired input repaired a box that had synced with no picture | [house #598 21:57:04, 21:57:14], n=1 |
+| AF8 | The Hue app's "off" put the box in power save; a wake 11 s later on the same, wired input repaired a box that had synced with no picture | [house #598 21:57:04, 21:57:14], n=1; repeated five times of five on 2026-12-04 (AF20) |
 | AF9 | An ordinary resync (24 to 60 Hz, HDR to Dolby Vision) goes to `passthrough` with specs `0 x 0` for 6 to 11 s, then the box syncs again by itself (the house box's auto-sync) | [house #598 22:10:34 to :40, 22:14:23 to :34, 21:59:04 to :11] |
 | AF10 | The bridge: a stream's start and stop carry only `mode`; the area's status comes first and the lamp's `mode` about 1.0 s later; no end-state report follows a stop; after a stop the lamp keeps the last streamed frame until a command reaches it; a PUT to a streaming lamp answers 200 and changes only the REST view | [house #598: starts 21:41:24, 21:56:01, 22:10:40; stops 21:40:37, 21:53:14, 22:10:49; PUT 21:49:55] |
 | AF11 | With a 1 s VM poll, the driver's poll and the Hue app all reading the box, 5 TLS handshakes timed out in about 150 s (about 4 %) | [house #598 22:26 to 22:28]; a failed read is not "asleep" |
 | AF12 | The Resume Guard held two deliberate stops from the Hue app as resyncs (`held as a resync (link)`), because the input had never read `linked` during that sync | [house #598 21:53:15, 21:56:54] |
 | AF13 | After the box's button moved the input, the driver logged the change and did nothing; Status kept `Video, …, brightness … %` | [house #598 22:04:43] |
-| AF14 | The house box's wiring reads `second_output`: the driver's Follow Room writes at Room On (21:41:24, 22:14:04) come only from `follow.lua`, which acts only on that wiring [code: `syncbox/follow.lua` header; `syncbox/state.lua:490-497`] | inferred; no behaviour snapshot of the house box exists (AM1) |
+| AF14 | The house box's wiring reads `second_output` (`soloMode` 1, `arcBypassMode` 0, AF15): the driver's Follow Room writes at Room On (21:41:24, 22:14:04) come only from `follow.lua`, which acts only on that wiring [code: `syncbox/follow.lua` header; `syncbox/state.lua:490-497`] | the wiring [house #602 AM1]; the writes inferred |
+| AF15 | The house box's own settings: `inactivePowersave`, `cecPowersave`, `usbPowersave`, `hpdInputSwitch` and `arcBypassMode` 0, `soloMode` 1; on input 1, the wired input, `linkAutoSync` and `cecInputSwitch` 1 (0 on the others); `device.action` reads `none` at rest; auto-update on | [house #602 AM1, read only] |
+| AF16 | `{"hdmiActive": true}` alone wakes a box in power save into passthrough on its input (the first read, 0.6 s); on the input it slept on, receiver playing, specs 5.4 s and `linked` 8.6 s after the wake; with that input's `linkAutoSync` 1 the box then syncs by itself (video, 13.0 s after the wake) | [house #602 01:26:16 to :29, AM2, AM22]; SB34 on hardware |
+| AF17 | `hdmiSource` sent while the box sleeps answers 200, the source reads the new input and the box stays asleep (SB39's unverified half); woken on that input and started, the box syncs with no picture: an input selected while asleep is not the input the box slept on | [house #602 01:27:26 to :52, AM3; the same setup at 01:38:22 and 01:41:45] |
+| AF18 | After a sleep on another input, every route to input 1 tried gave a sync with no picture at first: the selection in the wake PUT, 2.5 s or 20 s after the wake, while asleep (AF17), as the second switch after the wake (through input 3), and the one-PUT start followed at once by input 2 for 3 s and back: 12 starts of 12 on 2026-12-04 and the four of 2026-12-03 | [house #598 22:16:46, 22:21:19, 22:29:43; 21:41 inferred, U3]; [house #602 AM3, AM4, AM5 and the nine setups of AM20, AM23 and the later runs] |
+| AF19 | The re-seat (another input for 1 to 4 s, then back) on a box stuck as AF18: a picture 4.4 to 6.8 s after the box was back in 4 runs on 2026-12-03 and 5.7 to 5.8 s in 4 on 2026-12-04 (8 in all; 1 s away as good as 3 or 4 s, AM20; 7 to 10 s from the away write); no picture in 20 s in 4 runs, all on 2026-12-04 and each right after an AM3, AM4 or AM5 sequence. No rule separates them: AM3's setup was re-seated in vain once and with a picture twice later | [house #598, 1.2's remedies]; [house #602 01:27:54, 01:29:22, 01:30:29, 01:30:54 (none); 01:32:08, 01:33:08, 01:38:40, 01:42:03 (picture)] |
+| AF20 | **The cure**: a box stuck with no picture on input 1 for 10 to 12 s (by the one-PUT start three times, by the wake, input 3, input 1 and the start twice), then `{"mode": "powersave"}`, 3 to 4 s, `{"hdmiActive": true}` alone, 2 to 3 s, the start: a picture 2.4 s after the start, 5 s after the wake, 8 to 9 s after the power save, 5 runs of 5. Every wake of a box that went to sleep while it was **awake on** the wired input brought the picture: 10 of 10 in the #602 comment's tally (five ordinary starts, five cures), nine of them traced here: the five cures, AM2, 1.2's 22:14:04 and 22:32:12, and AF8's Hue-app sleep and wake at 21:57:14 (a stuck box repaired: the cure by another hand rather than an ordinary start). Not measured: the cure on a box stuck by a selection while asleep (AF17; those runs were healed by the re-seat, AM32) | [house #602 01:34:09, 01:36:21, 01:37:31, 01:39:43, 01:40:53]; AF8 |
+| AF21 | In video mode the box takes `{"game": {...}, "music": {...}}` for modes it is not in, and the one levels PUT with all three modes and brightness | [house #602 01:34:27 to :35, LM1]; SB47 holds; the #603 contract's |
 
 ### 1.3 What the evidence does not settle
 
-- **U1, the rule behind the stuck input.** Four times the box woke on input
-  A and the first selection of input B then never linked (22:16:46,
-  22:21:19, 22:29:43; 21:41 inferred, U3). Two rules fit every run:
-  **H-a**, the first input switch after any wake is lost; **H-b**, an input
-  other than the one the box woke on links only the second time the box is
-  switched to it from another input (selecting the input it is already on
-  changed nothing, 1.2's remedies). The two
-  "awake box links at once" runs do not tell them apart: at 22:09:25 the box
-  had woken on input 1 at 21:57:14 and the button had moved it to 2, so the
-  switch back to 1 was its second switch and back to the input it woke on;
-  at 22:28:34 the box had woken on input 2 at 22:21:19 and had been
-  re-seated since. The cure is therefore chosen by measurements (AM3 to
-  AM6, section 14), and the no-picture watchdog (section 6) ships whatever
-  they show, as the safety net.
+- **U1, the rule behind the stuck input** (re-measured 2026-12-04). On
+  2026-12-03 two rules fitted every run: **H-a**, the first input switch
+  after any wake is lost; **H-b**, an input other than the one the box woke
+  on links only the second time the box is switched to it from another
+  input. Both are refuted: H-a by AM4, where input 1 was the second switch
+  after the wake and had no picture; H-b by AM5 and by the re-seat after
+  AM4, where the second switch to input 1 had none either; and AM3 shows
+  that the input the box *reads* at the wake is not what counts (AF17). The
+  rule itself stays unknown. What the measurements do show, and all the
+  driver needs: a wake gives the picture on the input the box was **awake
+  on** when it went to sleep (AF20, 10 of 10); every route to another input
+  after a sleep failed at first (AF18, 16 of 16); a re-seat afterwards
+  worked 8 times in 12, with no rule found for the 4 failures (AF19). The
+  two "awake box links at once" runs of 2026-12-03 fit: at 22:09:25 the box
+  went back to the input it had slept on and had had a picture on since the
+  wake, and at 22:28:34 to an input a re-seat had already given a picture
+  since the wake. What is not measured: a box that woke on the input it
+  slept on with no signal, left it and came back (5.3 counts that input at
+  risk), and a cure on a box that had sat on B for less than the 10 to 12 s
+  of AF20's (AM30). So the seat record keeps the input the box slept on
+  (5.3), the remedy is the one sequence that never failed, a sleep and wake
+  on the wired input (section 7), and the no-picture watchdog (section 6) is
+  the safety net.
 - **U2, where it applies.** One HSB2 on firmware 3.6.0, on one receiver's
   mirror output. In the stuck state the input reads `plugged` (+5 V
   present) and gets no signal, so the receiver's output-2 handshake may be
-  the cause rather than the box (the owner suspected the mirror port). In
-  line, behind a receiver, HSB1 and HSB3 it is [assumed: unknown]. The
-  fakes carry it as an option per scenario, not as a rule of every box
-  (16.1, agent G).
+  the cause rather than the box (the owner suspected the mirror port); the
+  runs of 2026-12-04 do not tell the two apart either. In line, behind a
+  receiver, HSB1 and HSB3 it is [assumed: unknown], and so is whether the
+  cure works there. The fakes carry it as an option per scenario, not as a
+  rule of every box (16.1, agent G).
 - **U3, how 21:41 started on another input.** The button press that moved
   the box was at 22:04:43, later. The 21:41:24 PUT carried `hdmiSource`
   because `follow.lua` adds it when the model's input differs from the
@@ -147,7 +198,10 @@ Facts the sections below rest on:
   it. The no-picture watchdog reads the box's HDMI fields only, so a lamp
   that freezes while the box shows a picture is invisible to it.
 - **U5, two clocks.** The test script's step times and the box's log differ
-  by up to 2 to 3 s. Every constant here comes from the box's log.
+  by up to 2 to 3 s. Every constant here comes from the box's log, except
+  the cure's (`CURE_SLEEP_MS`, `CURE_START_MS`), which come from the probe's
+  log of 2026-12-04 on the VM's clock (3 to 4 s and 2 to 3 s between the
+  PUTs, where the script waited 3 s and 2 s; AF20).
 - **U6, time awake.** "However long the box has been awake" was tested only
   up to 20 s after a wake (22:29:43 to 22:30:05). Nothing here depends on the
   fault fading with time.
@@ -232,13 +286,13 @@ answer are in section 15.
 
 | # | Decision | Where |
 |---|---|---|
-| AD1 | The box rests awake in every wiring. The driver never sends power save (AR1, AD7); Room Off and a source that leaves the box stop syncing and keep the picture | section 3 |
+| AD1 | The box rests awake in every wiring. The driver never rests it in power save (AR1, AD7; its one power save is the cure's few seconds, R7); Room Off and a source that leaves the box stop syncing and keep the picture | section 3 |
 | AD2 | The driver checks on every read that the box is awake and wakes it when it sleeps, within bounds it says on Last Action | section 4 |
-| AD3 | Before a sync starts in a room whose video passes the box, the box is checked (awake, on the input Control4 connects) and what is off is fixed first | section 5 |
-| AD4 | The earlier idea (the box set first, the receiver after) becomes the standing state: an awake box already waits on its input. Where a dealer builds the start in programming, the driver offers what that scene needs to wait (5.4) | sections 4, 5 |
-| AD5 | A sync with no picture is shown and repaired within bounds; the input Control4 expects is kept; the guard and the put-back faults are fixed | sections 6 to 10 |
+| AD3 | Before a sync starts in a room whose video passes the box, the box is checked (awake, on the input Control4 connects) and what is off is fixed: before the start where it can be, and by the cure after it where the input is at risk (5.3) | section 5 |
+| AD4 | The earlier idea (the box set first, the receiver after) becomes the standing state: an awake box already waits on its input, where it slept on that input; after a wake elsewhere that input waits at risk, and the start gets the cure (SR0), or SR4 at rest where it is on (5.3). Where a dealer builds the start in programming, the driver offers what that scene needs to wait (5.4) | sections 4, 5 |
+| AD5 | A sync with no picture is shown and repaired within bounds, by a short sleep and wake on the wired input (the cure, R7); the input Control4 expects is kept; the guard and the put-back faults are fixed | sections 6 to 10 |
 | AD6 | AQ1: once the box is paired, the driver turns the box's own power-save triggers off by itself and keeps them off for as long as the box is deployed in Control4: it writes them again whenever a read shows one on. No click. The values the box had are recorded once, so that Forget Pairing, and on a best-effort basis the device's removal, can put them back | 4.9 |
-| AD7 | AQ2: the box never sleeps. No sleep path: the driver sends power save never, programming's Power Save command is kept for old programming but refused, no property lets the box sleep, and a box that sleeps anyway is woken | 3.4, 4.4 to 4.6 |
+| AD7 | AQ2: the box never rests asleep. No sleep path: the driver never sends power save to rest the box, programming's Power Save command is kept for old programming but refused, no property lets the box sleep, and a box that sleeps anyway is woken. The one power save the driver sends is the cure's (a reading, R7, for his eye): 3 to 5 s asleep on the wired input, on a sync with no picture, ended by its own wake (held only where R5 holds a wake in the display wirings) | 3.4, 4.4 to 4.6, 7 |
 | AD8 | AQ3: during a video or audio session through the box, an input Control4 did not select is put back at once, whatever the other input holds, in every wiring. No port conditions and no hourly cap; one bound against a fight loop, stated as engineering | 8.2 |
 | AD9 | AQ4: the last word wins. What is asked of a lamp during a sync, from Control4 or from Hue (a Hue automation's change included: **confirmed 2026-12-04, #606**), is applied when the sync ends; when nothing was asked, the lamp gets its state from before the sync. The put-back always sends | 10.2 |
 | AD10 | AQ5: the driver turns the box's own automations off by itself and keeps them off, as AD6 (auto-sync on link, CEC and hot-plug input switching; `linkAutoSync` under W2 is N4). A sync whose last Control4 word is not a start, while Control4's plan says off or Do not sync, is stopped by the driver (**confirmed 2026-12-04, #606**); a Control4 start is never stopped | 4.9, 8.4 |
@@ -248,14 +302,17 @@ answer are in section 15.
 **Readings the owner has not stated in his own words**, each the
 coordinator's, marked for him to see; each is built as written unless he
 says otherwise (R1 and R2 of the first revision, on AQ4 and AQ5, are now in
-AD9 and AD10: the owner confirmed both):
+AD9 and AD10: the owner confirmed both). **R7 needs his eye first**: it is
+the one place where the driver sends the power save he said no to, read as
+the "reason that solves a problem" his AQ2 answer asked for:
 
 | # | Reading | Why | Where |
 |---|---|---|---|
 | R3 | A sync started from the Hue Sync app or another client while Control4's plan says off is stopped once too (the driver cannot reliably tell it from the box's own start); started again on the same link, it stands and is reported | AQ5's confirmed stop, bounded once per link as AQ5's alternative was | 8.4 |
 | R4 | Outside a session the box is put back on Control4's input only on a receiver's second output with a room followed, where the TV cannot see it; the target there is the input Control4 last selected since the last Room On or Off, else the Composer connection. In the display wirings nothing is written at rest and the next start names Control4's input | the owner spoke only of an active session | 8.2 |
-| R5 | In the display wirings a wake is held back where it could turn the TV or receiver on: the **sink watch**, latched per box once a wake was seen to wake the TV, holds the wakes while Control4 does not watch through the box until its Sync Box Settings choice clears it (the pre-flight wakes the box at each start); the **bypass hold**, while the room watches a source that skips the box, until Room Off or a start through the box; and a **`cec_usb` sleep** (the TV just went to standby), until Control4's next start-type intent. On a receiver's second output none of the three applies | a wake that powers a TV on outside Control4 creates the problem AQ2's answer asks the driver not to create | 4.4, 4.6, AC2, AC33 |
+| R5 | In the display wirings a wake is held back where it could turn the TV or receiver on: the **sink watch**, latched per box once a wake was seen to wake the TV, holds the wakes while Control4 does not watch through the box until its Sync Box Settings choice clears it (the pre-flight wakes the box at each start); the **bypass hold**, while the room watches a source that skips the box, until Room Off or a start through the box; and a **`cec_usb` sleep** (the TV just went to standby), until Control4's next start-type intent; the last two also hold **a cure's wake** when Room Off (as a `cec_usb` sleep) or a source that skips the box (the bypass hold) comes during the cure's seconds of sleep (the sink watch cannot see a cure's wake, 4.6), until the next start through the box, which wakes it on the input it slept on (7.4). On a receiver's second output none of them applies | a wake that powers a TV on outside Control4 creates the problem AQ2's answer asks the driver not to create | 4.4, 4.6, 7.4, AC2, AC33, AC100 |
 | R6 | A stop from the Hue app or another client while Control4's plan says sync stands: the guard releases it `unexplained` and does not resume it (resync rule 4, "a deliberate stop wins"; section 9), as a person's stop always has | the owner decided what is undone (the input during a session, a sync against an off plan, a sleep, the box's settings); he did not name a person's stop, and undoing it would fight the person in the room | 2.5 AR12, section 9, AC46 |
+| R7 | **The cure sends power save** (new, 2026-12-04): on a sync with no picture that Control4 started, the driver puts the box in power save for 3 to 5 s on the wired input, wakes it and starts the sync again (the picture 8 to 9 s after the power save on the house). It is the one power save the driver sends: never a resting state (its wake goes even when the cure is interrupted, except where R5 holds a wake in the display wirings and while a firmware action runs), never from programming (Power Save stays refused), bounded (2 tries an episode, 6 an hour) and logged. In every wiring it runs on the no-picture verdict: 20 s without a picture, or 10 s after a start into an input at risk, the time AF20's stuck boxes had sat on it. On a receiver's second output it is automatic; whether the TV sees anything of it there is AM10, run before the house install (17.5), whose outcome is reported here for the owner. In line and behind a receiver it is automatic too, and it turns itself off for a box where it seems to turn the TV or receiver off (the cure watch, 7.2); that watch sees only the box's output link, so a TV or receiver that switches input or shows its own screen while it keeps the link is not seen, and it latches only after one such harm per box [assumed either way: unmeasured in those wirings]. The alternative there is OFFERED only until a tester's run. The alternative everywhere, one constant away (`seat.REMEDY`), is the re-seat | AQ2's "no" was about resting ("not for power saving reasons at least"), and AQ2 left a door open for "a reason that solves a problem": AM23 and four more runs gave the picture 5 times of 5, 10 of 10 with the ordinary wakes (AF20), where the re-seat gave it 8 times of 12 (AF19); the cure also needs no other input, so it works on HSB3 and on a box with every input used, and selects no picture Control4 did not route | 3.4, 7, AD7, AC97 to AC115 |
 
 **Nearest behaviours, for the owner's eye**: where an answer cannot be
 carried out exactly as said (the reviews of 2026-12-04 found each), what is
@@ -283,11 +340,14 @@ receiver or the TV. What ships instead:
 
 1. **Readiness as a standing state.** The box rests awake, and the poll
    keeps it awake (section 4), so the check has already passed whenever
-   video starts.
+   video starts, where the box slept on Control4's input; after a wake
+   elsewhere that input waits at risk (5.3), and the start gets the cure
+   after it (SR0), or SR4's sleep and wake at rest where it is on.
 2. **A pre-flight inside the driver** at each start from rest: one fresh
-   read, then the fix (wake, input) before the sync starts, in parallel with
-   the receiver's and the TV's own boot, which took 6.5 s or more to give the
-   box a picture on the house (5.2).
+   read, then the start the seat record calls for (5.2): the one-PUT start
+   where the box slept on Control4's input, else the start and then the
+   cure (SR0), in parallel with the receiver's and the TV's own boot, which
+   took 6.5 s or more to give the box a picture on the house (1.2).
 3. **A sync start gated on that read**: the driver's own sync starts only
    after the check (5.2).
 4. **For scenes a dealer builds** (a keypad button, a programmed Watch): a
@@ -298,23 +358,43 @@ receiver or the TV. What ships instead:
 
 ### 2.4 What the owner should know
 
-- **The interim setting probably still lets the box sleep** until this
-  build is installed. With `inactivePowersave` at the box's default (20
-  minutes, [assumed: F8 of `edge-cases-syncbox.md`]) and nothing linked after
-  Room Off, the box goes to power save about 20 minutes after every Room Off
-  (SB77). Nothing is changed on the box from here; AM1 reads the value. The
-  first reads after the update turn it off (AD6, 4.9).
+- **The interim setting already keeps the house box awake.** AM1 read its
+  idle timer, CEC and USB power save at 0 (AF15), so after Room Off it stays
+  in passthrough until something outside Control4 turns it off. Its
+  auto-sync and CEC switching on HDMI 1 are on, so a source that links at
+  rest may start a sync by itself (AF16) until the first reads after the
+  update turn both off (AD6, 4.9). Nothing is changed on the box from here.
+- **One power save remains: the cure** (R7, section 7). When a sync Control4
+  started has no picture, the driver puts the box in power save for 3 to
+  5 s on the wired input and wakes it; on the house the picture came 8 to
+  9 s after the power save, five times of five, where the re-seat it
+  replaces gave it 8 times of 12. It runs after 20 s with no picture, or
+  10 s after a start into an input at risk (a start after the box woke on
+  another input), in every wiring. On a receiver's second output the TV
+  sees nothing of it [assumed: AM10, measured before the house install]; in
+  line and behind a receiver it stops by itself for a box where it seems to
+  turn the TV or receiver off (the cure watch, 7.2), a watch that sees only
+  the box's output link: a TV or receiver that switches input or shows its
+  own screen when its source sleeps for a few seconds would not be seen
+  [assumed: unmeasured there]. The box is not left asleep by it, except in
+  those wirings when Room Off or a source that skips the box comes during
+  its seconds of sleep: the box then wakes at the next start through it
+  (R5). A cure that brings the sync back raises none of the sync box's
+  Power Save, Powered On, Sync Interrupted, Sync Ready or Sync Not Ready
+  events, and the bridge puts no lamp back during it (7.6); the Hue
+  Bridge's own Sync Stopped and Sync Started still fire, as for an HDMI
+  resync.
 - **Events 9 and 10 stay quiet at night.** With the box's own triggers off
   (AD6), a sleep is rare: a setting that came back on, the Hue Sync app, a
   power cut. Each one still fires Power Save and each wake Powered On (they
-  stay honest, C1.9).
+  stay honest, C1.9); the cure's own seconds fire neither (7.5).
 - **Firmware updates.** Whether the box installs its nightly update while
   awake is unknown and takes longer than a minute to learn; it is parked
   (section 18) and watched on the Firmware row. An update that resets the
   box's settings is undone at the first reads after it (AC66).
 - **Auto-sync.** A box that rests in passthrough would sync by itself when a
-  source links, whatever Control4's plan says (SB73); before, power save
-  prevented it. The driver turns auto-sync off (AD10) and stops a sync
+  source links, whatever Control4's plan says (SB73; the house box did, 13 s
+  after a wake, AF16); before, power save prevented it. The driver turns auto-sync off (AD10) and stops a sync
   Control4 did not ask for while its plan says off (8.4).
 - **The box no longer keeps a person's input during a film.** Its button,
   the Hue Sync app or another client moving the input while Control4
@@ -334,8 +414,9 @@ receiver or the TV. What ships instead:
   (N6); a second output with Follow Room None keeps the box's own auto-sync
   (N4).
 - **In line and behind a receiver ship partly assumed.** The stuck input,
-  whether a woken box wakes the TV over CEC, and what the TV shows from a box
-  whose input is dark are unmeasured there (section 14, parked). The acts
+  whether a woken box wakes the TV over CEC, what the TV shows from a box
+  whose input is dark, and what a TV or receiver does when the box sleeps
+  for a few seconds and wakes (the cure) are unmeasured there (section 14, parked). The acts
   that would be visible in those wirings are offered or reactive, not
   proactive (AR9), except the input put-back of AD8, which the owner
   decided for every wiring.
@@ -345,19 +426,32 @@ receiver or the TV. What ships instead:
 They extend the eight rules of `edge-cases-syncbox.md` and the nine of the
 resync design.
 
-1. **AR1. Awake is the rest state.** The driver never sends power save
-   (`mode` `powersave`, `hdmiActive` false, `toggleHdmiActive`), by itself
-   or for programming: the Power Save command is refused (AQ2, 3.4).
-2. **AR2. A wake is a wake.** The keep-awake write is `{"hdmiActive": true}`
-   alone (SB34): never `mode` or `syncActive`, which start a sync (SB31,
-   SB32), and never `hdmiSource` in the same PUT. A selection made before a
-   wake (recipe SR1, 5.3) is its own earlier PUT.
+1. **AR1. Awake is the rest state.** The driver never rests the box in
+   power save and never sends power save (`mode` `powersave`, `hdmiActive`
+   false, `toggleHdmiActive`) to rest it, by itself or for programming: the
+   Power Save command is refused (AQ2, 3.4). **The one power save it sends
+   is the cure's** (R7, 7.4): `{"mode": "powersave"}` on the wired input, on
+   a sync with no picture, 3 to 5 s, ended by the cure's own wake, which is
+   sent even when the cure is interrupted, with two exceptions: in the
+   display wirings, when Room Off or a source that skips the box comes
+   during those seconds, R5 holds it until the next start through the box;
+   and a firmware action read during them leaves it to keep-awake's gate 5.
+   A cure is a repair of seconds, never a resting state.
+2. **AR2. A wake is a wake.** The keep-awake write and the cure's wake are
+   `{"hdmiActive": true}` alone, in a PUT of their own (the queue's `alone`,
+   16.2; SB34, on hardware AF16): never with `mode` or `syncActive`, which
+   start a sync (SB31, SB32), never with `hdmiSource`, and never merged with
+   a Control4 write, which waits for the first read after the wake's answer
+   (a wake merged with Control4's input and start is AF18's stuck PUT). No
+   input is selected while the box sleeps to choose where it wakes: the box
+   takes such a selection, and it does not count (AF17).
 3. **AR3. A failed read is never "asleep".** An unknown or contradictory
    state writes nothing (4.1).
 4. **AR4. Control4 owns inputs.** Input writes go only toward Control4's
    own input: the input Control4 last selected, Director's route or a
-   Composer connection (8.1), never a guessed one, except a re-seat's
-   bounded away step (AR6, 7.3). During a session an input Control4 did not
+   Composer connection (8.1), never a guessed one, except the bounded away
+   step of the re-seat, the cure's alternative (AR6, 7.3); the cure itself
+   selects only Control4's input. During a session an input Control4 did not
    select is put back at once, whatever the other input holds (AQ3, 8.2).
 5. **AR5. The box's own automations are off while Control4 runs the box**
    (AQ1, AQ5): the driver turns them off by itself once the box is paired,
@@ -367,19 +461,25 @@ resync design.
    and B24 of `edge-cases-syncbox.md` for the sync box; the wiring settings
    (`arcBypassMode`, `soloMode`) still change only by a click, and the
    picture settings are never written (4.9).
-6. **AR6. A re-seat runs only on evidence** (an input at risk, 5.3, or a
-   dark sync, section 6), is bounded, is invisible to programming, is tagged,
-   and is kept by the guard.
+6. **AR6. A remedy runs only on evidence** (an input at risk at a start,
+   5.3, or a dark sync, section 6; at rest only under SR4, and by Get Ready,
+   where `seat.SEAT_AT_REST` is on). The cure, or the re-seat where
+   `seat.REMEDY` names it, is bounded, is invisible to programming, is
+   tagged, and is kept by the guard and by the bridge (7.6).
 7. **AR7. Control4 wins.** Any Control4 write supersedes a keep-awake,
-   re-seat, input-fix or plan-stop write; a settings write is never sent
-   while a Control4 write waits, and one already out delays a Control4 write
-   by at most its own request (4.9). A Control4 stop is never undone, and a
-   Control4 start is never stopped by the driver (8.4).
+   cure, re-seat, input-fix or plan-stop write, with two exceptions: a
+   cure's wake after its sleep still goes, alone, and a Control4 write
+   follows it at the first read after it (AR1, AR2, 7.4); and Control4's
+   level and sync-mode writes during a cure are folded into its start, a few
+   seconds later, rather than ending it (7.4 step 10). A settings write is
+   never sent while a Control4 write waits, and one already out delays a
+   Control4 write by at most its own request (4.9). A Control4 stop is never
+   undone, and a Control4 start is never stopped by the driver (8.4).
 8. **AR8. Every loop has a clock and a bound**, and a Last Action line when
    the bound is reached. Where the owner said "always" (a sleeping box is
    woken, a setting is kept off) the bound is a back-off that slows the
-   driver down, never an end; elsewhere (a re-seat, the input put-back) it
-   ends the loop until Control4 acts again. Each bound is engineering
+   driver down, never an end; elsewhere (a cure or a re-seat, the input
+   put-back) it ends the loop until Control4 acts again. Each bound is engineering
    against a fight with a person or another controller, not a policy.
 9. **AR9. Every wiring, every house.** Nothing depends on this house. Where
    a fault is measured (a receiver's second output) the driver acts ahead of
@@ -395,13 +495,15 @@ resync design.
     at the cadence 4.8 states with its rule; at rest that is 60 s, fewer
     reads than a box resting in power save cost before. Keep-awake and the
     settings ride those reads (GET `/api/v1` carries `behavior`, SB1); a
-    re-seat hurries the poll to 1 s for at most 15 s, and an input put-back
-    and a plan stop each add one confirming read (AF11).
+    cure hurries the poll to 1 s for at most its window and its wait (35 s,
+    7.4), a re-seat for at most 15 s, and an input put-back and a plan stop
+    each add one confirming read (AF11).
 12. **AR12. Control4 is the orchestrator** (owner, 2026-12-04). For the box
     it orchestrates, the driver acts without a click on what the owner
     decided: the box's own automations (AQ1, AQ5, 4.9), a sleep (AQ2,
     section 4), the input during a session (AQ3, 8.2) and a sync against an
-    off plan (AQ5, 8.4). Anything else that happens outside Control4's
+    off plan (AQ5, 8.4); and, by the reading R7, a sync with no picture (the
+    cure, section 7). Anything else that happens outside Control4's
     purview is reported, not undone: a person's stop from the Hue app while
     the plan says sync stands (R6). Only the box's own API is written;
     Director, the room and other devices are never commanded (5.1).
@@ -413,15 +515,18 @@ stays as written.
 
 | Where | Today | Becomes |
 |---|---|---|
-| `hdmi-sync-design.md` O6, 5.2 ("OFF ... puts the box in power save"), 5.3, 3.2 ("power (wake, power save)"), 5.8 (a followed room's power "drive[s] sync start, mode and power save"); contracts C1.4 (two rows), C4 (`OFF`, `DISCONNECT_OUTPUT`) | Room Off puts the box in power save by default | AD1: Room Off and a leaving source stop syncing; both rows removed (3.2); power is a wake only, Power Save is refused (3.4) |
-| `edge-cases-syncbox.md` I2, I3, I5, recommendation 7, open question 6 ("stop syncing and put the box in power save") | the TV's off leaves the box asleep; one write wakes and selects; Room Off powers the box down | section 4 wakes it; the one-write wake plus input is the measured stuck recipe (5.3); Room Off stops syncing |
+| `hdmi-sync-design.md` O6, 5.2 ("OFF ... puts the box in power save"), 5.3, 3.2 ("power (wake, power save)"), 5.8 (a followed room's power "drive[s] sync start, mode and power save"); contracts C1.4 (two rows), C4 (`OFF`, `DISCONNECT_OUTPUT`) | Room Off puts the box in power save by default | AD1: Room Off and a leaving source stop syncing; both rows removed (3.2); power is a wake only, Power Save is refused (3.4); the driver's only power save is the cure's few seconds (R7, 7.4) |
+| `edge-cases-syncbox.md` I2, I3, I5, recommendation 7, open question 6 ("stop syncing and put the box in power save") | the TV's off leaves the box asleep; one write wakes and selects; Room Off powers the box down | section 4 wakes it; the one-write wake plus input is the measured stuck recipe, and so is every other route to an input after a sleep on another (AF18, 5.3); Room Off stops syncing |
 | `edge-cases-syncbox.md` C14; `syncbox-wirings-research.md` W15 | nothing sent at start; "waking ... the box at start" forbidden | nothing at start **except the wake and the settings write**, after the identity check and two reads (4.7, 4.9), by the owner's decision; what those reads show is the baseline, not a move to undo (8.2, 8.4, N7). W23 and I15 stand as written for a contact after a silence |
-| `syncbox-resync-design.md` rule 5 ("never wake a box on a read"), row S7 ("wake blind; write the idle timer") | | scoped to the guard: the guard still never wakes, writes `behavior` or resumes after a sleep; keep-awake is a separate owner with its own rules (section 4), and `own.lua` writes the idle timer by the owner's decision (AQ1, 4.9) |
+| `syncbox-resync-design.md` rule 5 ("never wake a box on a read"), row S7 ("wake blind; write the idle timer") | | scoped to the guard: the guard still never wakes, writes `behavior` or resumes after a sleep; keep-awake and the cure are separate owners with their own rules (section 4, 7.4), and `own.lua` writes the idle timer by the owner's decision (AQ1, 4.9) |
 | `syncbox-resync-design.md` S10 (auto-sync against an off plan: not guarded) | | decided (AQ5, confirmed): the box's auto-sync is turned off (4.9) and a sync whose last Control4 word is not a start is stopped once per link (8.4, R3) |
 | `syncbox-resync-design.md` S17 (a sync `linkAutoSync` started on the plan's source is kept) | | unchanged, and rarer: `linkAutoSync` is off (4.9) except under W2 (N4), so after a resync the guard's own resume brings the sync back, not the box (section 9) |
 | `syncbox-resync-design.md` rows R8 and K5 (at 6 tries in 10 minutes, release `budget`), section 9 of this file | a resync the box heals itself is `healed`, not a try | a resume that is confirmed is taken off the budget; one that does not land or fails inside `CONFIRM_MS` still counts (section 9) |
 | `syncbox-resync-design.md` K21 and the property row of its section 8 ("Leave it" is "today's behaviour exactly"); the When Sync Ends By Itself help text in `driver.xml` | the box's auto-sync heals a resync under `Leave it` | `Leave it`: a resync ends the sync and nothing resumes it, since the box's auto-sync is off (N5); the help text says so |
 | `syncbox-resync-design.md` rung 4 | a missing link is evidence | only once a picture was seen, or while the sync is young (section 9) |
+| `syncbox-resync-design.md` rung 0 (a sleep releases `power`), the HOLDING rows (Sync Interrupted, `SYNC_INTERRUPTED`), `HOLD_MS`, the storm and the budget | | inside the seat module's cure window (7.6) a sleep and a stop are the driver's own: no release, no classification, no event, no count; the guard holds silently, as a provisional hold does, and is ARMED again when the sync returns (section 9). A window that closes with no sync leaves the guard no hold time (`HOLD_MS` counted from the cure's sleep): one resume at once, then SUSPENDED (section 9) |
+| `syncbox-resync-design.md` 7.5 (`keeping` true while the guard is ARMED or HOLDING) | | also while a cure window runs, with or without a guard intent (7.6) |
+| `hdmi-sync-design.md` 5.3 and contracts C1.9 (a manual change holds "until the source changes or sync stops") | | a cure's stop, inside its window, is no sync stop: a hand-set hold stays, and the cure's start carries the levels the box had (7.4, 7.6) |
 | `syncbox-wirings-research.md` W2 ("On a second output the box runs on its own settings (its auto-sync)") | | stands for `linkAutoSync` (N4): under W2 it stays the box's own; the box's other automations are kept off there too (4.9) |
 | `edge-cases-syncbox.md` rule 4, I1, open question 3 and recommendation 5 ("no switch back"); design O4 ("never switches back") and 5.2 ("the driver never switches back ... handing inputs to Control4 is offered"); contracts C4's last paragraph (the box's own changes "reported only"); `syncbox-resync-design.md` rule 2 ("the one exception", "never overrules an outside choice"), row S12 (Never: "switch back"; release `input_changed`) and rung 2's row, and the header of `follow.lua` ("acts on nothing the box does by itself"), which rule 2 names | | reversed by the owner (AQ3): during a session an input Control4 did not select is put back at once, whatever the other input holds, in every wiring (8.2); the guard's `input_changed` release is followed by the put-back and `guard:adopt("input_fix")`, or by the route's own start when the move ended the sync, and one Last Action line replaces the guard's. Rule 2's exception widens to the put-back and the plan stop (8.4). The box's changes are still reported, and Director itself is still never corrected |
 | `edge-cases-syncbox.md` rule 5, B24, I7, recommendation 6, open question 2 (auto-sync left to the box at first); design O4's first half ("offered off with one reversible click"), O18 ("offers to turn the box's CEC behaviours off"), 3.2 ("Offered, never automatic: handing input selection to Control4"), 5.4 ("One reversible click ... Never changed by itself") and 5.8 ("The offer of 5.4 covers every CEC behaviour"); `hdmi-sync-stage4-design.md` §1 item 4 and §5 ("turned off or restored only by a click"); `syncbox-resync-design.md` V9 | | reversed by the owner (AQ1, AQ5) for the sync box: the driver turns them off by itself and keeps them off for the box's deployment (4.9), `linkAutoSync` under W2 excepted (N4). The Hue Bridge's automation audit (#280) keeps its click: it is about the bridge, not the box |
@@ -442,7 +547,11 @@ stays as written.
   `{"syncActive": false}`. `ON` and `OFF` only show a power state in Composer
   and Navigator [verified: PP `8_audio_video_switch_proxy_commands/_27-OFF.md`,
   `_28-ON.md`], so Navigator showing the box off while it rests awake is only
-  that display. The behind-a-receiver Listen path (#536) is unchanged.
+  that display. The behind-a-receiver Listen path (#536) is unchanged,
+  except that its wake and input write (`{"hdmiActive": true, "hdmiSource":
+  "input1"}`, AF18's route on a box that slept elsewhere [code:
+  `syncbox/av.lua:547-555`]) passes through `start_plan` like any start
+  (5.2, AC113).
 - **A receiver's second output** (`syncbox/follow.lua`): the off plan and
   the leave plan are both `{"syncActive": false}`.
 - A box that is not syncing reads the write as done at once (SB33: in
@@ -480,8 +589,9 @@ two properties) records the removal as a decision.
   AM18 confirms the rows are gone and nothing asks for a restart.
 - Room Off then stops syncing. The box, asleep since the last Room Off, is
   woken at the first reads after the update (4.7), and the seat module
-  records it as woken on its current input (5.3), so the next start that
-  names another input is handled as at risk.
+  records the input it slept on (5.3: with no seat record for the box yet,
+  the input it reads asleep), so the next start that names another input is
+  handled as at risk.
 - Last Action once, at the first read after the update: `At Room Off: the
   box now stays awake and only stops syncing (#602)`. The CHANGELOG says the
   same (16.5).
@@ -496,11 +606,11 @@ breaks dealers' programming [verified: FUND
 
 | Item | Today | Under rest awake |
 |---|---|---|
-| Event 9 Powered On, event 10 Power Save | fire on POWER changes | unchanged; they fire for the rare sleep the box still takes (a setting that came back on, the Hue Sync app, a power cut) and for the driver's wake after it (honest, C1.9). Descriptions in `driver.xml` say so |
+| Event 9 Powered On, event 10 Power Save | fire on POWER changes | unchanged; they fire for the rare sleep the box still takes (a setting that came back on, the Hue Sync app, a power cut) and for the driver's wake after it (honest, C1.9). The cure's seconds fire neither: the seat module's view holds POWER (7.5). Descriptions in `driver.xml` say so |
 | Variable `POWER` (eighth, `on` or `powersave`) | | unchanged; variable ids follow `AddVariable`'s order, so it stays [code: `syncbox/programming.lua:153-164`] |
 | Conditional `BOOL_POWERED_ON` | | unchanged |
 | Command Wake | `{"hdmiActive": true}` | unchanged; wakes at once through the back-off and any hold of R5, and resets the back-off (4.6); the sink-watch latch itself stays until its Sync Box Settings choice |
-| Command Power Save | `{"mode": "powersave"}` | **refused (AQ2)**: nothing is sent; Last Action `Not done: Living Room Sync Box stays awake; the driver no longer puts it in power save (#602)`; logged once per run at warning level so a dealer finds the programming that still calls it. The command keeps its name, its place and its sort order, because commands must not be removed from a released driver [verified: FUND `14_updating_released_drivers/_2-DRIVERUPDATECONSIDERATIONS.md`]; its description in `driver.xml` becomes `Kept for old programming: does nothing, the box stays awake` [assumed: a description may change in an update; AM18 checks that programming naming it still resolves] |
+| Command Power Save | `{"mode": "powersave"}` | **refused (AQ2)**: nothing is sent; Last Action `Not done: Living Room Sync Box stays awake; the driver no longer lets it rest in power save (#602)`; logged once per run at warning level so a dealer finds the programming that still calls it. The command keeps its name, its place and its sort order, because commands must not be removed from a released driver [verified: FUND `14_updating_released_drivers/_2-DRIVERUPDATECONSIDERATIONS.md`]; its description in `driver.xml` becomes `Kept for old programming: does nothing, the box stays awake` [assumed: a description may change in an update; AM18 checks that programming naming it still resolves] |
 
 Redefining Power Save under its old name as "stop syncing and stay awake" is
 rejected: a command named "Put NAME in power save" that silently did
@@ -511,13 +621,20 @@ Power Save at Room Off loses nothing it needed.
 
 The owner will reconsider a sleep path only for "a reason that solves a
 problem rather than creates one" (AQ2). Every problem on record but one
-comes from the sleep (1.2). **The one candidate**, for the owner and not
-built: AF8 (n=1), a power save and a wake on the same, wired input repaired
-a box that synced with no picture; it would be the only remedy where no
-re-seat is possible (HSB3, or a box with every input used, 7.3). AM23
-measures whether it holds; only if it does does the coordinator put it to
-the owner as that reason (15), and nothing sends power save before he
-answers. A house that wants the box dark for weeks unplugs it (AC44).
+comes from a sleep the box rested in (1.2). **The one exception is the
+cure** (R7, section 7): AF8's power save and wake on the same, wired input
+repaired a box that synced with no picture, and on 2026-12-04 AM23 and four
+more runs repeated it five times of five (AF20), where the re-seat failed
+one time in three (AF19). The coordinator reads it as the reason AQ2 left
+open and builds it as the remedy for a sync with no picture, for the
+owner's eye (R7). It is no sleep path: nothing in programming, no property
+and no schedule can ask for it, it runs only on evidence (AR6), it lasts
+3 to 5 s, and its own wake ends it, sent even when it is interrupted,
+except where R5 holds a wake in the display wirings (AR1). Programming's
+Power Save stays refused. If the owner says no, one
+constant (`seat.REMEDY = "reseat"`) puts the re-seat back and the driver
+sends no power save at all. A house that wants the box dark for weeks
+unplugs it (AC44).
 
 ## 4. The keep-awake check
 
@@ -553,29 +670,40 @@ poller reads every 5 s while the box is awake and every 30 s in power save
 ### 4.3 The wake
 
 - `{"hdmiActive": true}` alone through `tko.set`, tag `{ kind =
-  "keep_awake" }`. In power save it goes to passthrough on the current
-  input (SB34, [verified: the field's meaning in openHAB's channel types];
-  never seen alone on the house box: AM2).
+  "keep_awake" }`, in a PUT of its own (the queue's `alone`, AR2, 16.2). In
+  power save it goes to passthrough on the current input (SB34, [verified:
+  house #602 AM2, AF16: passthrough at the first read, 0.6 s]); a box whose
+  input still has `linkAutoSync` 1 then syncs by itself once the input
+  links (AF16), which the driver's settings write prevents (4.9).
 - It is never sent while a Control4 write waits in the queue or a take-over
-  runs; any Control4 write supersedes it (the queue's latest-wins, and its
-  `opposes` already sets a power-off against a wake [code:
-  `syncbox/queue.lua:185-191`]).
+  runs. A Control4 write set before it goes out cancels it (`tko.set`,
+  7.5): that write, planned by `start_plan`, carries its own wake where it
+  needs one (5.2). One set while it is out waits for the first read after
+  its answer, so the wake never shares a PUT with Control4's input or
+  start (the queue's merge would otherwise join them, since a wake opposes
+  only a power off [code: `syncbox/queue.lua:185-210`]).
 - It neither arms nor clears the guard; the guard's rung 0 still releases
   `power` and never resumes after a sleep (AR2, section 9).
-- When the box is asleep on an input that is not Control4's input, at a
-  start anywhere, or at rest on a receiver's second output with a room
-  followed (R4), the seat module is asked first (`seat:before_wake`, 16.2):
-  under recipe SR1 (5.3) it selects Control4's input while the box sleeps;
-  otherwise it lets the wake go at once and records the wake (5.3). At rest
-  in the display wirings no input is written (R4): the wake goes at once,
-  and the next start names Control4's input.
+- No input is selected before the wake (AR2): the first revision's recipe
+  SR1, a selection while the box sleeps, is a measured failure (AM3, AF17),
+  and `seat:before_wake` is gone. The wake goes at once on whatever input
+  the box sleeps on; the seat module notes the input it slept on from its
+  own reads (5.3). At rest on a receiver's second output with a room
+  followed, R4's put-back then moves it to Control4's input, which leaves
+  that input at risk for the next start (5.3; SR4 behind a constant). At
+  rest in the display wirings no input is written (R4), and the next start
+  names Control4's input.
+- Inside the seat module's cure window (7.6) keep-awake writes nothing: the
+  sleep is the cure's, and the cure wakes the box itself (4.4, class
+  `cure`).
 - Powered On fires when a read shows the box awake (the box did wake), and
   Last Action names the cause (4.10).
 
 ### 4.4 Why the box slept, and what each cause gets
 
-The driver never orders a sleep (AR1), so every sleep is one it did not
-order. Each is classified at the first read that shows it, from what
+The driver orders no sleep but the cure's few seconds (AR1, 7.4), which
+keep-awake leaves to the cure (class `cure`); every other sleep is one it
+did not order. Each is classified at the first read that shows it, from what
 preceded it, for the Last Action line and for the setting to write again;
 **every class is woken** (AQ2), and the class only decides when (R5 is the
 one departure, in the display wirings). A sleep's moment lies between the
@@ -585,6 +713,7 @@ only widens it:
 
 | Class | Told by | Keep-awake |
 |---|---|---|
+| `cure` | the sleep comes inside the seat module's cure window (`seat:window()` of kind `cure`, 7.6): the driver's own `{"mode": "powersave"}`, tag `cure` | nothing inside the window (the cure wakes it, 7.4); a read after the window that still shows it asleep (the cure's wake lost or refused, or a cure ended by a firmware action) is woken at once, with no settle, through the gates of 4.5; in the display wirings, when Control4's Room Off (`a:room_off()`) came inside the window it is held as a `cec_usb` sleep is, and while `room()` reads `bypass` under the bypass hold (R5, 4.6); never counted toward `BUDGET`; Last Action names it (4.10) |
 | `idle` | `behavior.inactivePowersave` above 0 (it came back on: AC65, AC66), and the sleep comes at least that many minutes, less one, after the box last synced or last showed a `linked` port | wake at once (gates 4.5); `inactivePowersave` written 0 again (4.9) |
 | `cec_usb` | `cecPowersave` or `usbPowersave` 1 (it came back on), and the sleep comes within `CEC_WINDOW_MS` (60 s) of Control4's Room Off or of the box's output leaving `linked` | the key written 0 again (4.9); on a receiver's second output, wake at once; in line and behind a receiver the TV has just gone to standby, so the wake is held until Control4's next start-type intent (R5), when the pre-flight wakes it |
 | `contact` | the driver's own start, or the first good read after two or more failed reads in a row spanning `SILENCE_MS` (20 s) or more, from the first of them to that good read: a reboot, a power cut, Wi-Fi (a gap between two good reads is never a silence, whatever the cadence, and one failed read at rest is AF11's ordinary loss) | wake after the contact settle (4.7) |
@@ -611,9 +740,9 @@ box, and the wake still goes. The other registration is never deleted.
 4. No Control4 write waiting in the queue (`q:target()` empty) and no
    take-over asking or waiting.
 5. No firmware action: `device.action` absent or reading its idle value
-   [assumed: `none`; the actions themselves are `doSoftwareRestart`,
-   `doFirmwareUpdate`, `checkForFirmwareUpdates`, verified per
-   `syncbox-api-research.md` §2.5; AM1 reads the idle value], and no
+   (`none` [verified: house #602 AM1, AF15]; the actions themselves are
+   `doSoftwareRestart`, `doFirmwareUpdate`, `checkForFirmwareUpdates`,
+   verified per `syncbox-api-research.md` §2.5), and no
    firmware or build change seen in the last `FIRMWARE_SETTLE_MS` (120 s).
    The driver never sends `action` or `update` (SB111).
 6. Neither `device.overheating` nor `device.undervolt` (B25; a wake could
@@ -625,7 +754,8 @@ first read after the gate opens.
 ### 4.6 Bounds
 
 - **Back-off** (against a fight loop, AR8): after `BUDGET` (6) wakes in a
-  rolling hour per box, a wake that did not land included, keep-awake wakes
+  rolling hour per box, a wake that did not land included and the cure's
+  own wakes not counted (class `cure`), keep-awake wakes
   at most once per `BACKOFF_MS` (10 minutes) until an hour passes with fewer;
   it never stops. Attention names the likeliest class and says the box keeps
   going to sleep (another controller, an app, a setting the box will not
@@ -640,7 +770,10 @@ first read after the gate opens.
   before a sleep reads linked again after any wake, which would latch the
   watch falsely after a Hue-app off with the TV on, AF8), the wake has
   probably woken the TV or the receiver over HDMI [assumed: unmeasured;
-  a tester in line, AM9 for a second output]. The poller reads every 5 s
+  a tester in line, AM9 for a second output]. A cure's wake can never
+  latch it (the cure runs only with the output `linked`, 6.1 clause 7),
+  which is why R5 holds a cure's wake after Room Off or a source that
+  skips the box instead of watching it (7.4). The poller reads every 5 s
   through that window (4.8). A wake that powers a TV on outside Control4 is the problem the owner
   asked the driver not to create, so keep-awake then holds that box's wakes
   while Control4 does not watch through it (latched, persisted per box id,
@@ -712,8 +845,8 @@ that the box offers none is [assumed]).
 | The driver's start, a contact | the first read, then keep-awake's confirming read `CONTACT_GAP_MS` later (4.7) | new |
 | An `outside` sleep's first read; a read that shows an input moved; a read that shows a sync against an off plan; a read that shows Ready change | one more read `OUTSIDE_SETTLE_MS` (10 s), `INPUT_CONFIRM_MS` (1 s), `PLAN_STOP_CONFIRM_MS` (1 s) or 2 s later (4.4, 8.2, 8.4, 5.4) | new |
 
-The driver's own writes (a wake, a re-seat, a put-back, a plan stop, a
-settings write) get the same `AFTER_COMMAND_MS` read and `AFTER_WRITE_MS`
+The driver's own writes (a wake, a cure's steps, a re-seat, a put-back, a
+plan stop, a settings write) get the same `AFTER_COMMAND_MS` read and `AFTER_WRITE_MS`
 window: that covers the sink watch (4.6), Get Ready and Ready's settled
 change (5.4), and Room Off's landing.
 
@@ -728,13 +861,15 @@ can replace it:
 | Asleep while keep-awake cannot act (a gate, the back-off, a hold of R5) | 60 s at rest; 30 s, `POWERSAVE_MS`, during a session (unchanged) | the gate's end (4.5), the hold's end | a gate's end (a firmware action, overheating) and a person's wake are reported by no event; at rest the next start wakes the box anyway (5.2) |
 | Failing | 60 s after three failures (unchanged) | Online | — |
 
-The guard's 1 s while hurried (#586) and the re-seat's 1 s for at most
-`RESEAT_WAIT_MS` (15 s, 7.4) are transitions, unchanged.
+The guard's 1 s while hurried (#586) and a remedy's 1 s (a cure for at
+most `CURE_WINDOW_MS` plus `CURE_WAIT_MS`, 35 s; the re-seat for at most
+`RESEAT_WAIT_MS`, 15 s; 7.4) are transitions: no event reports the box's
+steps through them.
 
 `p:set_idle(flag)`: the driver sets it true while no session runs (in line
 and behind a receiver: no route and no Listen session, 8.2; second output:
 the followed room off, or no room followed), the box is not syncing, the
-guard is IDLE and no re-seat runs; the poller ignores it while hurried,
+guard is IDLE and no remedy runs; the poller ignores it while hurried,
 failing, or inside `AFTER_WRITE_MS` of any write. Whether the box is awake
 or asleep does not change the cadence at rest.
 
@@ -760,8 +895,9 @@ the box has it:
 | `inputN.hpdInputPortSwitch` | per input; API level 10 and later | the hot-plug switch per input (SB71) | 0 | [verified: S1 `models/behavior.py:43-44`] |
 | `inputN.linkAutoSync` | per input; every model (`input1` only on HSB3) | starts syncing when that input and the output link (SB73) | 0 | [verified: S1 `models/behavior.py:39-40`] |
 
-The house box (HSB2, API level 14) has all seven, per input on four inputs
-[assumed until AM1 reads it]. HSB1 has the same seven (its `hdrMode` and
+AM1 read the house box (HSB2, API level 14, AF15): the four box-wide keys
+0, and on input 1 `linkAutoSync` and `cecInputSwitch` 1, so on the house
+the first write turns those two off. HSB1 has the same seven (its `hdrMode` and
 `forceDoviNative` are picture settings and never written); HSB3 lacks
 `usbPowersave` and `hpdInputSwitch` and has `input1` only (SB62). The
 driver never relies on that list: it sends only keys the last read showed.
@@ -886,6 +1022,9 @@ driver never relies on that list: it sends only keys the last read showed.
 | `overheating`, `undervolt`, `wifiState` | read and reported (B25) |
 | `ledMode`, `device.action`, `device.update`, `bluetooth`, the bridge link, `/ir`, `/presets`, `hdrMode`, `forceDoviNative`, `hpdOutputEnableMs` | never written (SB111; `edge-cases-syncbox.md` §7 for these). An awake box's LED at night is the Hue Sync app's setting; the manual says so |
 
+The cure's `{"mode": "powersave"}` (7.4) is an execution write, not a
+setting: it changes none of these keys, and none of them makes it last.
+
 What the box does by itself with no setting for it (passing a source's CEC
 on to the TV [assumed], its button) cannot be turned off through its API:
 SB70 to SB77 name the only settings. The input put-back (8.2) and the plan
@@ -897,12 +1036,12 @@ plan (AR12).
 | Where | Text |
 |---|---|
 | Status, waking | `Waking the box from power save` |
-| Status, held | `Power save (waking it could turn the TV on); wakes at the next start` (the sink watch and a `cec_usb` sleep, R5); `Power save (the room watches a source that skips the box); wakes at Room Off or a start through the box` (the bypass hold, R5) |
+| Status, held | `Power save (waking it could turn the TV on); wakes at the next start` (the sink watch, a `cec_usb` sleep, and a cure ended by Room Off, R5); `Power save (the room watches a source that skips the box); wakes at Room Off or a start through the box` (the bypass hold, R5) |
 | Status, a gate | `Power save (firmware update)`, `Power save (overheating)` |
 | Status, backed off | `Power save (it keeps going to sleep); next wake in 8 min` |
-| Last Action, one wake | `Woke the sync box from power save (its idle power save was on again; turned it off)`; `... (it slept while the controller restarted)`; `... (it was turned off outside Control4)` |
+| Last Action, one wake | `Woke the sync box from power save (its idle power save was on again; turned it off)`; `... (it slept while the controller restarted)`; `... (it was turned off outside Control4)`; `... (it stayed asleep after the picture repair)` (class `cure`) |
 | Last Action, repeated | one line per hour per class: `Woke the sync box from power save 3 times in the last hour (turned off outside Control4)` |
-| Last Action, the first settings write | `Turned off Living Room Sync Box's own automations so Control4 decides: idle power save (20 min), CEC power save, USB power save, auto-sync on HDMI 1 and 2, CEC switching on HDMI 1 (#602)` |
+| Last Action, the first settings write | `Turned off Living Room Sync Box's own automations so Control4 decides: idle power save (20 min), CEC power save, USB power save, auto-sync on HDMI 1 and 2, CEC switching on HDMI 1 (#602)`; on the house (AF15): `... so Control4 decides: auto-sync on HDMI 1, CEC switching on HDMI 1 (#602)` |
 | Last Action, a setting back on | once an hour per key: `Turned Living Room Sync Box's auto-sync on HDMI 1 off again (it was turned on outside Control4)` |
 | Last Action, Forget Pairing | `Forgot Living Room Sync Box: put back its own settings (idle power save 20 min, auto-sync on HDMI 1); its registration on the box is removed` |
 | Attention, a setting fight | `Something keeps turning Living Room Sync Box's auto-sync on HDMI 1 back on (3 times in the last hour; the Hue Sync app or another controller): the driver turns it off once an hour` |
@@ -950,43 +1089,69 @@ beforehand and checked in parallel, and dealer-built scenes can wait for it.
    | The box | The start |
    |---|---|
    | awake, on Control4's input, not at risk | one PUT `{mode, syncActive, ...}` as today |
-   | awake, on another input, not at risk | one PUT with `hdmiSource` as today (AF table: 1.1 s) |
-   | asleep, on Control4's input | one PUT with the wake, as today (AF table: 2.4 to 6.5 s to specs) |
-   | asleep on another input, or awake with Control4's input at risk | the recipe of 5.3 |
+   | awake, on another input, Control4's input not at risk (it had a picture since the wake) | one PUT with `hdmiSource` as today (1.2: 1.1 s) |
+   | asleep, having slept on Control4's input (the seat record, 5.3) | one PUT with the wake, as today, with no `hdmiSource` (`start_plan` drops a selection of the input the box already reads: the measured wakes on the input slept on carried none, and AR2 keeps the two apart) (1.2: 2.4 to 6.5 s to specs; AF20) |
+   | asleep on another input, asleep on Control4's input selected while it slept (AF17), or awake with Control4's input at risk | the recipe of 5.3 (SR0: the start, then the cure on the at-risk verdict; on the AF17 route the cure is [inferred from AF20], AM32) |
    | unknown, offline, refused | as today: nothing sent, the last known state answered (I15, W23) |
 
 4. **The sync start is gated on that read**: nothing starts before the
    check. A start the box refuses is reported as today.
-5. **After the start lands**: the no-picture watchdog (section 6) and, on a
-   second output with the input at risk, the re-seat at once (5.3).
-6. **Room Off during a pre-flight or a re-seat**: the off plan supersedes
-   (the queue's latest-wins); the seat module aborts and still sends its
-   back write if it left the box on the away input, so the box rests on
-   Control4's input (7.6).
+5. **After the start lands**: the no-picture watchdog (section 6), with its
+   at-risk bound (`NO_PICTURE_AT_RISK_MS`, 10 s) while the input is at
+   risk, and the cure on its verdict where 7.2 lets it run (SR0, 5.3).
+6. **Room Off during a pre-flight or a remedy**: the off plan supersedes
+   (the queue's latest-wins) and the seat module aborts. A cure whose sleep
+   is not yet out sends nothing more (its sleep cancelled). One whose sleep
+   is out still sends its wake, alone, and Room Off's `{"syncActive":
+   false}` follows at the first read after it; in the display wirings it
+   sends none, and the box stays asleep under R5's hold until Control4's
+   next start through it, which wakes it on the input it slept on (7.4). A
+   re-seat that left the box on the away input still sends its back write.
+   So the box rests awake on Control4's input wherever R5 does not hold it
+   (7.4, 7.6).
 
 ### 5.3 Inputs at risk, and the start recipes
 
-**The seat record** (in `syncbox/seat.lua`, persisted per box id): at the
-read that shows the box leave power save, whoever woke it, `woke_on` is the
-input of the last read that showed it asleep (or the current input when none
-was seen). From then, **a start or a fix that switches the box to Control4's
-input B is at risk** when B differs from `woke_on`, the box has not been
-switched to B since that wake, and no read since has shown a picture on B
-(non-zero specs and `videoSyncSupported` true). The test is made before the
-write; the start remembers it selected an at-risk input until a read shows a
-picture on B, a re-seat ends, or the plan changes. This is the union of H-a
-and H-b (U1): conservative under H-a, exact under H-b. The record ends at a
-picture on B or at the next sleep.
+**The seat record** (in `syncbox/seat.lua`, persisted per box id;
+rewritten 2026-12-04 from U1): at the read that shows the box asleep,
+whoever put it there, `slept_on` is the input of the last read that showed
+it **awake** before that read. The seat module persists both `slept_on` and
+that last awake input (`awake_on`, written only when it changes), so a
+sleep across a driver restart or a silence is recorded from the last awake
+read before it (AC9, AC108). An input selected while the box sleeps does
+not count (AF17), so the input an asleep box reads is used only when no
+seat record exists for its box id (a first install, a new box) [assumed:
+nobody selected an input while it slept]. A cure's sleep on B sets
+`slept_on` to B like any other. From the read that shows the box awake
+again, whoever woke it, **an input B is at risk** while no read since that
+wake has shown a picture on B (non-zero specs and `videoSyncSupported`
+true) and either B differs from `slept_on` or a read since the wake has
+shown the box on another input than B (a box that woke on B with no signal,
+left it and came back is not measured, U1, so it counts as at risk; on a
+second output a false "at risk" costs one cure nobody sees). Switching to
+B, once or twice, or away and back, does not end it (AF18, AF19). It ends
+at a picture on B (a box that had a picture on B since its wake links B
+again at once: 1.2's 22:09:25 and 22:28:34, SB134) or at the next sleep (a
+new `slept_on`). The test is made before the write; the start remembers it
+selected an at-risk input until a read shows a picture on B, a remedy ends,
+or the plan changes. The first revision's union of H-a and H-b goes with
+them (U1).
 
 | Recipe | Steps | Status | Used |
 |---|---|---|---|
-| **SR0** (the default as shipped) | the start as today; when B is at risk: on a second output, a re-seat (section 7) as soon as a read shows the box syncing on B; in line and behind a receiver, the watchdog with its at-risk bound (`NO_PICTURE_AT_RISK_MS`, 10 s) | re-seat measured to link (n=3 timed, each after 30 s or more of no picture); applied at once after the start is AM5 | until the measurements say otherwise |
-| **SR1** | asleep on another input: `{"hdmiSource": B}` alone, a read that shows B while still asleep, then the wake (keep-awake) or the start with the wake (pre-flight). The box then wakes on B, the case measured to work (1.2) | needs AM3: does a selection in power save stick without waking the box (SB39's unverified half), and does the wake then link? | everywhere, if AM3 holds; at rest only where 8.2's rest rule puts the input back (a receiver's second output, R4) |
-| **SR2** | after a wake on another input at rest, with Control4's input known: away 3 s, then B; the record ends only at a later picture on B | needs AM4 (H-a or H-b) and AM6 (does it hold when the signal arrives later?) | at rest on a second output only (R4), if AM4 and AM6 hold; the away input under 7.3's rules |
+| **SR0** (the default as shipped; rewritten 2026-12-04) | the start as today; when B is at risk, the cure (section 7) on the watchdog's verdict with its at-risk bound (`NO_PICTURE_AT_RISK_MS`, 10 s of dark reads on B, 6.2), in every wiring, where 7.2 lets it run | measured: the at-risk start synced with no picture 16 times of 16 (AF18), and the cure after 10 to 12 s of it on B gave the picture 5 times of 5 (AF20); whether a cure sooner after the start works too is AM30's; on the AF17 route (a selection while asleep) the cure is [inferred from AF20], AM32; a cure that runs while the receiver still boots leaves the box awake on the input it slept on, which links when the signal comes [inferred from 1.2's 22:14:04, n=1, a wake of a box that had slept after a picture; AM6] | everywhere, until AM30 says otherwise |
+| SR1 (withdrawn 2026-12-04) | asleep on another input: `{"hdmiSource": B}` alone while asleep, then the wake | **measured failure** (AM3, AF17): the box takes the selection and stays asleep, but woken on B it syncs with no picture | never |
+| SR2 (withdrawn 2026-12-04) | after a wake on another input at rest: away 3 s, then B | **measured failure** (AM4: the wake, input 3, input 1 gave no picture; AF18) | never |
+| **SR3** (new) | a start with the box asleep on another input, or awake with B at risk: the wake alone if it sleeps, `{"hdmiSource": B}` alone, a read that shows B, then the cure's sleep, wake and start (7.4) in place of the start, so the box wakes on the input it was awake on. The cure's start is then the plan's own start: it carries the start's fields, tag and callback (av's or follow's), so the guard arms on its landing and Control4's last word is `start` (8.4) | [inferred from AF20: every wake of a box that slept awake on B gave the picture; in AF20's cures the box had sat on B for 10 s or more before the sleep]; the sequence itself, with the box only a read on B before the sleep, is AM30 | on a second output, in place of SR0, if AM30 holds (it saves the stuck start's 10 s or so of a dim lamp) |
+| **SR4** (new) | at rest on a receiver's second output with a room followed (R4), after the box woke on another input and the put-back moved it to B: the cure's sleep and wake on B with no start, so the box rests awake on the input it slept on. Its window closes at the first read that shows the box awake on B, which is its success (no picture is asked at rest); no second try; the view holds the sync as it was, off (7.5) | inferred as SR3; whether a box that woke on B with no signal links when the receiver comes on later is AM6 | at rest on a second output only, if AM6 and AM30 hold (`seat.SEAT_AT_REST`, off as shipped) |
 
-`seat.RECIPE` names the recipe; switching it is a one-line change plus its
-specs. **FORBIDDEN** in every recipe: the measured stuck sequence (a wake on
-another input, then B) with no re-seat or watchdog after it.
+`seat.RECIPE` names the start recipe (`"SR0"` or `"SR3"`) and
+`seat.SEAT_AT_REST` turns SR4 on; switching either is a one-line change plus
+its specs. **FORBIDDEN** in every recipe: a measured stuck sequence (a wake
+on another input, then B by any route of AF18) with no cure or watchdog
+after it; a selection while asleep used to choose where the box wakes
+(AR2); and SR1, SR2 or the re-seat at once after the start (AM5) as the
+remedy.
 
 ### 5.4 What programming gets
 
@@ -998,7 +1163,7 @@ All additions; no id changes [verified: FUND
 | Variable `SYNC_READY` (BOOL), the eleventh | added last in `OnDriverInit` [verified: API `36_variable/_1-AddVariable.md`: variables belong in OnDriverInit, or programming on them may fail after a Director restart]; volatile like `SYNC_INTERRUPTED` (starts at 0, never persisted) |
 | Event 16 Sync Ready, event 17 Sync Not Ready | fired only on a settled change (the new value on two reads at least 2 s apart), the variable set first (C1.9); never at the baseline after a start [verified: API `7_event/_4-FireEventByID.md`, from 2.8.0, not in OnDriverInit] |
 | Conditional `BOOL_SYNC_READY` "Sync Ready" | through `TestCondition` like the other BOOL conditionals [verified: FUND `10_conditionals/_4-USINGTHETESTCONDITIONFUNCTION.md`, `_8-XMLINABOOLEANTYPECONDITIONAL.md`] |
-| Command Get Ready | wakes the box (4.3, with SR1 where it applies) and puts it on Control4's input where the wiring names one (8.1); starts no sync. A Control4 start-type intent: it wakes through the back-off and any hold of R5, and resets the back-off (4.6); its input is a Control4 selection (8.2). Last Action `Getting the sync box ready on HDMI 1` |
+| Command Get Ready | wakes the box (4.3) and puts it on Control4's input where the wiring names one (8.1), with SR4's sleep and wake on that input where `seat.SEAT_AT_REST` is on; starts no sync. A Control4 start-type intent: it wakes through the back-off and any hold of R5, and resets the back-off (4.6); its input is a Control4 selection (8.2). On a box that slept on another input, Get Ready without SR4 is AM4's route (the wake, then B): Ready then reads 1 on a box whose start will still need the cure (SR0, 5.3), since Ready leaves the at-risk record out (5.5); with `seat.SEAT_AT_REST` on, Ready rises only after SR4's window closes (7.6). Last Action `Getting the sync box ready on HDMI 1` |
 
 **The dealer's gate** (for the manual): a button or scene that wants the box
 ready first does "If Sync Ready, select the Watch source; otherwise run Get
@@ -1008,7 +1173,8 @@ Composer offers one is not in the SDK documentation; AM18 asks the Composer
 session). It holds back only the starts the dealer builds, and it costs the
 box's time to be ready before the receiver starts, so it pays only if AM6
 shows that "the box set first, the receiver after" avoids the stuck input
-where a start from rest does not.
+where a start from rest does not (with SR4; without it, an at-risk start
+gets the cure anyway, SR0).
 
 ### 5.5 Ready per wiring
 
@@ -1019,6 +1185,12 @@ action; and, where the wiring names Control4's input (8.1), the box is on
 it. **A picture is not part of it**, and neither is an input at risk: on a
 second output the box sees a picture only after the receiver is on, so a gate
 that waited for either before turning the receiver on would never open.
+Inside a cure window Ready is computed from the seat module's view (the box
+held awake on B, 7.5), so a cure moves neither `SYNC_READY` nor events 16
+and 17. Where `seat.SEAT_AT_REST` is on, a put-back or Get Ready that will
+be followed by SR4 does not raise Ready at its input write: Ready rises
+when SR4's window closes, so a dealer's gate does not open on a box about
+to sleep for its few seconds.
 
 | Wiring | Control4's input in Ready |
 |---|---|
@@ -1055,15 +1227,20 @@ A read is **dark** when all of these hold:
 - Dark on every read for `NO_PICTURE_MS` (20 s) and on at least
   `NO_PICTURE_READS` (5) reads (the guard reads every 2 s while a sync is
   armed). The clock starts at the latest of: the start's landing, the end of
-  a re-seat, a Control4 input write landing, and the last read that was not
-  dark. `NO_PICTURE_AT_RISK_MS` (10 s) applies instead while the input is at
-  risk (5.3).
+  a remedy (a cure's window closing, a re-seat's back write landing), a
+  Control4 input write landing, and the last read that was not dark. `NO_PICTURE_AT_RISK_MS` (10 s) applies instead while the input is at
+  risk (5.3): the time AF20's stuck boxes had sat dark on B before the cure
+  that gave them the picture. Within an episode a new verdict of this clock
+  after a failed cure starts no second try; 7.4 step 9's `REMEDY_GAP_MS`
+  does.
 - Why 20 s: the slowest good start measured gave specs 6.5 s after the wake
   and `linked` at 10.5 s, with the receiver powering on (1.2), so 20 s is
   three times the picture's own time. A resync is not dark (it reads
   `syncing` false, AF9). A receiver slower than that (other models are
-  [assumed: up to about 30 s]) costs at most one re-seat that shows nothing
-  yet, on a second output where it is invisible; AM7 measures a cold start.
+  [assumed: up to about 30 s]) costs at most one cure that shows nothing
+  yet, on a second output where it is invisible, and the box then wakes on
+  the input it slept on, which links when the signal comes (1.2's
+  22:14:04); AM7 measures a cold start.
 - **One constant with the guard.** The guard's `LINK_GRACE_MS` (section 9)
   is the same value: both mean "how long a sync may take to get its
   picture". The driver passes `seat.C.NO_PICTURE_MS` to the guard at build.
@@ -1076,16 +1253,16 @@ A read is **dark** when all of these hold:
 | Case | Told by | Status |
 |---|---|---|
 | No cable, the source fully off | the input reads `unplugged` (clause 4) | [assumed: what `unplugged` means] |
-| A source asleep that keeps +5 V | **not told apart**: it reads like the stuck box. The cost is bounded by the re-seat's tries, then `is the source on?` | [assumed]; AM21 |
+| A source asleep that keeps +5 V | **not told apart**: it reads like the stuck box. The cost is bounded by the remedy's tries (two cures, about 9 s each, invisible on a second output), then `is the source on?` | [assumed]; AM21 |
 | The receiver off or booting (behind a receiver, second output) | Room Off ends the plan; booting is covered by the debounce; a receiver in standby may read `unplugged` | [assumed]; AM21 |
 | A resync the guard rides out | `syncing` false (clause 1) | [house #598] AF9 |
-| A format the box cannot sync | specs present and the flag false: clause 5 fails; reported with the guard's gate-10 words, never re-seated | [code: `syncbox/guard.lua`, gate 10] |
+| A format the box cannot sync | specs present and the flag false: clause 5 fails; reported with the guard's gate-10 words, never cured or re-seated | [code: `syncbox/guard.lua`, gate 10] |
 | Music mode | clause 1 | |
 | The TV off, in line or behind a receiver | the output not `linked` (clause 7) | [assumed] |
 | Another app streaming | `busy` (clause 2) | |
 | The box on another input | clause 3; section 8 | AF7 |
-| A sync Control4 did not start (the Hue app, the box's auto-sync, in line after a Director restart) | while Control4's plan says off or Do not sync and its last word is not a start, it is stopped (8.4); otherwise dark is reported, with no automatic re-seat (7.2) | |
-| Overheating, undervolt | not excluded; B25's text leads Status; re-seats stay bounded | [assumed] |
+| A sync Control4 did not start (the Hue app, the box's auto-sync, in line after a Director restart) | while Control4's plan says off or Do not sync and its last word is not a start, it is stopped (8.4); otherwise dark is reported, with no automatic remedy (7.2) | |
+| Overheating, undervolt | not excluded from the verdict; B25's text leads Status; no cure while either holds (7.4's gates), a re-seat stays bounded | [assumed] |
 
 ### 6.4 What the owner sees
 
@@ -1093,40 +1270,95 @@ A read is **dark** when all of these hold:
 |---|---|
 | Status, dark | `...; no picture on HDMI 1 (no signal while syncing)` appended to the sync text, as the guard's note is today [code: `driver.lua:604-611`] |
 | Status, dark but legitimate | after the same debounce, with no remedy: `...; no picture on HDMI 1 (no cable or the source is off)` for an input that reads `unplugged`; `...; no picture (the TV or receiver is off)` for an output that is not linked in the display wirings |
-| Status, re-seating | `...; no picture on HDMI 1: re-seating the input` |
-| Last Action, success | `No picture on HDMI 1 for 20 s while syncing: re-seated the input (via HDMI 3); picture back after 6 s` |
-| Last Action, at risk | `HDMI 1 was selected right after the box woke on HDMI 2: re-seated it (via HDMI 3)` |
-| Last Action, give-up | `Still no picture on HDMI 1 after re-seating it twice; stopped trying (Re-seat HDMI 1 in Sync Box Settings tries again)` |
-| Status, give-up | `...; no picture on HDMI 1 (re-seated twice; is the source on?)`, with Attention |
+| Status, curing | `...; no picture on HDMI 1: waking the box again on it` (the sync text held through the cure, 7.5) |
+| Last Action, success | `No picture on HDMI 1 for 20 s while syncing: put the box in power save for 4 s and woke it on HDMI 1; picture back after 9 s` (the seconds as measured) |
+| Last Action, at risk | `HDMI 1 was selected after the box woke on HDMI 2 and had no picture for 10 s: put the box in power save for 4 s and woke it on HDMI 1; picture back after 9 s` |
+| Last Action, SR4 (where `seat.SEAT_AT_REST` is on) | `Woke the box again on HDMI 1 so it is ready (it had woken on HDMI 2)` |
+| Status, music at risk (a Listen start behind a receiver, 7.2) | `...; HDMI 1 may have no signal (the box woke on HDMI 2): Wake the box again on HDMI 1 now, in Sync Box Settings`, with Attention |
+| Last Action, give-up | `Still no picture on HDMI 1 after waking the box again on it twice; stopped trying (Wake the box again on HDMI 1 now, in Sync Box Settings, tries again)` |
+| Status, give-up | `...; no picture on HDMI 1 (woken again twice; is the source on?)`, with Attention |
+| Attention, the cure watch (7.2) | `Waking Living Room Sync Box again seemed to turn the TV or receiver off; the driver no longer does it by itself (Wake the box again on HDMI 1 now, in Sync Box Settings)` |
+| Under `seat.REMEDY = "reseat"` | the first revision's texts: Status `...; no picture on HDMI 1: re-seating the input`; Last Action `... re-seated the input (via HDMI 3); picture back after 6 s`, `HDMI 1 was selected right after the box woke on HDMI 2: re-seated it (via HDMI 3)`, `Still no picture on HDMI 1 after re-seating it twice; stopped trying (Re-seat HDMI 1 now, in Sync Box Settings, tries again)`; Status give-up `...; no picture on HDMI 1 (re-seated twice; is the source on?)` |
 
-No new event or variable for "no picture" (section 18).
+Every step of a remedy is logged at info level with its tag, and a give-up
+at warning level. No new event or variable for "no picture" (section 18).
 
-## 7. The input re-seat
+## 7. The remedy: a short sleep and wake on the wired input (the cure), and the re-seat
+
+Rewritten 2026-12-04 from the night's measurements (AF16 to AF20). The
+section keeps its title's old subject as the alternative: the input
+re-seat, which `seat.REMEDY = "reseat"` puts back if the owner refuses R7.
 
 ### 7.1 Facts
 
-- On the stuck box, the same input again, `hdmiActive` again and `syncActive`
-  off and on change nothing; another input for 3 s and back gives specs 4.4
-  to 6.8 s after the box is back (1.2). The box keeps `syncActive` true and
-  the area active through it (SB39's "keeps the mode", now [house #598]).
-- While the box sits on the away input the lamp shows what the box streams
-  from an empty input, a very dim white [house #598 22:08]; the dark sync
-  already looked like that.
+- **The cure** (AF20): on a box stuck with no picture on input 1 for 10 to
+  12 s, `{"mode": "powersave"}`, 3 to 4 s, `{"hdmiActive": true}` alone, 2
+  to 3 s, then the start: a picture 2.4 s after the start, 5 s after the
+  wake, 8 to 9 s after the power save, five runs of five, after two of the
+  stuck routes (the one-PUT start, three times; the wake, input 3, input 1
+  and the start, twice) [house #602 01:34:09 to 01:41:02]. With the ordinary
+  wakes, every wake of a box that went to sleep while awake on the wired
+  input brought the picture, 10 of 10 (nine traced, AF20). Every PUT of it
+  was sent alone; the only longer sleep of a stuck box on record is AF8's
+  11 s (n=1).
+- **What failed on the same box**: the same input again, `hdmiActive` again,
+  `syncActive` off and on (1.2); selecting B while asleep (AM3, AF17); B as
+  the second switch after the wake (AM4); the re-seat at once after the
+  stuck start (AM5); and the re-seat later, 4 times of 12 (AF19).
+- **The re-seat** (the alternative): another input for 1 to 4 s and back
+  gave a picture 4.4 to 6.8 s after the box was back in 8 runs of 12, 1 s
+  away as good as 3 or 4 s (AM20); counted from its first write, as the
+  cure is, 7 to 8 s with 1 s away and 9 to 10 s with 4 s away [house #602
+  01:32:08, 01:33:08, 01:38:40, 01:42:03]; the box kept `syncActive` true and the area
+  active through it (SB39's "keeps the mode", [house #598]). While the box
+  sat on the away input the lamp showed what the box streams from an empty
+  input, a very dim white [house #598 22:08]; the dark sync already looked
+  like that.
+- **What the cure costs.** The box streams nothing for those seconds (the
+  sync stopped 6 to 7 s from the power save's PUT to the start's by the
+  probe's log; the bridge's area was not recorded that night), so the
+  bridge's area goes inactive and the lamp keeps its last frame (AF10), the
+  dark sync's dim white, unless a put-back writes to it: the keep prevents
+  that (7.6). While the box sleeps its own output carries nothing: on a
+  receiver's second output that output feeds nothing [assumed: the receiver
+  does not re-handshake its main output when the box on its second output
+  sleeps and wakes; AM10]; in line and behind a receiver the TV or the
+  receiver loses the box's signal for those seconds (7.2).
+- **Why the cure, not the re-seat, by default**: it never failed (10 of 10
+  against 8 of 12); on expectation it is quicker (8 to 9 s from its first
+  write, against the re-seat's 7 to 8 s from its first write two times in
+  three and 16 s plus a second remedy the third); it selects no other
+  input, so it needs no away input (it works on HSB3 and on a box with every
+  input used) and selects no picture Control4 did not route (PP 116, 7.3);
+  and it leaves the box having slept on B, which ends the input's risk (5.3).
+  Its price is the one power save the owner did not ask for (R7).
 
 ### 7.2 When, per wiring
 
-| Wiring | Is a re-seat visible on the TV? | Class |
+| Wiring | What the cure shows | Class of the cure |
 |---|---|---|
-| Receiver's second output | No: the TV is fed by the receiver's main output [assumed: the receiver does not resync its main output when output 2 re-seats; AM10] | AUTOMATIC: on a dark verdict (section 6) and, under SR0, at once when the input is at risk (5.3) |
-| Behind a receiver, in line | Yes: every input change shows on the box's output. With a dark input the TV already shows nothing from the box [assumed: AM parked for a tester] | AUTOMATIC on a dark verdict only (AR9), with a plugged-away input OFFERED only; FORBIDDEN with the output not linked or the input unplugged |
-| HSB3 (one input) | impossible | report only |
-| Any wiring: a sync Control4 did not start, a plan that is not sync, the guard HOLDING or SUSPENDED, over the budget | | OFFERED only (`Re-seat HDMI n now` in Sync Box Settings) |
+| Receiver's second output | nothing on the TV, which the receiver's main output feeds [assumed: AM10, measured before the house install, 17.5; U2's open cause, the receiver's output-2 handshake, is how a box's sleep could make the receiver re-negotiate its main output]; the lamp stays as dim as the dark sync for about 9 s | AUTOMATIC on a dark verdict (section 6): 20 s, or 10 s after a start into an input at risk (SR0, 5.3) |
+| In line, behind a receiver | on a dark verdict the TV already shows nothing from the box [assumed: parked for a tester]; the cure turns that into a few seconds with no signal from the box, and the TV or the receiver handshakes again after the wake [assumed: no TV or receiver turns off or changes input when its source sleeps for a few seconds; parked] | AUTOMATIC on a dark verdict only (AR9), never ahead of it (the at-risk bound included); FORBIDDEN with the output not linked or the input unplugged (6.1 clauses 4 and 7). **The cure watch**: if the box's output does not read `linked` again within `CURE_SINK_MS` (15 s) of the cure's wake, the cure may have turned the TV or receiver off, so for that box it becomes OFFERED only (latched, persisted per box id, like the sink watch of 4.6) until its Sync Box Settings choice `Repair a sync with no picture by itself again` clears it; Attention says so (6.4). **Its limit**, for the owner with R7: the watch reads only the box's output link, so a TV or receiver that switches to another input or shows its own screen when its source sleeps, keeping that link up, is not seen [assumed either way: unmeasured], and it latches only after one such harm per box. The alternative is OFFERED only in these wirings until a tester's run (AR9's "offered or reactive" is met either way) |
+| HSB3 (one input), a box with every input used | as its wiring: the cure needs no other input | as its wiring |
+| A music sync (Listen behind a receiver, a music start): no dark verdict exists (6.1 clause 1) | | a music start into an input at risk (5.3) gets Status, Attention and the offered click (6.4); nothing automatic |
+| Any wiring: a sync Control4 did not start, a plan that is not sync, the guard not ARMED or confirming (HOLDING and SUSPENDED have their own clocks; IDLE under `Leave it` or Do not sync; SR3 and SR4 excepted, 7.4), over the budget, the cure watch latched | | OFFERED only (`Wake the box again on HDMI n now` in Sync Box Settings); the click is a Control4 start-type intent (8.4) |
 
-A re-seat runs only while the guard is ARMED and not confirming: HOLDING and
-SUSPENDED are the guard's own states with their own clocks. A box in power
-save is never re-seated (it is woken first, section 4).
+A box in power save is never cured: it is woken first (section 4), and the
+seat record then decides (5.3).
 
-### 7.3 The away input
+**The re-seat** (`seat.REMEDY = "reseat"`) keeps the first revision's
+classes in place of the cure's: AUTOMATIC on a second output on a dark
+verdict, the at-risk bound included [assumed: AM10];
+in line and behind a receiver AUTOMATIC on a dark verdict only, every
+input change showing on the box's output, with a plugged away input OFFERED
+only and FORBIDDEN with the output not linked or the input unplugged;
+impossible on HSB3 (report only); OFFERED only (`Re-seat HDMI n now`) in the
+last row's cases; only while the guard is ARMED and not confirming.
+
+### 7.3 The away input (the re-seat only)
+
+The cure selects no other input, so nothing here applies to it. Under
+`seat.REMEDY = "reseat"`:
 
 - **Automatic:** the lowest-numbered input other than Control4's that reads
   `unplugged` and has no Composer connection (`sources:upstream`, through
@@ -1143,66 +1375,242 @@ save is never re-seated (it is woken first, section 4).
   against [verified: PP
   `116_proxy_and_protocol_best_practices/_1-AVPATHINGUNSOLICITEDNOTIFICATIONSANDCONTROL4UI.md`].
 - With no automatic away input (every input used, HSB3): report only, and
-  the offered click where a plugged unbound input exists. The power-save
-  and wake cure (AF8, n=1) is not used: the driver never sends power save
-  (AR1). It is the one candidate "reason that solves a problem" for a sleep
-  path, put to the owner only if AM23 shows it holds (3.4, 15).
+  the offered click where a plugged unbound input exists. (Under the
+  default the cure covers these boxes: it needs no away input, 7.1.)
 
 ### 7.4 The sequence and its bounds
 
-1. Trigger: a dark verdict (6.2), or SR0's at-risk rule (5.3).
+**The cure** (`seat.REMEDY = "cure"`, the default; R7):
+
+1. **Trigger:** a dark verdict (6.2; under SR0 its at-risk bound, 10 s,
+   5.3), SR3 or SR4 where they are on, or the offered click.
+2. **Gates**, at each write: two good reads at least 1 s apart before the
+   first write (AF11); the box awake; no Control4 write waiting in the
+   queue and no take-over asking or waiting (gate 4 of 4.5); no firmware
+   action and no firmware or build change in the last `FIRMWARE_SETTLE_MS`
+   (gate 5); neither overheating nor undervolt (gate 6); the guard ARMED and
+   not confirming (7.2), except for the click, SR3 (the plan's start
+   pending, the guard not armed yet) and SR4 (at rest, the guard IDLE). A
+   gate that holds before the sleep delays the cure; once the sleep is out,
+   only an abort or a firmware action (below) changes the steps.
+3. **The input**, only if the box is not on B (the click, SR3; a dark verdict
+   is judged on B, 6.1): `{"hdmiSource": B}` alone, tag `{ kind = "cure",
+   step = "seat" }`, and a read that shows the box awake on B.
+4. **The window opens** (`seat:window()`, kind `cure`, 7.6) with the sleep
+   write, and the poller is hurried to 1 s.
+5. **The sleep:** `{"mode": "powersave"}` alone, tag `{ kind = "cure", step
+   = "sleep" }`.
+6. **The wake:** at a read that shows the box asleep (`model.awake` false),
+   `CURE_SLEEP_MS` (3 s) after it, `{"hdmiActive": true}` alone in a PUT of
+   its own (the queue's `alone`, AR2, 16.2), tag `{ kind = "cure", step =
+   "wake" }`; if no read shows it asleep within `CURE_STEP_MS` (5 s) of the
+   sleep's answer, the wake goes then anyway. The wake is queued only after
+   that read (the sleep write is then done), or at `CURE_STEP_MS`: queued
+   earlier, the queue's latest-wins would end the sleep as superseded before
+   it is sent or confirmed, since a wake opposes a power off [code:
+   `syncbox/queue.lua` header, "Latest wins"]. A Control4 write set while
+   the wake waits or is out waits for the first read after its answer, so
+   the wake shares no PUT with an input or a start (AF18's stuck PUT). A
+   read before the wake that shows a firmware action (gate 5) ends the try
+   as failed: the cure sends nothing more, its window closes, and
+   keep-awake wakes the box under its own gate 5 (class `cure`, 4.4).
+   [measured: 3 to 4 s from the sleep's PUT to the wake's, no read between
+   (AF20); with the asleep read first the box sleeps about 4 to 5 s. Of a
+   box stuck as AF18, only these and AF8's 11 s (n=1) were measured; the
+   longer sleeps of AM2 and 1.2 were of boxes that slept after a picture]
+7. **The start:** at a read that shows the box awake on B, and not before
+   `CURE_START_MS` (2 s) after the wake landed, `{"mode": <the sync mode the
+   box had>, "syncActive": true}`, the measured body (AF20), plus only those
+   fields that differ from the read after the wake among the intensity,
+   brightness and area the last read before the sleep showed and the
+   Control4 level and mode writes folded in (step 10, latest wins) [assumed:
+   a sleep keeps the box's levels, so the rest is usually empty; a hand-set
+   level survives either way, 7.6]; no `hdmiSource`, tag `{ kind = "cure",
+   step = "start" }`. Under SR3 it is the plan's own start (5.3); under SR4
+   there is none. A box whose `linkAutoSync` is still on (W2, N4; a box that
+   ignores the 0) may already sync by itself (AF16); the start then changes
+   nothing. A read after the wake that shows another input (an input
+   switching setting back on) ends the try: `{"hdmiSource": B}` (Control4's
+   target, AR4), and the try counts as failed.
+8. **The window closes** at the first read after the start that shows the
+   box syncing on B (under SR4, the first read that shows the box awake on
+   B), at the try's end, or `CURE_WINDOW_MS` (20 s) after the sleep write,
+   whichever comes first. A window that closes with no sync goes to the
+   guard, which resumes once at once (7.6, section 9).
+9. **Success** is a picture within `CURE_WAIT_MS` (15 s) of the start (the
+   measured 2.4 s; a receiver that still boots gives it later, 6.2); under
+   SR4, the box awake on B (no picture is asked at rest), with no second
+   try. Otherwise a second try `REMEDY_GAP_MS` (30 s) after the failed one,
+   once the guard is ARMED on the sync again; within an episode only this
+   clock starts the second try (the watchdog, whose clock restarts at the
+   window's close, 6.2, gives no second verdict for it); at most
+   `REMEDY_TRIES` (2) per episode and `REMEDY_BUDGET` (6) per hour per box.
+   Then give up (6.4) until the plan changes or the click.
+10. **Aborts and folds.** Room Off, a source that leaves the box, a Follow
+    Room change, a Control4 input write (one that names `hdmiSource`) and a
+    Control4 stop (`syncActive` false) end the cure at its next step, and no
+    start is sent. Control4 writes that name only the wake, the levels
+    (intensity, brightness, the mode objects) or a sync mode do not end it:
+    `tko.set` hands them to the seat module (`s:fold`, 16.2), which folds
+    them into the cure (the wake it sends anyway; the levels and the mode
+    into its start, latest wins) and answers their callbacks when the start
+    lands, so a Sync Intensity press or a brightness change in those seconds
+    is kept and the cure goes on (AC112). An abort before the sleep's PUT is
+    out cancels the sleep and sends nothing more. An abort after the sleep
+    and before the wake landed leaves the wake to go, alone, the Control4
+    write following it at the first read after its answer (AR1, AR2): always
+    on a receiver's second output; in the display wirings a wake not yet
+    sent is not sent after Room Off or a source that skips the box, where R5
+    holds it (the TV has just been
+    sent to standby, or shows another input, and the sink watch cannot see a
+    cure's wake, 4.6): the box then stays asleep until Control4's next start
+    through it, when the pre-flight wakes it on B, the input it slept on
+    (5.2's one-PUT case). A Control4 start that follows a cure's wake is
+    planned by `start_plan` from the seat record like any start (5.2): the
+    cure's sleep made `slept_on` B, so a start on B is the one-PUT case, and
+    a start on another input is at risk and gets SR0 there. A Control4 write
+    that puts the box in power save does not exist (AR1).
+
+End to end on the house: 8 to 9 s from the sleep's PUT to the picture
+(AF20), about 9 to 10 s with the driver's asleep read before the wake; the
+re-seat took 7 to 8 s from its first write when it worked with 1 s away
+(AM20), 9 to 10 s with 4 s away.
+
+**The re-seat** (`seat.REMEDY = "reseat"`, the alternative):
+
+1. Trigger and gates as the cure's, plus an away input (7.3).
 2. Two good reads at least 1 s apart before the first write (AF11).
 3. `{"hdmiSource": away}` alone, tag `{ kind = "reseat", step = "away" }`;
    the poller hurried to 1 s for at most `RESEAT_WAIT_MS`.
-4. A read that shows the away input; `RESEAT_AWAY_MS` (3 s) after it,
-   `{"hdmiSource": B}`, tag `{ kind = "reseat", step = "back" }`. The back
-   write is queued only after that read: the queue's latest-wins would
-   otherwise supersede the away write before it is sent [code:
-   `syncbox/queue.lua` header, "Latest wins"].
+4. A read that shows the away input; `RESEAT_AWAY_MS` (1 s, AM20; 3 s in the
+   first revision) after it, `{"hdmiSource": B}`, tag `{ kind = "reseat",
+   step = "back" }`. The back write is queued only after that read: the
+   queue's latest-wins would otherwise supersede the away write before it is
+   sent [code: `syncbox/queue.lua` header, "Latest wins"].
 5. A picture within `RESEAT_WAIT_MS` (15 s; the measured worst is 6.8 s):
-   success. Otherwise a second try `RESEAT_GAP_MS` (30 s) later; at most
-   `RESEAT_TRIES` (2) per episode, `RESEAT_BUDGET` (6) per hour per box. Then
-   give up (6.4) until the plan changes or the click.
+   success. Otherwise the same tries, gap and budget as the cure's
+   (`REMEDY_TRIES`, `REMEDY_GAP_MS`, `REMEDY_BUDGET`); then give up (6.4).
 
 ### 7.5 Tags and the driver's hooks
 
-The execution writes of this contract carry four tag kinds, `keep_awake`
-(4.3), `reseat` (7.4), `input_fix` (8.2) and `plan_stop` (8.4). The
+The execution writes of this contract carry five tag kinds, `keep_awake`
+(4.3), `cure` (7.4, steps `seat`, `sleep`, `wake`, `start`), `reseat`
+(7.4, the alternative), `input_fix` (8.2) and `plan_stop` (8.4). The
 settings write of 4.9 is a `PUT /behavior` through the client, as the
 offers' are, and touches none of these hooks. For each hook:
 
-| Hook | What it does with the four kinds |
+| Hook | What it does with the five kinds |
 |---|---|
 | The guard's `written` and `landed` | ignored, as guard writes are [code: `syncbox/guard.lua:159-161, 766, 773`] |
 | The guard's `origin_of` | a new origin `driver`, never `av` [code: `syncbox/guard.lua:165`] |
-| `tko.set`'s cancel of a take-over in progress | does not apply; and none of the four is sent while a take-over asks or waits [code: `driver.lua:1614-1617` cancels for any write today] |
-| `tko.set`'s `st.own_start` bookkeeping, and Control4's last word kept beside it (8.4) | both untouched (a re-seat names `hdmiSource`, which would clear `own_start` today) [code: `driver.lua:1624-1628`] |
+| `tko.set`'s cancel of a take-over in progress | does not apply; and none of the five is sent while a take-over asks or waits [code: `driver.lua:1614-1617` cancels for any write today] |
+| `tko.set`'s `st.own_start` bookkeeping, and Control4's last word kept beside it (8.4) | both untouched (a re-seat names `hdmiSource`, which would clear `own_start` today; a cure's start names `syncActive`, which would set it) [code: `driver.lua:1624-1628`]; under SR3 the cure's start is the plan's own start and sets them as that start would (5.3); the offered click itself is a Control4 start-type intent and sets the last word to `start` (8.4) |
+| `tko.set`'s Control4 path | cancels a keep-awake wake that is not yet out (4.3); inside a cure window hands a Control4 write that names only the wake, the levels or a sync mode to `s:fold` (7.4 step 10), and sends the rest as usual, which ends the cure |
 | `per.fill` | not filled (it fills follow's string tags only) |
 | `av:confirm` and `INPUT_OUTPUT_CHANGED` | none: Director's route is not touched; an input fix restores the input Director already believes |
-| Programming | during a re-seat `HDMI_INPUT` is held at B by the seat module's view, so HDMI Input Changed (event 6) does not fire twice and no notification goes; keep-awake's wake fires Powered On honestly; an input fix fires event 6 for both real moves; a plan stop fires the sync events as any stop does |
-| The queue | any Control4 write supersedes them; a re-seat's back write is still sent after Room Off (the box should rest on Control4's input) unless a Control4 write names an input |
+| Programming | during a re-seat `HDMI_INPUT` is held at B by the seat module's view, so HDMI Input Changed (event 6) does not fire twice and no notification goes; **during a cure's window** the seat module's view holds `POWER` `on`, the sync on in the mode it had (under SR4, off as it was) and `HDMI_INPUT` at B (over the guard's own held view, 7.6), and Ready is computed from that view (5.5), so none of events 1 to 3 (Sync Started, Stopped, Mode Changed), 9 and 10 (Powered On, Power Save), 13 and 14 (Sync Interrupted, Resumed), 16 and 17 (Sync Ready, Sync Not Ready) fires for it, the variables (`SYNC_READY` included) do not move and no notification goes (the cure's `seat` step, a real move to Control4's input, fires event 6 as an input fix does); a window that closes with no sync hands the stop to the guard, whose own events then fire (7.6); keep-awake's wake fires Powered On honestly; an input fix fires event 6 for both real moves; a plan stop fires the sync events as any stop does |
+| The queue | any Control4 write supersedes them, the folds of 7.4 step 10 aside; a re-seat's back write is still sent after Room Off (the box should rest on Control4's input) unless a Control4 write names an input; a cure's wake is still sent after its sleep whatever comes (7.4's aborts; R5's holds and a firmware action excepted), alone (`alone`, 16.2): a Control4 write waits for the first read after it; keep-awake's wake is `alone` too, and cancelled by a Control4 write set before it goes out |
 
 ### 7.6 Interactions
 
-- **The Resume Guard.** `seat:window()` returns `{ away, back, until_ms }`
-  while a re-seat or an input fix runs; rung 2 accepts those inputs then. A
-  stop inside the window is evidence `reseat` (classified as a resync, not
-  counted for the storm or the budget), and gate 4 waits for the back input.
-- **Releases during a re-seat.** Room Off, a person's stop, a source that
-  leaves the box, a Follow Room change: abort, cancel the timer, send the back
-  write if the box was left on the away input. A Control4 write that names an
-  input: no back write (that write wins).
-- **The box's own input switching** during the 3 s: the driver keeps it off
-  (4.9), so neither a hot-plug event (SB71) nor a CEC Active Source (SB70)
-  moves the box then; if a setting came back on and one does, the back write
-  undoes it. That residue is accepted and logged.
-- **The input put-back** (8.2) never acts on the re-seat's own away step:
-  `seat:window()` marks it as Control4's.
-- **The bridge.** The area stays active through a re-seat (7.1), so no
-  put-back is armed; `KEEP_CAP_S` (25 s) covers 3 s plus 15 s if a model
-  drops sync on an input change [assumed not, SB39].
+`seat:window()` returns `{ kind, input, away, back, until_ms }` while a
+remedy or an input fix runs: kind `cure` from the cure's sleep write until
+its window closes (7.4 step 8), kind `reseat` from the away write until the
+back write lands, kind `input_fix` from the put-back's write until it lands.
+A deliberate stop of a few seconds, the cure's, must not count as an
+interruption or put a lamp back; each owner below is told so by the window.
+These promises hold for a cure that brings the sync back; one whose window
+closes with no sync is a real interruption, and the guard's rules take it
+from there (below).
+
+- **The Resume Guard and the cure.** A read inside a cure window that shows
+  the box asleep or not syncing is the driver's own step, not a sleep or a
+  stop: rung 0 does not release `power`, the guard classifies nothing,
+  resumes nothing (the cure's own start is the resume), fires nothing (no
+  Sync Interrupted, `SYNC_INTERRUPTED` unchanged, no Sync Resumed after) and
+  counts nothing (neither the storm nor the budget). It holds the view as a
+  provisional hold does (resync design 3.2: `syncing` true in the intent's
+  mode, no new row text) and keeps `keeping` true. At the first read that
+  shows the box syncing again it is ARMED on the same intent, as after a
+  heal that is not counted, and its `picture_seen` and `synced_at` (section
+  9) restart with that read.
+- **The window closes with no sync** (the start refused or lost, the box
+  slow to answer, AF11). The guard's hold is counted from the cure's sleep
+  write, so `HOLD_MS` (20 s) has run out with the window: the stop is
+  classified as a resync with evidence `cure` at the close, and Sync
+  Interrupted fires then (the sync is interrupted). The guard resumes once
+  at once, a try in its budget, at the first read after the close that
+  shows the box awake; a box still asleep then (the cure's wake lost, a
+  firmware action) keeps rung 0 off, as inside the window, until
+  keep-awake's wake of class `cure` lands, for at most `CURE_WAIT_MS` (15 s)
+  after the close. If that resume does not land, the guard goes SUSPENDED
+  and `keeping` false, as a hold that runs out does, and the bridge's
+  put-back runs (PB3); if it holds, Sync Resumed fires. The bridge's cap
+  (`KEEP_CAP_S`, 25 s from the area's stop, which follows the sleep write)
+  normally sees the stream back first; a resume that comes after it finds
+  the lamps put back, and the stream takes them again. Where no guard
+  intent is armed (the offered click under `Leave it` or Do not sync),
+  nothing resumes: the driver's own `keeping` goes false at the close.
+- **The Resume Guard and the re-seat.** Rung 2 accepts the away and back
+  inputs inside the window. A stop inside it is evidence `reseat`
+  (classified as a resync, not counted for the storm or the budget), and
+  gate 4 waits for the back input.
+- **Keep-awake** writes nothing inside a cure window and classifies no sleep
+  there (4.3, 4.4); a box still asleep at the first read after the window is
+  woken at once, class `cure`, through the gates of 4.5 and R5's holds, not
+  counted toward its budget.
+- **Ready** (5.5) is computed from the seat module's view inside a cure
+  window, so `SYNC_READY` and events 16 and 17 do not move for a cure;
+  under `seat.SEAT_AT_REST`, Ready rises only when SR4's window closes.
+- **The bridge's keep (#586).** The box's `keeping` stays true through a
+  cure: the guard holds silently (above), and where no guard intent is armed (the
+  offered click under `Leave it` or Do not sync) the driver sends `keeping`
+  true for the window itself (16.2). So the bridge keeps the area: no
+  put-back (PB7), the stream label holds, and the lamps keep reading as
+  streaming (resync design 7.5). `KEEP_CAP_S` (25 s) outlasts
+  `CURE_WINDOW_MS` (20 s). The lamp keeps its last frame (AF10), the dark
+  sync's dim white, until the stream returns: no flash to its state from
+  before the sync, no change at all. A Control4 command to a lamp in those
+  seconds is kept for the sync's end like any other (PB12). A cure whose
+  window closes with no sync leaves the keep to the guard (above): one
+  resume at once, then `keeping` false if it does not land, or the cap,
+  whichever comes first; the put-back then runs (PB3). The bridge's own
+  Sync Started and Sync Stopped events describe the area's stream and fire
+  for the cure as for a resync (resync design 7.5). SR4 stops no stream, so
+  there is nothing to keep.
+- **The bridge and the re-seat.** The area stays active through a re-seat
+  (7.1), so no put-back is armed; `KEEP_CAP_S` (25 s) covers 1 s plus 15 s
+  if a model drops sync on an input change [assumed not, SB39].
+- **The input put-back** (8.2) never acts inside a window: the cure's `seat`
+  step and the re-seat's away step are Control4's.
+- **The plan stop** (8.4) never acts inside a window, and the cure's start is
+  no sync Control4 did not ask for: the cure runs by itself only for a sync
+  whose last Control4 word is `start` (driver tags leave it untouched,
+  7.5), and the offered click is itself a Control4 start-type intent that
+  sets it (8.4), so the plan stop does not undo a sync the click repaired.
+- **Releases during a remedy.** Room Off, a source that leaves the box, a
+  Follow Room change, a Control4 input write or a Control4 stop: abort and
+  cancel the timers (7.4's aborts); a cure whose sleep is out still sends
+  its wake, except where R5 holds it in the display wirings, and a re-seat
+  that left the box on the away input still sends its back write. A
+  Control4 write that names an input: no back write (that write wins).
+  Control4's level and sync-mode writes during a cure are folded into its
+  start, not aborts (7.4 step 10). During a re-seat a person's stop also
+  aborts it; during a cure a person's stop or a Hue-app power off cannot be
+  told from the cure's own steps, and the cure's wake and start override it
+  (AC111).
+- **The box's own input switching** during the window: the driver keeps it
+  off (4.9), so neither a hot-plug event (SB71) nor a CEC Active Source
+  (SB70) moves the box then; if a setting came back on and one does, the
+  re-seat's back write or the cure's `{"hdmiSource": B}` (7.4 step 7) undoes
+  it. That residue is accepted and logged.
 - **Periods and holds.** Sync stays on through a re-seat, so no boundary is
-  re-applied and no hand-set hold is released.
+  re-applied and no hand-set hold is released. Through a cure the sync
+  stops for seconds inside the window, which `periods.lua` never sees (the
+  view holds the sync on): no hand-set hold is released, no boundary is
+  re-applied at the cure's start, and that start carries the levels the box
+  had (7.4 step 7). A boundary that falls inside the window is applied at its
+  close.
 
 ## 8. The wired input
 
@@ -1252,7 +1660,7 @@ the sync plan is (a sync mode, Do not sync, music):
 
 **The target** is the input Control4 last selected: a Director `SET_INPUT`,
 a start's `hdmiSource`, programming's Select HDMI Input, Get Ready, the seat
-module's back write; else Control4's input of 8.1. During a session a
+module's back write or the cure's `seat` step; else Control4's input of 8.1. During a session a
 selection holds until the route changes; at rest (R4) a selection by
 programming or Get Ready holds until the next Room On or Room Off, then the
 Composer connection's input again. A Control4 selection is never a move to
@@ -1311,8 +1719,9 @@ holds (AQ3). The same PP file advises drivers against selecting other
 devices, and asks that a selection a driver does make be dealer-selectable;
 the put-back selects no device Director did not route, it restores
 Director's own route on this driver's own box, so it gets no dealer
-property (the owner's "no questions"). The re-seat's away step, which does
-select a picture Director did not route, keeps its narrower rules (7.3).
+property (the owner's "no questions"). The cure selects no other input at
+all; the re-seat's away step, which does select a picture Director did not
+route, keeps its narrower rules (7.3).
 
 ### 8.4 A sync Control4 did not start (AQ5, decided and confirmed; R3)
 
@@ -1329,13 +1738,16 @@ cleared by an input write, memory only and nil at driver start:
   and follow's starts, programming's Start Sync, Toggle Sync (the Hue Sync
   UI button), Set Sync Mode and Apply Sync Settings when they start one
   [code: `syncbox/programming.lua:1063-1083`], Resume Sync Now, a take-over,
-  the put-back's `resume` (8.2). The guard's own resume passes none of
+  the put-back's `resume` (8.2), the offered cure's click (`Wake the box
+  again on HDMI n now`, 7.2) and, under SR3, the cure's start that stands
+  for the plan's start (5.3). The guard's own resume passes none of
   `tko.set`'s hooks and needs none: it resumes a Control4 start, whose word
   is already `start`;
 - `stop` after a Control4 write that stops it (`syncActive` false: Stop
   Sync, Room Off, a source that leaves the box), and after a Control4 route
   change to a source whose plan does not sync;
-- untouched by an input-only write and by the four driver tags (7.5).
+- untouched by an input-only write and by the five driver tags (7.5), the
+  cure's start included (SR3 aside, above).
 
 The guard's intent is no test here: it is released at the next read when
 Control4 starts a sync while the plan reads off [code: `syncbox/guard.lua:984-992`,
@@ -1380,8 +1792,9 @@ Box was started again outside Control4 while Living Room is off; left
 running`.
 
 The stop releases the stream, so the bridge's put-back runs (section 10).
-Whether a sync the box starts by itself happens at all with `linkAutoSync`
-written 0 is AM22.
+The house box's auto-sync started a sync at a wake with `linkAutoSync` 1
+(AM22, AF16); whether one happens at all with it written 0, and whether a
+stopped one starts again on the same link, is AM31.
 
 ## 9. The Resume Guard fix
 
@@ -1421,6 +1834,25 @@ inherit `picture_seen`.
 
 Not a defect, kept: at 21:56:02 the SUSPENDED guard "healed" the Hue app's
 own start (S11).
+
+**The cure's window** (new, 2026-12-04; 7.6). The cure stops the sync for a
+few seconds on purpose, so the guard reads `seat_window()` on every read: a
+window of kind `cure` turns rung 0's `power` release off, holds the stop
+silently as a provisional hold (no Sync Interrupted, `SYNC_INTERRUPTED`
+unchanged, `keeping` true, the view held), resumes nothing and counts
+nothing; the sync's return inside the window is an uncounted heal that
+restarts `picture_seen` and `synced_at`. A window that closes with no sync
+leaves the guard no hold time, because the bridge's cap counts from the
+area's stop [code: `bridge/entertainment.lua:98, 370, 381`] and a fresh
+`HOLD_MS` from the close [code: `syncbox/guard.lua:1219`] would outlast it:
+`HOLD_MS` is counted from the cure's sleep write, the stop is classified as
+a resync with evidence `cure` at the close (Sync Interrupted fires,
+`_classify` [code: `syncbox/guard.lua:1242-1244`]), one resume goes at once
+from the first read that shows the box awake (rung 0 stays off for a box
+still asleep then until keep-awake's `cure` wake lands, at most
+`CURE_WAIT_MS` after the close), and the guard goes SUSPENDED with
+`keeping` false if that resume does not land (7.6). The guard's specs gain
+these cases (agent D).
 
 **With the box's auto-sync off.** With `linkAutoSync` kept off (4.9), the
 box no longer starts a sync again by itself after a resync (AF9 was the
@@ -1509,7 +1941,7 @@ added; under the owner's AQ4 answer it no longer decides what the lamp gets.
 | PB5 | **As Hue decides**: no PUT, the capture dropped at the stop, as today; the log and the property's help say the lamps may keep the TV's last colours. A Control4 command to a streaming lamp is refused as today (D21), since no put-back would ever apply it; Hue-side changes still reach the bridge's view, and the device as PB6b says. Hue's "light state after streaming" is never written (H19) | departure, 12; AM15 reads the house area's `end_state` |
 | PB6 | **What is asked during the stream wins** (AQ4; reverses O11 where the two differ): a Control4 light command (PB12), a zone light's group command, a Hue Scene recall, the Hue app, a Hue switch or a Hue automation (confirmed 2026-12-04, #606); each lands in the bridge's view, and the last of them, field by field, is what the lamp gets at the end | AF10 for a light PUT; [assumed: a scene recall, a group command and a Hue automation change a streaming lamp's view as a light PUT does; AM26] |
 | PB6b | **What the device shows while held**: the bridge's view as Hue reports it, with no kept state put over it: the state the lamp will take when the sync ends. Status `Syncing with the TV (<stream_label>)`; a Control4 command's Last Action `Kept for after the sync: the lamp follows the TV while it syncs (<stream_label>)`. The put-back's echo then changes nothing the device shows, so the light's events fire when the word is given, not when the lamp takes it [code: the refusal answer of `hue_bridge/driver.lua:1838-1841, 1883-1885` stays only for PB5]. **If no event reports a streaming lamp's view** (PB1, N1): the device shows a Control4 command from its own target (the light driver takes a command as done after its ramp when no echo comes, `entertainment-areas-research.md` 5.2), and a Hue-side change only when the restore's GET or the put-back reports it, at the sync's end | [assumed: the event, AM26]; the device shows the last word at once, the lamp at the end: departure, 12; without the event, a further departure (12) |
-| PB7 | **The keep window** (#586) unchanged: no restore while the area is kept; the cap arms it; then PB3 always sends. A deliberate stop taken for a resync costs at most `KEEP_CAP_S` + `RESTORE_AFTER_S` (28 s) of the TV's last frame (24.2 s measured, 21:53); telling the two apart is the guard's job (section 9) | |
+| PB7 | **The keep window** (#586) unchanged: no restore while the area is kept; the cap arms it; then PB3 always sends. A deliberate stop taken for a resync costs at most `KEEP_CAP_S` + `RESTORE_AFTER_S` (28 s) of the TV's last frame (24.2 s measured, 21:53); telling the two apart is the guard's job (section 9). **The cure's stop** (7.6, new) is kept the same way: the box says `keeping` true through the cure's window, so its few seconds of stop put no lamp back and the stream's return cancels nothing that was armed; the bridge driver changes nothing for it | the keep [house #586]; the cure's stop: 6 to 7 s from the sleep's PUT to the start's by the probe's log, the bridge's area not recorded that night [house #602, AF20], well inside `KEEP_CAP_S`; a cure whose window closes with no sync is the guard's (7.6), and its put-back may come at the cap |
 | PB8 | **Several areas sharing a lamp**: one held period across areas, the capture from the first area's start; put back once, when the last area holding it stops, with its last word then; equal bodies merge in the light queue (latest wins) | [assumed: one stream per bridge at a time] |
 | PB9 | **A lamp not imported into Control4**: as any lamp; no device hears it; Last Action counts it | AF10 (the house lamp was not imported) |
 | PB10 | **A driver reload mid-sync**: a lamp that streams at the first fetch is held and put back with its last word at its stop, which is exact under AQ4 (the bridge kept its view through the reload); a lamp that reads normal at the first fetch is never put back (the module did not see its stop). Gap: a reload inside the keep window or the wait leaves the lamp in the TV's last frame. Nothing is persisted | departure for the gap only, 12 |
@@ -1536,11 +1968,11 @@ Room Sync Box, 10.0.2.150.
 | AC2 | CEC standby or the TV's USB supply drops (Control4's TV-off at Room Off; the TV's own remote) with `cecPowersave` or `usbPowersave` back on | the key written 0 again; on a second output, wake at once; in the display wirings the wake is held until Control4's next start-type intent, since the TV has just gone to standby (R5) | AUTOMATIC (AQ1, AQ2; R5) | a wake that may turn the TV back on | Last Action one wake; Status held |
 | AC3 | The Hue Sync or Hue app turns the box off (AF8) | wake after 10 s and two asleep reads, every time; past 6 an hour, the back-off (one wake per 10 minutes, 4.6) | AUTOMATIC (AQ2) | never (AQ2): a stop to waking | Status backed off; Attention back-off |
 | AC4 | Another API client, a preset holding power save, a learned IR code | as AC3 | AUTOMATIC (AQ2) | writing `/ir` or `/presets` | as AC3 |
-| AC5 | Programming's Power Save command | refused: nothing sent, Last Action and a log warning (3.4, AQ2) | AUTOMATIC refusal | never (AQ2): sending power save | Last Action `Not done: ... stays awake` |
+| AC5 | Programming's Power Save command | refused: nothing sent, Last Action and a log warning (3.4, AQ2) | AUTOMATIC refusal | never (AQ2): sending power save for programming (the cure's few seconds are the driver's own, R7, AC106) | Last Action `Not done: ... stays awake` |
 | AC6 | An install with At Room Off = Power save is updated | rows removed; Room Off stops syncing; the sleeping box woken after two reads; the seat record set; the box's own automations turned off (4.9) | AUTOMATIC | reading a stored "Power save" | Last Action twice (3.3) |
 | AC7 | The box's button, short press, during a film | put back at once on Control4's input, whatever the other input holds (8.2, AQ3) | AUTOMATIC | | Last Action (8.2) |
 | AC8 | The button held 3 s (pairing, SB82); a long hold (factory reset, [assumed]) | nothing; a reset then reads as B6 | none | registering or choosing an area by itself | B6's texts |
-| AC9 | A power cut or a reboot | after 20 s of silence, wake only after two asleep reads 10 s apart, the identity checked; the seat record set if it woke elsewhere | AUTOMATIC | writing before the identity check (rule 6) | Last Action `... (it answered again after a restart)` |
+| AC9 | A power cut or a reboot | after 20 s of silence, wake only after two asleep reads 10 s apart, the identity checked; the seat record keeps the input of the last awake read before the silence as the one it slept on (5.3) | AUTOMATIC | writing before the identity check (rule 6) | Last Action `... (it answered again after a restart)` |
 | AC10 | Power switched with the room (TV USB, a switched outlet) | Attention after the second time | AUTOMATIC report | anything else | Attention switched power |
 | AC11 | A firmware update (the update hour, or from the Hue app) | no wake and no settings write while `action` is busy or for 120 s after a build change; then both as usual (AC66) | none | sending `action` or `update` | Status firmware; the Firmware row |
 | AC12 | Overheating or undervolt | no wake while either | none | defeating the box's protection | B25's texts |
@@ -1548,9 +1980,9 @@ Room Sync Box, 10.0.2.150.
 | AC14 | Wi-Fi lost, the box unreachable (B13), its address changed (B11) | nothing while silent; AC9 at contact | none | counting a failed read as asleep | B13, B11 |
 | AC15 | An unknown mode, or `hdmiActive` and `mode` disagree | no write | none | | `unknown (<mode>)` |
 | AC16 | The box replaced (B7, B8) | the old box's records (its own values, the seat record, the sink latch) never applied; the new box's values recorded at its first reads, then its automations turned off | AUTOMATIC | putting one box's values on another | B7, B8, then the settings Last Action |
-| AC17 | HSB3 (one input) | no re-seat, no input fix; its settings without `usbPowersave` and `hpdInputSwitch` (SB62) | none | sending a key it lacks | dark texts (6.4) |
+| AC17 | HSB3 (one input) | the cure as in its wiring (it needs no other input); no re-seat, no input fix; its settings without `usbPowersave` and `hpdInputSwitch` (SB62) | as its wiring (7.2) | sending a key it lacks | dark texts (6.4) |
 | AC18 | HSB1 (has `usbPowersave` and `hpdInputSwitch`; `soloMode` only from API level 14) | the same rules; the fault [assumed]; `hdrMode` and `forceDoviNative` never written | as each row | | |
-| AC19 | The box slow or timing out (AF11) | no extra reads for keep-awake; a re-seat starts after two good reads | AUTOMATIC | | |
+| AC19 | The box slow or timing out (AF11) | no extra reads for keep-awake; a cure or a re-seat starts after two good reads; a cure's wake goes at `CURE_STEP_MS` without a read that shows the sleep (7.4) | AUTOMATIC | leaving the box asleep for want of a read | |
 | AC20 | Wiring changed on the box (W22, S19) | the target re-derived; the seat record and the sink latch reset | AUTOMATIC | | W22 |
 | AC65 | A setting someone turns back on in the Hue Sync app (auto-sync, an input switch, a power-save trigger) | written 0 again at the next read (4.8: within a minute at rest, 5 s or 2 s in a session); past 3 an hour for that key, once an hour (4.9); `linkAutoSync` under W2 excepted (N4) | AUTOMATIC (AQ1, AQ5) | never (AQ1): leaving it on for good | Last Action a setting back on; Attention a setting fight |
 | AC66 | A firmware update that resets the box's settings to their defaults (SB121 says they are kept [assumed]) | after the 120 s settle, every reset key written 0 again; the record of the box's own values untouched | AUTOMATIC | replacing the record with the defaults | Last Action a setting back on |
@@ -1568,7 +2000,7 @@ Room Sync Box, 10.0.2.150.
 | AC21 | Room Off | `{"syncActive": false}`; `OFF` to the proxy once landed; behind a receiver while the room listens, the music sync goes on (#536) | AUTOMATIC | never (AQ2): power save | Sync `Off (passthrough)` |
 | AC22 | Room On, the box awake on Control4's input | one PUT start | AUTOMATIC | | |
 | AC23 | Room On, the box asleep on Control4's input | one PUT with the wake | AUTOMATIC | | |
-| AC24 | Room On, the box asleep elsewhere, or its input at risk | the recipe (5.3) | AUTOMATIC | the stuck sequence with no follow-up | Last Action at risk (6.4) |
+| AC24 | Room On, the box asleep elsewhere, or its input at risk | the recipe (5.3): SR0, the start, then the cure if no read has shown a picture 10 s after it lands (the at-risk bound, in every wiring, 7.2) | AUTOMATIC | the stuck sequence with no follow-up; a selection while asleep to choose the wake's input (SR1) | Last Action at risk (6.4) |
 | AC25 | Room On, the box awake on another input (the button at rest) | one PUT with the input | AUTOMATIC | | |
 | AC26 | Zapping while watching | as today; no fresh read | AUTOMATIC | | |
 | AC27 | Controller reboot, Director restart, Update Driver while the box slept | the wake after two reads (4.7); the settings checked at the same reads (4.9); what the reads show of the input and the sync is the baseline (8.2, 8.4); nothing else | AUTOMATIC | an input, mode or sync at start | Last Action `... (it slept while the controller restarted)` |
@@ -1576,10 +2008,10 @@ Room Sync Box, 10.0.2.150.
 | AC29 | A project restored from a backup | a seat record and a record of the box's own values only for the same box id; a backup older than the pairing has no record, so the next first reads record the box's current values (the driver's own zeros) and say so in the log | AUTOMATIC | applying a record of another box | |
 | AC30 | The device deleted in Composer | AC67: the box's own values sent back once, best effort; the registration stays | AUTOMATIC (best effort) | deleting the registration | the manual; Forget Pairing first is the sure way |
 | AC31 | Two controllers or projects on one box | both keep the same settings off (no fight); every sleep is woken; a sync the other project starts while this room is off and this driver's last word is not a start is stopped once per link (8.4), then left running; Attention once | AUTOMATIC | deleting the other registration | Attention two registrations |
-| AC32 | Second output, Follow Room None (W2) | keep-awake wakes; the power-save triggers and the input switching kept off, `linkAutoSync` left as the box's own and its recorded values put back when Follow Room is set to None (N4); no input fix (no session); no plan stop (no plan); a dark sync the box started gets Attention and the offered re-seat | AUTOMATIC wake and settings; OFFERED re-seat | an automatic re-seat | Status dark |
-| AC33 | The room watches a source that bypasses the box (in line, behind a receiver) | a sleeping box is woken only at Room Off or a source through the box (R5); no re-seat; no input fix (no session through the box) | none | a re-seat; a wake that may switch the TV to the box | Status held |
+| AC32 | Second output, Follow Room None (W2) | keep-awake wakes; the power-save triggers and the input switching kept off, `linkAutoSync` left as the box's own and its recorded values put back when Follow Room is set to None (N4); no input fix (no session); no plan stop (no plan); a dark sync the box started gets Attention and the offered cure (with `linkAutoSync` on, the box syncs again by itself after the cure's wake, AF16) | AUTOMATIC wake and settings; OFFERED cure | an automatic cure or re-seat | Status dark |
+| AC33 | The room watches a source that bypasses the box (in line, behind a receiver) | a sleeping box is woken only at Room Off or a source through the box (R5); no cure or re-seat; no input fix (no session through the box) | none | a cure or a re-seat; a wake that may switch the TV to the box | Status held |
 | AC34 | Wake, Get Ready, Start Sync or the Hue Sync button during the back-off or a hold | Control4's intent: wakes at once and resets the back-off (4.6) | AUTOMATIC | | |
-| AC35 | A dealer gate waits for Sync Ready | Ready can become true at rest; events on settled changes | AUTOMATIC | Ready waiting for a picture or the at-risk record | events 16, 17 |
+| AC35 | A dealer gate waits for Sync Ready | Ready can become true at rest; events on settled changes; a cure moves neither (5.5); under `seat.SEAT_AT_REST`, Ready rises after SR4's window | AUTOMATIC | Ready waiting for a picture or the at-risk record | events 16, 17 |
 | AC36 | A Navigator Watch pick | cannot be held; the pre-flight runs in parallel | AUTOMATIC | holding the room or other devices | |
 | AC37 | OS 3.x and 4.x | no difference; additions only; no `<capabilities>` change; `OnDriverRemovedFromProject` is from 2.1.0, below the 3.3.0 floor | none | | |
 | AC73 | Programming's Select HDMI Input or Get Ready, during a session or at rest | a Control4 selection: it becomes the put-back's target, during a session until the route changes, at rest until the next Room On or Off (8.2) | AUTOMATIC | putting it back to the route's input or the Composer connection's | |
@@ -1596,14 +2028,14 @@ Room Sync Box, 10.0.2.150.
 | # | Case | What the driver does | Class | Never without a click | The owner sees |
 |---|---|---|---|---|---|
 | AC38 | The area deleted or renamed; `invalidgroup` | keep-awake, the seat and Ready look at the box's HDMI and power only; Ready reads 0 with no area | AUTOMATIC | reading "not syncing" as "no picture" | E3 |
-| AC39 | The box loses its bridge link (B18, E14) | keep-awake and the input go on; the watchdog is off (clause 2) | AUTOMATIC | stopping rest awake | B18 |
-| AC40 | Another app streams (`busy`) | no re-seat | none | | |
-| AC41 | Hue's end state during a re-seat | the area stays active; no put-back | none | | |
+| AC39 | The box loses its bridge link (B18, E14) | keep-awake and the input go on; the watchdog is off (clause 2), so no cure | AUTOMATIC | stopping rest awake | B18 |
+| AC40 | Another app streams (`busy`) | no cure, no re-seat | none | | |
+| AC41 | Hue's end state during a re-seat or a cure | a re-seat: the area stays active, no put-back; a cure: the area is kept (`keeping` true), no put-back (7.6, PB7) | none | | |
 | AC42 | A person steps through inputs with the button during a session | each step put back (8.2, AQ3); the fight bound ends it after three | AUTOMATIC | | Last Action put-back; Attention input fight |
 | AC43 | A person picks an input in the Hue Sync app during a session (plugged or linked) | put back at once (8.2, AQ3); at rest, AC75 | AUTOMATIC | | Last Action put-back |
 | AC44 | A house that wants the box dark for weeks | the plug: the box goes silent, Online false after 5 minutes (B13), nothing is written; programming's Power Save is refused (AQ2) | none | never (AQ2): a sleep path | B13's texts |
 | AC45 | The awake box's LED lights a room at night | nothing; the manual points to the Hue Sync app | none | writing `ledMode` | the manual |
-| AC46 | A person stops sync in the Hue app during a dark sync, or during any sync Control4 plans | the guard releases `unexplained` (section 9); the stop stands (R6); no re-seat without a sync intent | AUTOMATIC | a resume or a re-seat after the stop | Last Action `unexplained` |
+| AC46 | A person stops sync in the Hue app during a dark sync, or during any sync Control4 plans | the guard releases `unexplained` (section 9); the stop stands (R6); no cure or re-seat without a sync intent | AUTOMATIC | a resume, a cure or a re-seat after the stop | Last Action `unexplained` |
 | AC47 | Several boxes | per box: clocks, budgets, records | AUTOMATIC | shared bounds | |
 | AC48 | Two boxes chained on one TV (B27) | each bounded on its own [assumed rare] | AUTOMATIC | | |
 | AC49 | One box in two rooms' paths (C12) | the target from Director's route or the followed room | AUTOMATIC | | |
@@ -1613,9 +2045,9 @@ Room Sync Box, 10.0.2.150.
 
 | # | Case | What the driver does | Class | Never without a click | The owner sees |
 |---|---|---|---|---|---|
-| AC51 | The Resume Guard against a re-seat, an input fix or a plan stop | tags ignored; the window for rung 2; adopt after a fix, or the route's own start when the move ended the sync (7.5, 7.6, 8.2); a plan stop only where Control4's last word is not a start (8.4) | AUTOMATIC | an intent dropped by our own write | |
-| AC52 | The guard's rung 0 against keep-awake | a wake never resumes a sync | AUTOMATIC | resuming after a sleep | |
-| AC53 | Programming during a re-seat | `HDMI_INPUT` held; no event 6, no `INPUT_OUTPUT_CHANGED` | AUTOMATIC | | the log and Last Action keep it |
+| AC51 | The Resume Guard against a cure, a re-seat, an input fix or a plan stop | tags ignored; the window: a cure held silently and not counted, rung 2 for a re-seat; adopt after a fix, or the route's own start when the move ended the sync (7.5, 7.6, 8.2); a plan stop only where Control4's last word is not a start (8.4) | AUTOMATIC | an intent dropped by our own write | |
+| AC52 | The guard's rung 0 against keep-awake and the cure | a wake never resumes a sync; inside a cure's window rung 0 does not release `power` (section 9) | AUTOMATIC | resuming after a sleep; releasing the intent for the cure's own sleep | |
+| AC53 | Programming during a re-seat or a cure | a re-seat: `HDMI_INPUT` held, no event 6, no `INPUT_OUTPUT_CHANGED`; a cure: `POWER`, the sync, `HDMI_INPUT` and `SYNC_READY` held, none of events 1 to 3, 9, 10, 13, 14, 16, 17 (7.5) | AUTOMATIC | | the log and Last Action keep it |
 | AC54 | The queue | keep-awake waits for Control4's writes; Control4 supersedes every driver write | AUTOMATIC | | |
 | AC55 | Auto-sync on an awake box at Room On (a Do-not-sync source, Listen) or in an off room at night | `linkAutoSync` is kept off (4.9), so it should not happen; if it does, the plan stop (8.4) | AUTOMATIC (AQ5, confirmed) | a stop while the plan is unknown, or after a Control4 start | Last Action `Stopped a sync Control4 did not ask for (...)` |
 | AC56 | The poll | events first; no separate keep-awake or settings poll; 60 s at rest, unchanged in a session (4.8) | AUTOMATIC | a steady read no rule needs | |
@@ -1649,6 +2081,30 @@ Room Sync Box, 10.0.2.150.
 | AC92 | A gradient lamp, or a lamp with an effect, before the sync; nothing asked of its colour during it | put back with its gradient points or its effect as the view holds them (PB3, N2) [assumed shapes] | AUTOMATIC | flattening a gradient to one colour | |
 | AC93 | A keypad hold or a tap ramp on a held lamp | its end level kept in the bridge's view as one state PUT at the stop, no `dimming_delta`, until AM26 (e) and (f) (PB12) | AUTOMATIC | a relative dim of unknown effect on the view | |
 
+### 11.6 The cure (R7, new 2026-12-04)
+
+| # | Case | What the driver does | Class | Never without a click | The owner sees |
+|---|---|---|---|---|---|
+| AC97 | Second output: a dark sync Control4 started, or a start into an input at risk (SR0) | the cure (7.4) on the verdict, 20 s dark or 10 s after an at-risk start: the sleep, 3 to 5 s, the wake alone, the start; about 9 s to the picture; the TV sees nothing [assumed: AM10, before the house install]; the lamp stays as dim as the dark sync meanwhile | AUTOMATIC (R7) | a sleep that is not ended by the cure's own wake | Status curing; Last Action success or at risk (6.4) |
+| AC98 | In line or behind a receiver: a dark sync Control4 started, the box's output linked | the cure on the verdict only (20 s, or 10 s at an at-risk start); the TV already shows nothing from the box, then a few seconds with no signal from it; the cure watch sees only the output link (7.2's limit, for the owner with R7) | AUTOMATIC on the verdict (R7, AR9) | a cure ahead of the verdict; a cure with the output not linked or the input unplugged | as AC97 |
+| AC99 | In line or behind a receiver: after the cure's wake the box's output does not read `linked` again within 15 s (the TV or receiver may have turned off) | the cure watch latches: the cure is OFFERED only for that box until its Sync Box Settings choice clears it (7.2) | AUTOMATIC latch | another automatic cure on that box | Attention the cure watch (6.4) |
+| AC100 | Room Off, a source that leaves the box, a Follow Room change, a Control4 input write or a Control4 stop during a cure | the cure ends at its next step and sends no start; a sleep not yet out is cancelled; once the sleep is out its wake goes alone and the Control4 write follows at the first read after it, except in the display wirings after Room Off or a source that skips the box, where the box stays asleep under R5's hold until Control4's next start through it, which wakes it on the input it slept on; a Control4 start after the wake is planned from the seat record (7.4 step 10) | AUTOMATIC | a wake in one PUT with an input or a start; leaving the box asleep on a second output | Last Action of the Control4 act; Status held (4.10) |
+| AC101 | The cure's wake lost, refused, or the box silent after the sleep | keep-awake wakes it at the first read after the window, at once (class `cure`, its gates applying); the guard keeps rung 0 off until that wake lands and then resumes once (7.6); the try counts as failed; a silence of 20 s is a contact (4.7) | AUTOMATIC | waiting for `OUTSIDE_SETTLE_MS` or two asleep reads | Last Action `... (it stayed asleep after the picture repair)` |
+| AC102 | The cure's stop at the bridge, for a cure that brings the sync back | `keeping` true through the window: no put-back, the label and the lamps' streaming flag held; a Control4 command in those seconds kept for the sync's end (7.6, PB7, PB12) | AUTOMATIC | a lamp flashed to its pre-sync state for the cure's seconds | nothing on the lamps' devices |
+| AC103 | The cure's stop seen by the guard, keep-awake, the put-back, the plan stop and programming, for a cure that brings the sync back | none of them acts or counts inside the window; the sync box's events 1 to 3, 9, 10, 13, 14, 16 and 17 do not fire and `SYNC_READY` does not move (7.5, 7.6, section 9); the Hue Bridge's own Sync Stopped and Sync Started fire, as for a resync | AUTOMATIC | an interruption, a Power Save event or a budget try for the driver's own step | the log and Last Action keep it |
+| AC104 | Two cures in an episode give no picture (a source asleep with +5 V, a fault the cure does not reach), or six in an hour | give up until the plan changes or the click (7.4) | AUTOMATIC bound | an unbounded cycle of sleeps | Status give-up and Attention (6.4) |
+| AC105 | A gate at the trigger: a firmware action or a build change in the last 120 s, overheating, undervolt, a take-over, a Control4 write waiting | the cure waits for the gate; once the sleep is out the wake goes, a firmware action (AC114) and R5's holds (AC100) excepted (7.4) | AUTOMATIC | a sleep during a firmware action or under the box's own protection | Status dark |
+| AC106 | Programming's Power Save, or a dealer who wants the cure's sleep from programming | refused as AC5; the cure is the driver's own and is offered only as the Sync Box Settings click | AUTOMATIC refusal | a sleep path from programming (AQ2) | Last Action `Not done: ... stays awake` |
+| AC107 | A cure on a box whose `linkAutoSync` is still on (W2's offered click, a setting back on) | the box syncs by itself after the wake (AF16); the cure's start changes nothing | AUTOMATIC | | |
+| AC108 | The driver restarts inside a cure window (Update Driver, a Director restart) with the box asleep | the window is memory only and goes; keep-awake's start rules (4.7) wake the box after two reads 10 s apart, on B, the input the persisted seat record says it slept on; what the reads show of the sync is the baseline (N7) | AUTOMATIC | leaving the box asleep; a start at driver start | Last Action `... (it slept while the controller restarted)` |
+| AC109 | A period boundary, or a hand-set level, around a cure | the window hides the stop from `periods.lua`: no hold released; a boundary inside the window applied at its close; the cure's start carries the levels the box had (7.4, 7.6) | AUTOMATIC | dropping a hand-set level for the driver's own step | |
+| AC110 | The owner refuses R7 | `seat.REMEDY = "reseat"`: no power save is sent at all; the re-seat's classes, away input and texts of the first revision (7.2, 7.3, 6.4) | as the re-seat's | | the re-seat's texts |
+| AC111 | A person stops the sync or turns the box off in the Hue app inside a cure window | not seen: it cannot be told from the cure's own steps, and the cure's wake and start override it; a stop after the window stands (R6, section 9) | none | | the log |
+| AC112 | A Sync Intensity or brightness press, a mode change or a Wake from Control4 during a cure | folded into the cure (`s:fold`): the levels and the mode go with its start, latest wins; the cure goes on (7.4 step 10) | AUTOMATIC | dropping the press; ending the cure for it | the press's own Last Action when the start lands |
+| AC113 | Behind a receiver, a Listen (music) start into an input at risk | the start as `start_plan` plans it (av's Listen write no longer bypasses it); no automatic cure, since music gives no dark verdict (6.1 clause 1): Status, Attention and the offered click (6.4, 7.2) | OFFERED | an automatic cure with no evidence of darkness | Status music at risk (6.4) |
+| AC114 | A firmware action read during the cure's sleep | the try ends as failed and the cure sends nothing more; keep-awake wakes the box under its gate 5 once the action ends and the build settles (7.4 step 6) | AUTOMATIC | a wake into a firmware action | Status firmware (4.10) |
+| AC115 | The cure's start lost or refused, or the box slow (AF11): the window closes with no sync | the guard, its hold counted from the cure's sleep: Sync Interrupted, one resume at once, Sync Resumed if it holds, else SUSPENDED, `keeping` false and the put-back (7.6, section 9) | AUTOMATIC | a fresh 20 s hold that outlasts the bridge's cap | the guard's texts |
+
 ## 12. Control4 guidelines
 
 The lighting sources are the light_v2 best practice and extras (BP
@@ -1673,9 +2129,10 @@ Lighting menu.
 | PB3 (never-streamed lamp) | L9, L53 | a command such a lamp obeyed stands, so it keeps matching its device |
 | PB13 | Control4's own lighting never repeats a command over a newer one | a change that reached the lamp after its stream is not overwritten by a put-back |
 | PB3b | Control4's own lighting never flickers its state (resync design section 14) | the 12 s wait spans another app's resync pauses |
-| The re-seat's 3 s away step | D21 as amended (below): while a lamp streams it follows the TV, and Control4's commands wait in the bridge's view for the stream's end | the lamp shows what the box streams from the away input (dim white, 7.1), as dark as before; a re-seat ends no stream (7.1), so no command is applied early and none is lost; within D21 |
+| The cure's stop of a few seconds (7.4, 7.6) | D21 as amended (below); the keep of #586 (resync design 7.5); Control4's own lighting never flickers its state (resync design section 14) | the area is kept, so no put-back runs and no Control4 command is applied early or lost (it waits in the bridge's view, PB12); the lamp holds its last streamed frame, the dark sync's dim white, until the stream returns (AF10): it neither flashes to its state from before the sync nor shows any other change; its device keeps `Syncing with the TV (<box name>)`; within D21. A cure whose sync does not come back ends as a resync the guard could not heal (7.6): the put-back then runs as after any stop |
+| The re-seat's away step (the alternative, 1 s) | D21 as amended (below): while a lamp streams it follows the TV, and Control4's commands wait in the bridge's view for the stream's end | the lamp shows what the box streams from the away input (dim white, 7.1), as dark as before; a re-seat ends no stream (7.1), so no command is applied early and none is lost; within D21 |
 | The box's Ready, events and command | LV2 not involved; UI Button icons (UIB `106_ui_button_protocol_notifications/_1-ICONCHANGED.md`) unchanged | no capabilities change |
-| The re-seat hidden from `HDMI_INPUT` and event 6 | `edge-cases-syncbox.md` rule 7, "report what is known" | a narrow exception: the driver's own bounded transient, always in the log and in Last Action |
+| The cure hidden from `POWER`, the sync, `SYNC_READY` and events 1 to 3, 9, 10, 13, 14, 16 and 17 (a cure that brings the sync back); the re-seat hidden from `HDMI_INPUT` and event 6 | `edge-cases-syncbox.md` rule 7, "report what is known" | a narrow exception: the driver's own bounded transient of seconds, always in the log and in Last Action; the Status row says the box is being woken again (6.4) |
 
 **Departures**, each forced by Hue and written under D21 by the coordinator:
 
@@ -1776,28 +2233,47 @@ driver already defines for the bridge's goodbye [code:
 ## 14. Measurements
 
 Each takes about a minute or less; each restores the box afterwards (the
-box ends awake and re-seated on its wired input, never asleep on another
-input, and every `behavior` key it wrote back at the value it read first, so
-that the driver's first reads record the box's own values, 4.9). "VM probe"
+box ends awake on its wired input with a picture, by the cure's sleep and
+wake there when it has none, AF20, never asleep on another input; and every
+`behavior` key it wrote back at the value it read first, so that the
+driver's first reads record the box's own values, 4.9). "VM probe"
 is a VM script or `tools/fakebox/conformance.py` under a registration the
 coordinator holds (as on 2026-12-03), never a shipped driver feature;
 "owner" is the owner's hands or eyes, one step at a time; "Composer" is the
 Windows Composer session (`composer-remote.md`).
 
-**Before the code that depends on them** (AM2 to AM6 choose the recipe of
-5.3; AM24 and AM25 the settings write of 4.9; AM14 and AM26 the put-back of
-section 10):
+**Measured, 2026-12-04** (01:25 to 01:42, VM probe on the house box, the
+receiver playing; the #602 comment "Box measurements, 2026-12-04"; the raw
+logs stay on the VM). They leave the open lists below:
+
+| # | What | Result | Settled |
+|---|---|---|---|
+| AM1 | Read the house box's `behavior` and `device` blocks | AF15 | AF14 (`soloMode` 1: the second output); gate 5's idle value `none` (4.5); on the house the first settings write turns off `linkAutoSync` and `cecInputSwitch` on input 1, and its Last Action (4.10); the interim setting does not let the box sleep by its own timers (2.4) |
+| AM2 | Power save on input 1, receiver playing: `{"hdmiActive": true}` alone; reads; then the start | AF16: passthrough at once on input 1, specs 5.4 s, `linked` 8.6 s, the box synced by itself (AM22); the start's first read 1.7 s later shows the picture | SB34 on hardware (4.3, AR2); the rest-awake flow: a wake on the input the box slept on gives the picture |
+| AM3 | Power save on input 2: `{"hdmiSource": "input1"}` alone; reads; the wake; the start | AF17: the selection taken, the box still asleep reading input 1; **no picture** in 15 s | SB39's unverified half; **SR1 withdrawn**; the seat record ignores a selection made while asleep (5.3) |
+| AM4 | Power save on input 2: the wake; 4 s; input 3; 4 s; input 1; the start | **no picture** in 15 s | **H-a refuted** (U1); **SR2 withdrawn** |
+| AM5 | Power save on input 2: one PUT wake, input 1 and start; at once away 3 s and back | **no picture** in 20 s, nor after a second re-seat | SR0's re-seat at once withdrawn; **H-b refuted** (with the failed re-seat after AM4) |
+| AM20 | On a stuck box, away 0 s and 1 s by the script (1 s and 2 s by its log) | picture after 5.7 s and 5.8 s | `RESEAT_AWAY_MS` 1 s for the alternative (7.4) |
+| AM22, first half | `linkAutoSync` 1 on input 1, power save, the wake alone: does it auto-sync? | yes: video, 13.0 s after the wake, 4.4 s after `linked` (AF16) | SB73 at a wake; 8.4's backstop is needed while the setting is on; the second half is AM31 |
+| AM23, and four more | On a box stuck with no picture on input 1 for 10 to 12 s: power save, 3 to 4 s, the wake alone, 2 to 3 s, the start | **picture 2.4 s after the start, 5 of 5** (AF20) | the cure is the remedy (section 7), put to the owner as R7; the reason AQ2 asked for (3.4, 15); SR0's at-risk bound of 10 s (5.3) |
+| LM1 (#603) | Mode objects for modes the box is not in; the one levels PUT | both taken (AF21) | the #603 contract (SB47) |
+
+The re-seats that ran between these runs (AF19) bring the re-seat's record
+to 8 of 12.
+
+**Before the code that depends on them** (AM30 and AM6 choose SR3 and
+SR4 of 5.3; AM32 checks the cure under the driver's own settings; AM24 and
+AM25 the settings write of 4.9; AM14 and AM26 the put-back of section 10;
+AM10 the cure's class on a second output, before the house install, 17.5):
 
 | # | What | Who | Time | Decides |
 |---|---|---|---|---|
-| AM1 | Read the house box's whole `behavior` and `device` blocks (`inactivePowersave`, `cecPowersave`, `usbPowersave`, `hpdInputSwitch`, `soloMode`, `arcBypassMode`, per input `linkAutoSync`, `cecInputSwitch` and `hpdInputPortSwitch`, `action`, `update`, the available version, `lastCheckedUpdate`) | VM probe, read only | instant | AF14; the gate 5 idle value; which keys the first settings write turns off on the house, and its Last Action |
 | AM24 | The box-wide keys, one at a time: `PUT /behavior` with the key at 0 (or, already 0, at 1 and then 0), read it back once a second for 5 s (mode, input, `syncActive` unchanged?), then its first value, read back; `inactivePowersave` also at 10000 (SB61's range) | VM probe | 4 x 15 s | that the four box-wide writes land and read back (SB60, SB61, SB62 on hardware); that a settings write changes nothing at once (SB63's first half) |
 | AM25 | The per-input keys: `{"input1": {"linkAutoSync": 0}}` alone, read back: did `input1`'s `cecInputSwitch` and `hpdInputPortSwitch` keep their values? The same for each key on `input2`; then the first values back | VM probe | 45 s | whether a partial input object is merged (4.9's assumed shape); if not, the write sends each input's whole object, as read |
-| AM2 | Power save on input 1, receiver playing: `{"hdmiActive": true}` alone; read for 10 s (mode, source, `syncActive`, link, specs); then `{mode, syncActive}`; time to picture | VM probe | 40 s | SB34 on hardware; the rest-awake flow (a wake into passthrough, a start later) |
-| AM3 | Power save on input 2: `{"hdmiSource": "input1"}` alone; read 5 s (switched? still asleep?); then the wake; then the start; picture within 15 s? | VM probe | 50 s | SR1; SB39's unverified half |
-| AM4 | Power save on input 2: the wake alone; 3 s; `hdmiSource` input 3 (unplugged); 3 s; input 1; the start; picture? | VM probe | 50 s | H-a against H-b (U1) |
-| AM5 | Power save on input 2: one PUT wake plus input 1 plus start; as soon as a read shows input 1, away 3 s and back; picture? | VM probe | 30 s | SR0's re-seat at once |
-| AM6 | Room off (receiver off): power save on input 2; wake; input 1 with no signal; once with an away and back, once without; then Room On; picture? | VM probe and owner (the room) | 2 x 60 s | SR2; whether the cure holds at rest; whether the dealer gate pays (5.4) |
+| AM32 | With `linkAutoSync` 0 on input 1 (AM25's write, the probe's own): a box stuck with no picture on input 1 (the one-PUT start after a sleep on input 2), then the cure (7.4) with a read that shows it asleep before the wake; picture? Twice; a third time with the box stuck by AF17's route (input 1 selected while asleep on input 2, the wake, the start); then the first values back | VM probe | 3 x 50 s | that the cure holds under the driver's own settings: all ten good wakes of AF20 ran with input 1's `linkAutoSync` 1 [assumed: it plays no part in the link]; the wake after a read rather than after a fixed 3 s (7.4 step 6); the cure on the AF17 route, which no run has tried (5.2) |
+| AM10 | During play on the house (second output): one cure (the sleep, 3 to 4 s, the wake, the start), then one re-seat; does the TV's picture blank or resync, and does the receiver show anything? | VM probe and owner's eyes | 2 x 20 s | **before the prerelease is installed on the house** (17.5): the AUTOMATIC cure on a second output (7.2), on the house the usual case. U2's open cause, the receiver's output-2 handshake, is how a box's sleep could make a mirror receiver re-negotiate its main output: if the TV blanks, the cure there is visible, and it takes the display wirings' cure watch or is OFFERED only, the owner's call with R7, where its outcome is reported; the same for the re-seat |
+| AM30 | Receiver playing: power save on input 2; the wake alone; `{"hdmiSource": "input1"}`; a read that shows it; then at once the cure's sleep, 3 s, the wake, the start; picture within 15 s? Twice | VM probe | 2 x 50 s | SR3 (5.3): whether a box only a read on B before the sleep wakes with the picture, as AF20's boxes, 10 s or more on B, did; and so whether SR0's at-risk bound (10 s, 6.2) may be shortened |
+| AM6 | Room off (receiver off): power save on input 2; the wake; input 1 with no signal; then (a) nothing more, (b) the cure's sleep and wake on input 1 with no start (SR4), (c) the one-PUT start into input 1 at Room On and the cure 10 s after it, while the receiver boots (SR0); then Room On (for a and b); picture without a remedy? | VM probe and owner (the room) | 3 x 60 s | SR4; whether a box that woke on B links a signal that comes later (it did once, 1.2's 22:14:04, with the wake during the receiver's boot, a box that had slept after a picture); SR0's cure during the receiver's boot; whether the dealer gate pays (5.4) |
 | AM14 | As Hue decides; run twice: (1) the view on: stop a sync from Control4, then one PUT of the lamp's exact REST view; (2) the view off: a VM PUT `off` to the streaming lamp during the sync, the stop, then a bare off; if the lamp keeps the TV's last frame, an off with `dynamics.duration`; then the step-away on and the off 100 ms later. Each time: does the lamp leave the TV's last frame? | VM probe on the bridge (the recorder's key) and owner's eyes | 2 x 30 s | PB3 or its fallback for every put-back (the body always equals the view), the on body and the off body apart; moved here from the build list: **before PB3 is coded** |
 | AM26 | After A Sync Ends set to As Hue decides for the run (so the release build sends no put-back), a gradient scene set on the strip, then a sync running on the house area, the recorder on: (a) one light PUT to the streaming lamp (brightness and colour), (b) one `grouped_light` PUT to its room, (c) one scene recall that includes it, (d) the Hue app's scene recall (owner), (e) a `dimming_delta` up for 2 s, then its stop, (f) one light PUT with `dynamics.duration`: after each, does the lamp keep following the TV (owner's eyes), what does its REST view read, and **did an `update` event for the lamp follow** in the recorder? Then a GET of the strip (its gradient points and effect as the bridge gives them, for agent F); after (c), does the scene still read active once the sync stops? Then After A Sync Ends back as it was | VM probe on the bridge with the recorder, owner's eyes | 6 x 15 s | PB12 or its fallback PB12-F; PB1's event or `RESTORE_FETCH` (N1); PB6's "alike" for group commands and recalls; how holds and ramps go to a held lamp (PB12); the gradient fields (PB3, N2); PB14's re-recall option; **before PB12 and PB1's restore are coded** |
 
@@ -1805,10 +2281,9 @@ section 10):
 
 | # | What | Who | Time | Decides |
 |---|---|---|---|---|
-| AM7 | The box resting awake in passthrough on input 1, receiver off, then Room On: time from the room's change (driver log) to specs and to `linked`; does auto-sync start before Follow Room's PUT, and in which mode? | owner and VM probe | 60 s | `NO_PICTURE_MS`; the main rest-awake case, never measured; whether 8.4's stop is needed (with AM22) |
+| AM7 | The box resting awake in passthrough on input 1, having woken there, receiver off, then Room On: time from the room's change (driver log) to specs and to `linked`; does auto-sync start before Follow Room's PUT, and in which mode? | owner and VM probe | 60 s | `NO_PICTURE_MS`; the main rest-awake case, never measured; whether 8.4's stop is needed (with AM31) |
 | AM8 | `inactivePowersave` 1, the box in passthrough on the second output: once with the receiver off, once with input 1 linked; does it sleep at about 60 s? Restore | VM probe (and owner for the receiver) | 2 x 70 s | SB77 and SB129; what a drifted idle timer costs on this wiring before the next read turns it off (AC65); optional now that the driver keeps it at 0 |
 | AM9 | Room off, box in power save, on the second output: the wake alone; do the receiver or the TV wake or change input? | VM probe and owner's eyes | 30 s | whether R5 must extend to a second output: if the receiver wakes, a wake at rest there is held as in the display wirings, with the box's selected input going `linked` after the wake as the evidence in place of its output (today the sink watch applies only in the display wirings, 4.6) |
-| AM10 | During play: one re-seat; does the TV's picture blank or resync? | VM probe and owner's eyes | 20 s | AUTOMATIC re-seat on a second output (7.2) |
 | AM11 | A short press of the box's button while it is in power save: does it wake, and on which input? | owner | 15 s | AC75 (a press at rest) and the seat record (5.3) |
 | AM12 | In the Hue app: the box's power off, then separately its sync toggle off, then its sync toggle on; mode, `hdmiActive` and every registration's `lastUsed` before and after | owner and VM probe | 3 x 30 s | `outside` attribution and the two-registrations Attention (4.4); the "started by another app" text of 8.4 (R3); resync Q6 and Q11 |
 | AM13 | `PUT /behavior` with the box-wide keys at 0 (the probe's own write); the Hue app's restart of the box: the silence, then mode, input and `behavior`: did the 0 values persist? Then every key back at its first value | owner and VM probe | 60 s | AC9, SB120; how often AC65's re-assertion should be needed |
@@ -1817,10 +2292,8 @@ section 10):
 | AM17 | A sync running; Room Off and the room's lights off within 1 s (a Goodnight button); once more with a scene recall in place of the off | owner (keypad) or Composer, with the recorder | 2 x 30 s | PB11 and PB13: does an off or a recall sent as the sync ends reach the lamp, and when does the lamp read normal? |
 | AM18 | After "Add or Update Driver": both rows gone, no restart asked, no Lua error; the Sync Box Settings list without the two input-switching choices; programming that names Power Save (its new description), Wake, Powered On and the Power Save event still resolves; the house programming on events 9 and 10 and on Power Save listed; the driver's log shows no `OnDriverRemovedFromProject` line for the update; whether Composer programming offers a delay | Composer | 5 x 1 min | 3.3, 3.4, 4.9, 5.4, section 13's rows |
 | AM19 | The Composer log's box state line before 21:41:24 on 2026-12-03, if still there | Composer, read only | 1 min | U3 |
-| AM20 | On a stuck box, an away time of 0 s and of 1 s instead of 3 s | VM probe | 2 x 25 s | `RESEAT_AWAY_MS` |
 | AM21 | The receiver in standby, then a source put to sleep by its own remote while syncing: what the box's input reads | owner and VM probe | 2 x 30 s | 6.3's two assumed rows |
-| AM22 | With a source linked on input 1, at rest: `linkAutoSync` 1, power save, the wake alone: does it auto-sync? If so, `{"syncActive": false}` (8.4's stop): passthrough, and does it start again on the same link? Then `linkAutoSync` 0 (AM24's write), the same wake: no sync? Restore | VM probe | 60 s | AC55, AC76, SB73; whether 8.4's backstop is ever needed with the setting off |
-| AM23 | On a box stuck with no picture on input 1: power save, 3 s, the wake alone on input 1; picture? | VM probe | 40 s | only whether AF8's cure is put to the owner as the one "reason that solves a problem" for a sleep path (3.4, 15); the driver sends no power save either way (AR1) |
+| AM31 | AM22's second half. With a source linked on input 1 and `linkAutoSync` 1: after the box auto-syncs at a wake (AF16), `{"syncActive": false}` (8.4's stop): passthrough, and does it start again on the same link? Then `linkAutoSync` 0 (AM25's write), power save, the same wake: no sync? Restore | VM probe | 60 s | AC55, AC76, SB73; whether 8.4's backstop is ever needed with the setting off; R3's "once per link" |
 | AM27 | A scratch sync box device in Composer paired with the VM's fake box (`tools/fakebox`, never the house box), its fake settings turned off by the driver; then the device deleted, once at rest and once with a read in flight (the fake box holding a `GET` for 3 s): does the fake box log the `PUT /behavior` from `OnDriverRemovedFromProject`? | Composer and the VM's fake box | 3 x 1 min | AC67's and AC95's best effort; the manual's wording |
 | AM28 | During a film on the house: one short press of the box's button (owner); the driver's Last Action and the box's log: time to the put-back, and to the picture on input 1 again | owner and the dev build's log | 30 s | 8.2's timing; that the put-back after a button press links at once (SB134) |
 | AM29 | On a dev build, a sync running on the house: one Control4 command to the lamp, then Room Off: does the lamp take the command's state at the end, and what did its Hue Light device show meanwhile? | owner's eyes and the dev build's log, with the recorder | 30 s | PB1 and PB6b end to end (the stop from Control4 that AM26 cannot run before PB12 is coded) |
@@ -1829,8 +2302,11 @@ section 10):
 installs its auto-update while awake; whether an update resets `behavior`
 (handled either way: AC66 writes it again); an in-line box (a tester's):
 does a wake turn the TV on over CEC (R5), does the TV show anything from a
-dark input, does the stuck input happen there, what an input put-back looks
-like on the TV; HSB1 and other firmware (which keys each refuses, AC71);
+dark input, does the stuck input happen there and does the cure reach it,
+what the cure's sleep and wake do to the TV (no signal for a few seconds, a
+new handshake, a switch to another input or the TV's own screen, which the
+cure watch would not see, or worse: the cure watch's 15 s, 7.2), what an input
+put-back looks like on the TV; HSB1 and other firmware (which keys each refuses, AC71);
 whether a real Hue automation (a timer, a smart scene's own transition)
 changes a streaming lamp's view as AM26's recalls do (AQ4, confirmed to
 count); whether the fault
@@ -1860,14 +2336,20 @@ it changed:
   alternatives were a dealer property, or never. **Answer:** "no, not for
   power saving reasons at least. give me a reason that solves a problem
   rather than creates one and maybe i'll reconsider." **Decided (AD7):**
-  never. The driver sends no power save; the Power Save command stays in
-  `driver.xml` (it cannot be removed) and is refused; no property; a
+  the box never rests asleep. The driver sends no power save to rest it;
+  the Power Save command stays in `driver.xml` (it cannot be removed) and
+  is refused; no property; a
   sleeping box is always woken, with the gates and back-off of 4.5 and 4.6
-  (3.4, 4.4), R5's holds in the display wirings excepted. One candidate
-  "reason that solves a problem" is on record, AF8's power save and wake
-  cure (n=1), the only remedy for a dark sync where no re-seat is possible;
-  it is put to the owner only if AM23 shows it holds, and nothing is built
-  for it before he answers (3.4).
+  (3.4, 4.4), R5's holds in the display wirings excepted. **Since
+  2026-12-04:** the one candidate "reason that solves a problem", AF8's
+  power save and wake on the wired input (n=1 then), held five times of
+  five in AM23 and four more runs, and 10 of 10 with the ordinary wakes
+  (AF20), where the re-seat gave the picture 8 times of 12 (AF19). The
+  coordinator reads it as the reason AQ2 asked for and builds it as the
+  remedy for a sync with no picture, a few seconds that end with the
+  cure's own wake, never a resting state (R7, section 7); Power Save from
+  programming stays refused and no sleep path exists. If the owner says
+  no, `seat.REMEDY = "reseat"` sends no power save at all.
 - **AQ3. The input moved while Control4 watches through the box.**
   Recommended then: put back only from an unplugged, unconnected input,
   after 15 s, at most 3 an hour; else a click. **Answer:** "if the box's
@@ -1912,28 +2394,44 @@ order), step down, carried by the #603 contract
 (`docs/syncbox-levels-design.md`, on its own branch); and the **polling
 constraint**, carried by 4.8 (AD11).
 
+**Settled by measurement** (2026-12-04, section 14): U1's two rules (both
+refuted), the recipes SR1 and SR2 (withdrawn), SR0's remedy (the cure)
+and its at-risk bound (10 s on B, AF20's dwell), AF14's wiring, the house
+box's own settings (AF15) and the idle value of gate 5.
+
 **Still open** for the owner's look, and none of it blocks the build (each
 is built as written in 2.2 unless he says otherwise; the coordinator posts
 them to #606):
 
-1. **R3**: a sync started from the Hue app while Control4's plan says off is
+1. **R7, first in line for his eye**: the cure sends power save for 3 to
+   5 s on a sync with no picture (section 7), on the night's evidence
+   (AF20), as the "reason that solves a problem" his AQ2 answer left open.
+   Its parts he may want to weigh: on the verdict in every wiring (20 s
+   without a picture, 10 s after a start into an input at risk); automatic
+   on a second output, where AM10, run before the house install, says
+   whether the TV sees it; automatic in line and behind a receiver too,
+   with the cure watch, which sees only the box's output link (the
+   alternative there: OFFERED only until a tester's run, 7.2); in those
+   wirings a cure that Room Off interrupts leaves the box asleep until the
+   next start through it (R5); the re-seat, one constant away, as the
+   alternative that sends no power save.
+2. **R3**: a sync started from the Hue app while Control4's plan says off is
    stopped once per link; a second start on the same link stands (8.4).
-2. **R4**: outside a session, the input is put back only on a receiver's
+3. **R4**: outside a session, the input is put back only on a receiver's
    second output with a room followed, to Control4's last selection since
    the last Room On or Off (8.2). He spoke only of an active session.
-3. **R5**: in the display wirings a wake is held back where it could turn
+4. **R5**: in the display wirings a wake is held back where it could turn
    the TV or receiver on (the sink watch, the bypass hold, a `cec_usb`
-   sleep), a narrow departure from "always woken" because such a wake
+   sleep, and a cure interrupted by Room Off or a source that skips the
+   box), a narrow departure from "always woken" because such a wake
    creates the problem AQ2's answer warns against.
-4. **R6**: a stop from the Hue app while Control4's plan says sync stands
+5. **R6**: a stop from the Hue app while Control4's plan says sync stands
    (resync rule 4); the driver undoes only what he decided.
-5. **N1 to N7**: where an answer cannot be carried out exactly as said,
+6. **N1 to N7**: where an answer cannot be carried out exactly as said,
    the nearest behaviour (2.2): the device's view of a streaming lamp (N1),
    gradients and effects (N2), PB12-F (N3), auto-sync under W2 (N4),
    `Leave it` (N5), in line after a restart (N6), the baseline at driver
    start (N7).
-6. **A reason for a sleep path** (AQ2): AF8's cure, put to him only if
-   AM23 shows it holds (3.4).
 
 ## 16. Implementation split
 
@@ -1948,20 +2446,20 @@ the fake C4 runtime (`tests/helpers/fake_c4.lua`), the fake box
 
 | Agent | Files |
 |---|---|
-| **A** keep-awake and cadence | new `src/hue_syncbox/syncbox/awake.lua`, new `tests/spec/syncbox_awake_spec.lua`; `src/hue_syncbox/syncbox/poller.lua` (`IDLE_MS` 60 s, `AFTER_WRITE_MS`, the asleep cadence at rest, 4.8), `tests/spec/syncbox_poller_spec.lua` |
-| **B** routing and the pre-flight | `src/hue_syncbox/syncbox/av.lua`, `follow.lua` (header included), `room.lua` and `periods.lua` (comments only); `tests/spec/syncbox_av_spec.lua`, `syncbox_follow_spec.lua`; also the session (the Listen session behind a receiver included), the put-back's target in a session and at rest, and the plan of 8.2 and 8.4 (`av:session()`, `follow:session()`, 16.2) |
-| **C** the seat: no picture, re-seat, input put-back, plan stop, the seat record | new `src/hue_syncbox/syncbox/seat.lua`, new `tests/spec/syncbox_seat_spec.lua` |
-| **D** guard, state, queue | `src/hue_syncbox/syncbox/guard.lua`, `state.lua`, `queue.lua`; `tests/spec/syncbox_guard_spec.lua`, `syncbox_state_spec.lua`, `syncbox_queue_spec.lua` |
+| **A** keep-awake and cadence | new `src/hue_syncbox/syncbox/awake.lua` (with the `cure` class: nothing inside a cure window, a box still asleep after it woken at once, 4.4), new `tests/spec/syncbox_awake_spec.lua`; `src/hue_syncbox/syncbox/poller.lua` (`IDLE_MS` 60 s, `AFTER_WRITE_MS`, the asleep cadence at rest, 4.8), `tests/spec/syncbox_poller_spec.lua` |
+| **B** routing and the pre-flight | `src/hue_syncbox/syncbox/av.lua`, `follow.lua` (header included), `room.lua` and `periods.lua` (comments only); `tests/spec/syncbox_av_spec.lua`, `syncbox_follow_spec.lua`; also the session (the Listen session behind a receiver included, its start through `start_plan`, AC113), the put-back's target in a session and at rest, and the plan of 8.2 and 8.4 (`av:session()`, `follow:session()`, 16.2) |
+| **C** the seat: no picture, the cure (and the re-seat behind `seat.REMEDY`), its folds and aborts, the start recipes, input put-back, plan stop, the seat record, the window and the view | new `src/hue_syncbox/syncbox/seat.lua`, new `tests/spec/syncbox_seat_spec.lua` |
+| **D** guard, state, queue | `src/hue_syncbox/syncbox/guard.lua` (the cure's window and its close with no sync, section 9), `state.lua`, `queue.lua` (the `alone` write, AR2, 16.2); `tests/spec/syncbox_guard_spec.lua`, `syncbox_state_spec.lua`, `syncbox_queue_spec.lua` |
 | **E** programming, offers and the box's own settings | `src/hue_syncbox/syncbox/programming.lua` (Power Save refused), `offers.lua` (header included; the two input-switching choices removed, the wiring offer and Resume Sync Now kept), new `src/hue_syncbox/syncbox/own.lua` (4.9, the W2 exception included), `client.lua` (the `final` request of 4.9); `tests/spec/syncbox_programming_spec.lua`, `syncbox_offers_spec.lua`, new `tests/spec/syncbox_own_spec.lua`, `syncbox_client_spec.lua` |
 | **F** the bridge's put-back | `src/hue_bridge/bridge/entertainment.lua` (PB1's `RESTORE_FETCH`, PB3's bodies, PB13's end-state clause), `lights.lua` (`stream_keeps` in `HUE_STATE`, PB12), `zone_lights.lua` (`stream_keeps` in its `HUE_STATE` while all its lamps stream, PB12's group commands), `hue_model.lua` (the normalised light gains its gradient points and its effect, PB3); `tests/spec/entertainment_spec.lua`, `lights_streaming_spec.lua`, `lights_spec.lua`, `zone_lights_spec.lua`, `hue_model_spec.lua`; in its hand-back the snippets for the coordinator's `src/hue_bridge/driver.lua` (the refusal only under As Hue decides, PB5, PB12; a held lamp's hold or ramp as its end state; under PB12-F a Hue Scene recall refused while one of its lamps is held) and `src/hue_light/driver.lua` (`send_light` for a light and a zone light, and the Last Action of PB6b) |
-| **G** fakes and the box's rules | `docs/syncbox-behaviour.md` (SB130 to SB137 below, SB39 verified, SB74 and SB125 amended), `tests/helpers/fake_syncbox.lua`, `tools/fakebox/model.py` (also an option `reset_behavior` that puts `behavior` back to the defaults at a `firmware` event, for AC66), `tests/fixtures/hue_syncbox.lua`, `hue_syncbox.json`, `syncbox_scenarios.json`, `docs/fakebox-design.md` (its event list), `tests/spec/fake_syncbox_spec.lua`, `syncbox_scenarios_spec.lua`, `syncbox_fixtures_json_spec.lua`, `tools/tests/test_fakebox_model.py`, `test_fakebox_scenarios.py` |
-| **H** the probe | `tools/fakebox/conformance.py` (the restore ends with the box awake and re-seated on its wired input, never asleep on another input, and every `behavior` key at its first value: `plan_restore` and `c_powersave` today put it to sleep wherever it is; steps AM2 to AM6, AM8, AM13's box half, AM20, AM22, AM23, AM24, AM25 as opt-in steps), `tools/tests/test_fakebox_conformance.py` |
-| **I** end to end and manuals | `tests/e2e/syncbox_e2e.lua` (`BR.hue_follow` stops with no `lamp_state`, as the real bridge; the fake bridge keeps each lamp's real output and its REST view apart, and a PUT to a streaming lamp changes only the view, as AF10, with an option for whether an event follows that change (N1, both runs); "no PUT ever asks for power save" replaces the bad-pair check; scenarios for the put-back with nothing asked, a Control4 command and a Hue change during the sync, Goodnight, a scene as the sync ends, the re-seat, the button put-back, a setting turned back on, an auto-sync stopped), `tools/e2e_syncbox.sh` if needed, `src/hue_syncbox/www/documentation.html`, `src/hue_bridge/www/documentation.html`, `src/hue_light/www/documentation.html` (a command to a syncing lamp), `docs/composer-checklist.md` (section V), `CHANGELOG.md`, `README.md` (its power-save line); runs `tools/check_doc_tabs.py`; starts after B to G land |
-| **Coordinator** | this file; `src/hue_syncbox/driver.lua` (also the settings write's place in `route.on_read`, Forget Pairing's put-back, `OnDriverRemovedFromProject` and `OnDriverDestroyed` sparing its `final` request, Control4's last word in `tko.set`, `p:set_idle`), `src/hue_syncbox/driver.xml` (Power Save's description, the When Sync Ends By Itself help text for `Leave it`), `src/hue_bridge/driver.lua`, `src/hue_bridge/driver.xml` (After A Sync Ends help text), `src/hue_light/driver.lua` (F's snippet), `tests/spec/syncbox_driver_spec.lua`, `tests/spec/light_driver_spec.lua`, `tests/fixtures/ledger.lua`, `tools/build.sh` (no change expected), `CLAUDE.md`, `docs/README.md` (the index), `docs/status.md`, and the amendments of 2.6 in `docs/hdmi-sync-contracts.md`, `hdmi-sync-design.md`, `hdmi-sync-stage4-design.md`, `edge-cases-syncbox.md`, `syncbox-resync-design.md`, `syncbox-wirings-research.md`, `hdmi-sync-stage1-design.md`, `lights-design.md`, `zone-light-design.md`, `entertainment-areas-research.md`, `c4-lighting-guidelines.md`; the VM scripts of AM14, AM15, AM16 and AM26 (never shipped); integration |
+| **G** fakes and the box's rules | `docs/syncbox-behaviour.md` (SB130 to SB140 below, SB34 and SB39 verified, SB74 and SB125 amended), `tests/helpers/fake_syncbox.lua`, `tools/fakebox/model.py` (also an option `reset_behavior` that puts `behavior` back to the defaults at a `firmware` event, for AC66; the `stuck_input` option cured by a sleep and wake on B, and a re-seat that heals as the option `reseat_heals` says), `tests/fixtures/hue_syncbox.lua`, `hue_syncbox.json`, `syncbox_scenarios.json`, `docs/fakebox-design.md` (its event list), `tests/spec/fake_syncbox_spec.lua`, `syncbox_scenarios_spec.lua`, `syncbox_fixtures_json_spec.lua`, `tools/tests/test_fakebox_model.py`, `test_fakebox_scenarios.py` |
+| **H** the probe | `tools/fakebox/conformance.py` (the restore ends with the box awake on its wired input with a picture, by the cure's sleep and wake there when it has none (AF20), never asleep on another input, and every `behavior` key at its first value: `plan_restore` and `c_powersave` today put it to sleep wherever it is; steps AM6, AM8, AM13's box half, AM24, AM25, AM30, AM31, AM32 as opt-in steps; AM2 to AM5, AM20, AM22's first half and AM23 ran on 2026-12-04 from one-off VM scripts and need no step), `tools/tests/test_fakebox_conformance.py` |
+| **I** end to end and manuals | `tests/e2e/syncbox_e2e.lua` (`BR.hue_follow` stops with no `lamp_state`, as the real bridge; the fake bridge keeps each lamp's real output and its REST view apart, and a PUT to a streaming lamp changes only the view, as AF10, with an option for whether an event follows that change (N1, both runs); "no PUT asks for power save but the cure's sleep, each followed by its wake" replaces the bad-pair check; scenarios for the put-back with nothing asked, a Control4 command and a Hue change during the sync, Goodnight, a scene as the sync ends, the cure on a stuck start (no lamp put back, no Sync Interrupted, no Power Save or Sync Ready event, the cure 10 s after an at-risk start) and Room Off during it (the wake alone on a second output, none in line), a brightness press folded into it, its start lost (one guard resume, then the put-back), the re-seat under `seat.REMEDY = "reseat"`, the button put-back, a setting turned back on, an auto-sync stopped), `tools/e2e_syncbox.sh` if needed, `src/hue_syncbox/www/documentation.html`, `src/hue_bridge/www/documentation.html`, `src/hue_light/www/documentation.html` (a command to a syncing lamp), `docs/composer-checklist.md` (section V), `CHANGELOG.md`, `README.md` (its power-save line); runs `tools/check_doc_tabs.py`; starts after B to G land |
+| **Coordinator** | this file; `src/hue_syncbox/driver.lua` (also the settings write's place in `route.on_read`, Forget Pairing's put-back, `OnDriverRemovedFromProject` and `OnDriverDestroyed` sparing its `final` request, Control4's last word in `tko.set`, `tko.set`'s cancel of a keep-awake wake not yet out and its hand-off to `s:fold` inside a cure window (7.5), `p:set_idle`, the bridge link's `keeping` true while the guard keeps or a cure window runs, the seat module's view composed over the guard's, the Sync Box Settings choices of the cure and the cure watch), `src/hue_syncbox/driver.xml` (Power Save's description, the When Sync Ends By Itself help text for `Leave it`), `src/hue_bridge/driver.lua`, `src/hue_bridge/driver.xml` (After A Sync Ends help text), `src/hue_light/driver.lua` (F's snippet), `tests/spec/syncbox_driver_spec.lua`, `tests/spec/light_driver_spec.lua`, `tests/fixtures/ledger.lua`, `tools/build.sh` (no change expected), `CLAUDE.md`, `docs/README.md` (the index), `docs/status.md`, and the amendments of 2.6 in `docs/hdmi-sync-contracts.md`, `hdmi-sync-design.md`, `hdmi-sync-stage4-design.md`, `edge-cases-syncbox.md`, `syncbox-resync-design.md`, `syncbox-wirings-research.md`, `hdmi-sync-stage1-design.md`, `lights-design.md`, `zone-light-design.md`, `entertainment-areas-research.md`, `c4-lighting-guidelines.md`; the VM scripts of AM14, AM15, AM16 and AM26 (never shipped); integration |
 
 Briefs are self-contained: the paths of this file and the documents it builds
 on, the signatures of 16.2, the specs of 16.3 each agent owns, the facts of
-1.2, the owner's answers of 2.1 with the readings R3 to R6 and the nearest
+1.2, the owner's answers of 2.1 with the readings R3 to R7 and the nearest
 behaviours N1 to N7 of 2.2, and for C, E, F
 and I the instruction to read the Control4 sources of section 12. `driver.lua` stays within the limits of
 [`driver-locals-design.md`](driver-locals-design.md): the machines live in
@@ -1979,7 +2477,7 @@ a = awake.new{ now, after, log, persist_get, persist_set,
                wiring,       -- () -> "in_line" | "behind_receiver" | "second_output"
                room,         -- () -> "off" | "on" | "bypass" | "unknown": Control4's room for
                              --    this box (bypass: on, watching a source that skips the box)
-               seat,         -- the seat module (before_wake)
+               seat,         -- the seat module (window: keep-awake stays out of a cure, 4.3, 7.6)
                soon,         -- (why) -> p:soon: the confirming reads of 4.4 and 4.7 (4.8)
                notify }      -- (what, ...): "say", text, attention; "status"
 a:observe(model)             -- every good read, after the guard and the seat
@@ -1991,6 +2489,7 @@ a:room_off()                 -- Control4's Room Off (for the cec_usb window and 
 a:status() -> { state, class, reason, attention, offer, wakes_hour, last, next_ms }
                              -- state: "awake" | "waking" | "held" | "gated" | "backed_off"
                              --        | "unknown"  (no "ordered", "yielded" or "gave_up": AQ2)
+                             -- class adds "cure" (4.4): never counted in wakes_hour
 a:reset(why)                 -- Forget Pairing, a new box, refused, wiring change
 awake.C = { SILENCE_MS = 20000, CONTACT_GAP_MS = 10000, FIRMWARE_SETTLE_MS = 120000,
             OUTSIDE_SETTLE_MS = 10000, CEC_WINDOW_MS = 60000,
@@ -2006,11 +2505,17 @@ p:set_idle(flag)             -- the at-rest cadence (4.8); ignored while hurried
 
 -- syncbox/seat.lua (C)
 s = seat.new{ now, after, log, persist_get, persist_set, box_id,
-              send,          -- (fields, tag, cb) -> through tko.set; tags { kind = "reseat",
-                             --    step = "away" | "back" }, { kind = "input_fix" } and
-                             --    { kind = "plan_stop" }
-              cancel,        -- (kind) -> cancels its own queued writes
-              hurry,         -- (ms or nil) -> poller:hurry, at most RESEAT_WAIT_MS
+              send,          -- (fields, tag, cb) -> through tko.set; tags { kind = "cure",
+                             --    step = "seat" | "sleep" | "wake" | "start" }, { kind =
+                             --    "reseat", step = "away" | "back" }, { kind = "input_fix" }
+                             --    and { kind = "plan_stop" }
+              cancel,        -- (kind) -> cancels its own queued writes (never a cure's wake
+                             --    once its sleep is out, 7.4)
+              hurry,         -- (ms or nil) -> poller:hurry, at most a cure's window and wait
+                             --    (35 s) or RESEAT_WAIT_MS
+              gated,         -- () -> true while gates 4 to 6 of 4.5 hold (a Control4 write
+                             --    waiting, a take-over, a firmware action or build change,
+                             --    overheating, undervolt): no cure starts (7.4)
               wiring,
               target,        -- () -> n or nil, why: the input Control4 last selected (in a
                              --    session until the route changes; at rest until the next Room
@@ -2018,7 +2523,8 @@ s = seat.new{ now, after, log, persist_get, persist_set, box_id,
               bound,         -- () -> { [n] = true }: the inputs with a Composer connection
               watching,      -- () -> "start" | "watching" | "rest" | "off" | "unknown": a session
                              --    through the box (start: no picture yet on this route); unknown
-                             --    after a restart before Director routes (W23)
+                             --    after a restart before Director routes (W23); in the display
+                             --    wirings "off" or "rest" during a cure's sleep means no wake (R5)
               plan,          -- () -> "sync" | "no_sync" | "off" | "unknown": Control4's plan, "off"
                              --    and "no_sync" only when positively known (8.4); behind a
                              --    receiver from the room's state (a Listen session is "sync")
@@ -2032,30 +2538,55 @@ s = seat.new{ now, after, log, persist_get, persist_set, box_id,
 s:contact()                  -- driver start or a contact after a silence: the next two contact
                              --    reads (4.7) are the baseline, never a move or a start (N7)
 s:observe(model)             -- every good read, after the guard
-s:at_risk(n) -> true | false -- 5.3
+s:at_risk(n) -> true | false -- 5.3: no picture on n since the wake, and n differs from slept_on
+                             --    or a read since the wake showed another input
+s:slept_on() -> n | nil      -- the seat record (5.3): the input of the last awake read before
+                             --    the last sleep; persisted per box id with awake_on, the input
+                             --    of the last awake read (written when it changes)
 s:start_plan(fields, model) -> fields, after   -- the pre-flight's hook: the start's fields
-                             --    (SR1 may split them) and "reseat" when SR0 re-seats after landing
-s:before_wake(model, go)     -- keep-awake's hook: go() at once, or after SR1's selection showed,
-                             --    never more than 8 s later; at rest SR1 selects only on a
-                             --    receiver's second output with a room followed (R4, 4.3)
-s:reseat_now(n, done)        -- the offered click
-s:window() -> { away, back, until_ms } | nil    -- the guard's rung 2 and gate 4 (7.6); the
-                             --    put-back ignores a move inside it (7.6, 8.2)
-s:view(model) -> model       -- HDMI_INPUT held at the target during a re-seat
+                             --    and after = "cure" when SR0 cures after landing; under SR3
+                             --    the fields shrink to the wake (or nothing) and after = "seat"
+s:remedy_now(n, done)        -- the offered click: the cure (or the re-seat under REMEDY "reseat");
+                             --    a Control4 start-type intent (the driver sets the last word, 8.4)
+s:fold(fields, tag, cb) -> true | false   -- tko.set, for a Control4 write inside a cure window:
+                             --    true when it names only the wake, levels or a sync mode and is
+                             --    folded into the cure's start (cb answered when it lands); false
+                             --    for anything else, which goes to the queue and aborts (7.4)
+s:window() -> { kind = "cure" | "reseat" | "input_fix", input, away, back, until_ms } | nil
+                             -- the guard (rung 0 and the silent hold for a cure, rung 2 and
+                             --    gate 4 for a re-seat), keep-awake, the put-back, the plan stop
+                             --    and the driver's keeping read it (7.6, section 9)
+s:view(model) -> model       -- HDMI_INPUT held at the target during a re-seat; POWER "on",
+                             --    the sync on in its mode and HDMI_INPUT held during a cure (7.5)
 s:selected(n)                -- a Control4 input selection (8.2's target); ends a fight hold
-s:status() -> { dark, dark_since, reseating, tries, at_risk, note, attention, offers,
-                fixes, fight_held, plan_stopped }
--- removed from the first draft: s:switch_back (AQ3: no click, the put-back is automatic)
+s:status() -> { dark, dark_since, remedy, curing, reseating, tries, at_risk, note, attention,
+                offers, fixes, fight_held, plan_stopped, cure_watch, seat_pending }
+                             -- seat_pending: SR4 will follow (Ready waits for its close, 5.5)
+-- removed from the first draft: s:switch_back (AQ3: no click, the put-back is automatic);
+-- removed 2026-12-04: s:before_wake (SR1 withdrawn, 4.3), s:reseat_now (now s:remedy_now)
 s:reset(why)
-seat.RECIPE = "SR0"
+seat.RECIPE = "SR0"          -- or "SR3" (5.3; AM30)
+seat.SEAT_AT_REST = false    -- true: SR4 (5.3; AM6, AM30)
+seat.REMEDY = "cure"         -- or "reseat", the alternative of R7 (7.4)
 seat.C = { NO_PICTURE_MS = 20000, NO_PICTURE_AT_RISK_MS = 10000, NO_PICTURE_READS = 5,
-           RESEAT_AWAY_MS = 3000, RESEAT_WAIT_MS = 15000, RESEAT_TRIES = 2,
-           RESEAT_GAP_MS = 30000, RESEAT_BUDGET = 6, RESEAT_BUDGET_WINDOW_MS = 3600000,
+           CURE_SLEEP_MS = 3000, CURE_STEP_MS = 5000, CURE_START_MS = 2000,
+           CURE_WAIT_MS = 15000, CURE_WINDOW_MS = 20000, CURE_SINK_MS = 15000,
+           RESEAT_AWAY_MS = 1000, RESEAT_WAIT_MS = 15000,
+           REMEDY_TRIES = 2, REMEDY_GAP_MS = 30000, REMEDY_BUDGET = 6,
+           REMEDY_BUDGET_WINDOW_MS = 3600000,
            INPUT_CONFIRM_MS = 1000, FIGHT_MAX = 3, FIGHT_WINDOW_MS = 60000,
            PLAN_STOP_CONFIRM_MS = 1000,
-           HURRY_MS = 1000, BEFORE_WAKE_MAX_MS = 8000 }
+           HURRY_MS = 1000 }
 -- removed from the first draft: INPUT_SETTLE_MS, INPUT_FIX_BUDGET, INPUT_FIX_WINDOW_MS (AQ3);
--- PLAN_STOP_GRACE_MS (8.4 reads Control4's last word, not a grace)
+-- PLAN_STOP_GRACE_MS (8.4 reads Control4's last word, not a grace); removed 2026-12-04:
+-- BEFORE_WAKE_MAX_MS (SR1), RESEAT_TRIES, RESEAT_GAP_MS, RESEAT_BUDGET and
+-- RESEAT_BUDGET_WINDOW_MS (now REMEDY_*, shared by the cure and the re-seat)
+
+-- syncbox/queue.lua (D)
+q:set(fields, tag, cb, { alone = true })   -- sent in a PUT of its own, never merged; a write set
+                             --    while it waits or is out is held until the first read after its
+                             --    answer (whatever that read shows), then goes as usual (AR2): the
+                             --    keep-awake wake and the cure's wake
 
 -- syncbox/state.lua (D): model.awake (4.1); model.picture = true | false | nil (specs not
 -- "no signal" and videoSyncSupported true | specs "no signal" and the flag not true | no specs);
@@ -2063,8 +2594,14 @@ seat.C = { NO_PICTURE_MS = 20000, NO_PICTURE_AT_RISK_MS = 10000, NO_PICTURE_READ
 
 -- syncbox/guard.lua (D)
 guard.new{ ..., constants = { LINK_GRACE_MS = 20000 }, seat_window = function() end }
--- tag kinds keep_awake, reseat, input_fix, plan_stop: ignored by written and landed;
+-- tag kinds keep_awake, cure, reseat, input_fix, plan_stop: ignored by written and landed;
 -- origin "driver"
+-- a seat_window() of kind "cure": no power release, the stop held silently (no event, no
+-- SYNC_INTERRUPTED, keeping true, the view held), no resume, no count; the sync's return an
+-- uncounted heal; a window that closes with no sync: HOLD_MS counted from the cure's sleep, a
+-- stop with evidence "cure" (Sync Interrupted), one resume at once from the first awake read
+-- (rung 0 off until then, at most CURE_WAIT_MS), SUSPENDED and keeping false if it does not land
+-- (section 9)
 g:adopt("input_fix")         -- accepted in every wiring when wanted() names the box's source
                              --    and the box still syncs (else the seat's resume, 8.2)
 -- the budget: a confirmed resume is taken off try_times; a failed try stays (section 9)
@@ -2094,8 +2631,9 @@ programming.CONDITIONALS: { name = "BOOL_SYNC_READY", label = "Sync Ready", kind
                             var = "SYNC_READY" }
 programming.COMMANDS: ... "Get Ready" appended; "Power Save" kept in its place, refused:
                        -- it sends nothing and says so (3.4)
-programming.TEXT.power_save = { no = "Not done: %s stays awake; the driver no longer puts it in power save (#602)" }
-p:ready(flag)                -- the driver's settled Ready (5.5): variable first, then the event
+programming.TEXT.power_save = { no = "Not done: %s stays awake; the driver no longer lets it rest in power save (#602)" }
+p:ready(flag)                -- the driver's settled Ready (5.5), from the seat module's view inside
+                             --    a cure window: variable first, then the event
 deps.started(origin), deps.get_ready(done), deps.selected(n)
 -- removed from the first draft: deps.ordered() (AQ2)
 
@@ -2127,8 +2665,9 @@ c:put(path, body, cb, { final = true })   -- cancels the request in flight and t
 -- removed: OFFER_LET, OFFER_RESTORE and their labels ("Let Control4 choose inputs",
 -- "Restore the box's input switching"); its record KEY is read once at load by own.lua for
 -- the migration (4.9), then deleted. Kept: the wiring offer, OFFER_WIRING_RESTORE, OFFER_RESUME.
-choices also list, from deps: "Re-seat HDMI n now" (seat), "Wake the box while the room is off
-again" (awake's sink latch)
+choices also list, from deps: "Wake the box again on HDMI n now" (seat's cure; "Re-seat HDMI n
+now" under REMEDY "reseat"), "Repair a sync with no picture by itself again" (seat's cure
+watch, 7.2), "Wake the box while the room is off again" (awake's sink latch)
 -- removed from the first draft: offers.AWAKE and "Switch the box back to HDMI n" (8.2 does it)
 
 -- hue_bridge/bridge/entertainment.lua (F)
@@ -2148,7 +2687,11 @@ e:body(rid) -> fields        -- PB1's last word: the lights model under any PUT 
 -- the normalised light gains gradient (its points) and effect, read only; HUE_STATE unchanged
 
 -- hue_syncbox/driver.lua (coordinator)
--- tko.set keeps st.c4_word = "start" | "stop" | nil beside st.own_start (8.4)
+-- tko.set keeps st.c4_word = "start" | "stop" | nil beside st.own_start (8.4); cancels a
+-- keep_awake write not yet out for a Control4 write; inside a cure window offers a Control4
+-- write to seat:fold first (7.5, 7.4 step 10)
+-- the bridge link's keeping = guard:status().keeping or a seat:window() of kind "cure" (7.6)
+-- the programming view = seat:view(guard's view of the model) (7.5)
 ```
 
 Every entry is pcall-wrapped by the driver: a failure logs, falls back to
@@ -2170,11 +2713,20 @@ today's behaviour, and never breaks a read or a write.
   hold and the `cec_usb` hold in the display wirings, until the next
   start-type intent, none on a second output; the poller's 60 s idle
   cadence, awake or asleep, its 5 s window after any write, and the
-  confirming reads asked through `soon`.
+  confirming reads asked through `soon`; the wake sent `alone` and
+  cancelled by a Control4 write set before it goes out; inside a cure
+  window nothing is written and no class is counted, and a box still asleep
+  at the first read after it is woken at once (class `cure`), outside the
+  budget, through gate 5, and in the display wirings held as a `cec_usb`
+  sleep after a Room Off inside the window and under the bypass hold, none
+  of it on a second output.
 - **B:** Room Off sends `{syncActive=false}` in each wiring and `OFF` once
-  landed; no code path sends `mode=powersave`, `hdmiActive=false` or
-  `toggleHdmiActive`; a start from rest waits for a fresh read, zapping does
-  not; the start's fields pass through `start_plan`; behind a receiver a
+  landed; no code path of `av.lua` or `follow.lua` sends `mode=powersave`,
+  `hdmiActive=false` or `toggleHdmiActive` (the cure's sleep is `seat.lua`'s
+  alone); a start from rest waits for a fresh read, zapping does
+  not; the start's fields pass through `start_plan`, Listen's behind a
+  receiver included (a music start into an at-risk input, AC113); a wake
+  start on the input the box slept on carries no `hdmiSource`; behind a receiver a
   source change and Resume Sync Now name Control4's input; `session()`
   reports `unknown` after a restart until Director routes, `off` only after
   a Control4 `OFF` or an off room, and `selected` follows every Control4
@@ -2182,10 +2734,33 @@ today's behaviour, and never breaks a read or a write.
   room that listens is a session with plan `sync` after `OFF` and after the
   source leaves the box, its target the receiver's connection.
 - **C:** each clause of 6.1 and each row of 6.3; the debounce and the
-  at-risk bound; the seat record across a wake on another input, a picture,
-  a sleep, a restart; SR0 on a second output re-seats once after landing;
-  the away input rules (unplugged unbound only; never a connected input); the
-  back write after Room Off; the bounds (2 tries, 6 an hour); the input
+  at-risk bound; the seat record: `slept_on` from the last awake read, an
+  input selected while asleep not counted, switching to B (once, twice,
+  away and back) not ending the risk, a box that woke on B, left it and
+  came back at risk, a picture on B, the next sleep or a cure on B ending
+  it, across a restart (`awake_on` persisted; the asleep read's input only
+  with no record); SR0 cures at the at-risk bound (10 s) in every wiring,
+  in the display wirings with the output linked; the cure's steps in order
+  (the input if needed, the sleep, a read that shows it asleep, 3 s, the
+  wake alone in an `alone` PUT, a read that shows it awake, 2 s, the start
+  `{mode, syncActive}` plus only the levels that differ and no
+  `hdmiSource`), the wake at `CURE_STEP_MS` with no asleep read, the window
+  from the sleep to the sync's return or 20 s, the gates (SR3 and SR4 with
+  the guard not armed), the aborts (Room Off, a leaving source, a Follow
+  Room change, a Control4 input write or stop: no start; a sleep not yet
+  out cancelled; the wake sent alone once the sleep is out, the Control4
+  write after one read; in the display wirings no wake after Room Off or a
+  leaving source), the folds (`fold`: a level, mode or Wake write into the
+  start, no abort, its callback at the start's landing), a firmware action
+  read before the wake ending the try, a read of another input after the
+  wake, the second try only on `REMEDY_GAP_MS`, the cure watch latching
+  after 15 s with the output not linked and its click; `remedy_now`, which
+  the driver records as a start-type intent; SR3 (its start the plan's
+  own) and SR4 (success at an awake read on B, no second try, the view's
+  sync off, `seat_pending` until its close) behind their constants; under `REMEDY = "reseat"` the away input rules (unplugged
+  unbound only; never a connected input) and the back write after Room
+  Off; the bounds (2 tries, 6 an hour, either remedy); the view held
+  through a cure (no event, Ready unmoved); the input
   put-back during a session from an unplugged, a plugged, a linked and a
   connected input alike, after one confirming read, in each wiring; never
   inside the seat window or while a Control4 input write is out; programming's
@@ -2204,15 +2779,25 @@ today's behaviour, and never breaks a read or a write.
   under `Leave it`, a Listen sync behind a receiver after `OFF`; HSB3
   reports only; the view holds `HDMI_INPUT`.
 - **D:** the guard fix's four cases (section 9); `seat_window` accepted by
-  rung 2; the four tag kinds ignored by `written` and `landed`; a resync
+  rung 2 for a re-seat; a cure's window: no `power` release, the stop held
+  silently with no Sync Interrupted and `keeping` true, no resume, no count
+  in the storm or the budget, the sync's return an uncounted heal, a
+  window closing with no sync a stop with evidence `cure` with `HOLD_MS`
+  counted from the sleep (Sync Interrupted, one resume at once, rung 0 off
+  for a box still asleep until it wakes or `CURE_WAIT_MS`, SUSPENDED and
+  `keeping` false when the resume does not land); the queue's `alone`
+  write (never merged; a write set meanwhile held until the first read
+  after its answer); the five tag kinds ignored by `written` and `landed`; a resync
   with `linkAutoSync` 0 resumed by the guard; seven resyncs in ten minutes,
   each resumed and confirmed, all resumed; seven failed tries in ten minutes
   release `budget`; under `Leave it` a resync ends the sync; `g:adopt`
   refuses a box that no longer syncs; `model.awake` and `model.picture` for
   every combination; the `device` fields read.
 - **E:** variable 11 appended and volatile; events 16 and 17 only on a
-  settled change, never at the baseline; Get Ready wakes and selects, starts
-  no sync; Power Save sends nothing and says so; `own.lua`: the first write
+  settled change, never at the baseline, and not for a cure; Get Ready
+  wakes and selects, starts no sync, and under `SEAT_AT_REST` raises Ready
+  only after SR4's window; Power Save sends nothing and says so (`lets it
+  rest`); `own.lua`: the first write
   turns off only the keys present and not 0, in one PUT, after two reads;
   nothing on, nothing sent; the record written once before the first PUT,
   never replaced (a re-assertion, a firmware reset); a key back on written
@@ -2244,10 +2829,13 @@ today's behaviour, and never breaks a read or a write.
   stream; under As Hue decides a command to a streaming lamp is refused as
   today; with `KEEP_COMMANDS` (PB12-F) a refused command is kept and merged
   over the view at the put-back.
-- **G:** the fakes gain SB130 to SB137 and the options `stuck_input`
+- **G:** the fakes gain SB130 to SB140 and the options `stuck_input`
   (SB132), set per scenario, off by default, on in the house's second-output
-  scenarios, and `reset_behavior` (AC66); scenarios for the stuck start, the
-  re-seat, the button, the idle timer at 1 minute, the Hue-app off, a
+  scenarios, cured by a sleep and wake on B (SB138), `reseat_heals` (SB133:
+  `true` or `false` per scenario), and `reset_behavior` (AC66); scenarios for
+  the stuck start by each route of AF18, the cure, the re-seat that heals
+  and the one that does not, a selection while asleep, the button, the idle
+  timer at 1 minute, the Hue-app off, a
   setting turned back on, a firmware event that resets `behavior`, and a
   per-input partial `behavior` PUT (merged, as 4.9 assumes).
 - **Coordinator:** the driver spec: both rows gone; Room Off in each wiring;
@@ -2256,50 +2844,79 @@ today's behaviour, and never breaks a read or a write.
   goes; `OnDriverRemovedFromProject` sends the blind restore and
   `OnDriverDestroyed` does not cancel it, a read in flight or not; Power
   Save refused; Status and Last Action texts of 4.10, 6.4, 8.2 and 8.4;
-  Ready settled; `tko.set` exemptions for the four tag kinds, and Control4's
+  Ready settled; `tko.set` exemptions for the five tag kinds, and Control4's
   last word (`start` after each start-type write named in 8.4, `stop` after
   a stop, Room Off or a route to a no-sync plan, untouched by an input-only
-  write or a driver tag); `p:set_idle` per 4.8; a driver built with the
-  fakes never sends power save. The bridge driver spec: a held lamp's hold
+  write or a driver tag, the cure's start included); `p:set_idle` per 4.8;
+  `keeping` true to the bridge through a cure window, with and without a
+  guard intent; the programming view through a cure (no event 1 to 3, 9,
+  10, 13, 14, 16, 17, `SYNC_READY` unmoved); `tko.set` cancelling a
+  keep-awake wake not yet out and handing a level write inside a cure
+  window to `s:fold`; the click setting the last word to `start`; a driver
+  built with the fakes sends power save only as a cure's sleep, each
+  followed by its wake (or, in the display wirings after Room Off inside
+  the cure, by the next start's), and never a wake in one PUT with
+  `hdmiSource` or a start. The bridge driver spec: a held lamp's hold
   goes as one state PUT at the stop's level, no `dimming_delta`. The light
   driver spec: with `stream_keeps` true a command to a syncing lamp, and to
   a zone light whose lamps all stream, is sent and Last Action reads `Kept
   for after the sync ...`; with false it is refused as today.
 
 New rules for [`syncbox-behaviour.md`](syncbox-behaviour.md) (agent G), each
-[verified: house #598] on one HSB2, firmware 3.6.0, on a receiver's second
-output:
+[verified: house #598] or [verified: house #602] on one HSB2, firmware
+3.6.0, on a receiver's second output (rewritten 2026-12-04 where the night's
+runs changed them):
 
 - **SB130** With no signal on the selected input, `contentSpecs` reads `0 x
   0 @ 0 - SDR` and `videoSyncSupported` false (AF4).
 - **SB131** The picture's fields come first; `linked` follows 2.7 to 5.9 s
   later (AF5).
-- **SB132** After a wake from power save on input A, the first selection of
-  input B (in the wake PUT, 2.5 s or 20 s later) stays `plugged` with SB130's
-  values while the box syncs and streams; the same input again, `hdmiActive`
-  again, or `syncActive` off and on change nothing. Scope as U2: a fake
-  option, not a rule of every box.
-- **SB133** Another input for 3 s and back links B in 4.4 to 6.8 s, the sync
-  and the area unchanged.
-- **SB134** A box that has switched since its last wake links an input
-  change at once (1.1 s, or within one read while syncing).
-- **SB135** A wake on the input with the source gives a picture in 2.4 to
-  6.5 s.
+- **SB132** After a sleep while awake on input A, a selection of input B by
+  any route (in the wake PUT, 2.5 s or 20 s after the wake, while asleep
+  before it, as the second switch after the wake, or followed at once by
+  another input and back) stays `plugged` with SB130's values while the box
+  syncs and streams, 16 starts of 16 (AF18); the same input again,
+  `hdmiActive` again, or `syncActive` off and on change nothing. Scope as
+  U2: a fake option, not a rule of every box.
+- **SB133** On a box stuck as SB132, another input for 1 to 4 s and back
+  gives B a picture (specs and `videoSyncSupported`) in 4.4 to 6.8 s after
+  the back write, the input still reading `plugged` then on 2026-12-04, the
+  sync and the area unchanged, 8 times in 12;
+  in the other 4 nothing links in 20 s, with no rule found (AF19). The fake
+  takes it as an option per scenario (`reseat_heals`).
+- **SB134** A box that has had a picture on an input since its last wake
+  links a change back to it at once (1.1 s, or within one read while
+  syncing).
+- **SB135** A wake on the input the box was awake on when it went to sleep,
+  the source playing, gives a picture in 2.4 to 6.5 s (AF20: 10 of 10; an
+  input selected while asleep does not count, SB140).
 - **SB136** A short press of the box's button selects the next input and
   keeps the mode.
 - **SB137** A resync is passthrough for 6 to 11 s, then the box syncs again
   by itself (with the house's auto-sync on).
-- SB39's "keeps the mode" half becomes [verified: house #598]; SB74 gains
-  "an input that never read `linked` does not end a sync"; SB125 gains the
-  fourth case, "accepted and held with no link".
+- **SB138** The cure: a box stuck as SB132 on B for 10 to 12 s, put in
+  power save, woken 3 to 4 s later by `{"hdmiActive": true}` alone and
+  started 2 to 3 s after that, each PUT alone, has a picture 2.4 s after
+  the start, 5 runs of 5 (AF20).
+- **SB139** `{"hdmiActive": true}` alone wakes a box in power save into
+  passthrough on its current input at the first read; with that input's
+  `linkAutoSync` 1 the box then syncs by itself once the input links (13 s
+  after the wake; AF16).
+- **SB140** `hdmiSource` sent in power save answers 200; the source reads the
+  new input and the box stays asleep (AF17).
+- SB34 becomes [verified: house #602] (AF16); SB39's "keeps the mode" half
+  becomes [verified: house #598] and its unverified half (a selection in
+  power save sticks without waking the box) [verified: house #602] (AF17);
+  SB74 gains "an input that never read `linked` does not end a sync"; SB125
+  gains the fourth case, "accepted and held with no link".
 
 ### 16.4 Documents to update
 
 - The amendments of 2.6, each a dated pointer to this file (coordinator).
 - `docs/hdmi-sync-contracts.md`: C1.4 (the two rows gone; the Firmware row's
   text; the Input Switching row's `Kept off by Control4`), C1.5 (Sync Box
-  Settings: the two input-switching choices gone, the re-seat and the sink
-  latch choices added; Forget Pairing puts the box's own values back before
+  Settings: the two input-switching choices gone, the cure's (or the
+  re-seat's), the cure watch's and the sink latch's choices added; Forget Pairing puts the box's own values back before
   it deletes the registration), C1.6 (Get Ready; Power Save refused), C1.7
   (events 16 and 17), C1.8 (the conditional), C1.9 (the eleventh variable),
   C2 (the cadence of 4.8 in place of its Polling line; `behavior` written by
@@ -2315,7 +2932,7 @@ output:
   at 4.9 (the box's own settings kept off by the driver).
 - `docs/syncbox-behaviour.md` (agent G): SB63 and SB121's notes point at
   AC65 and AC66; the partial per-input object of SB60 marked [assumed until
-  AM25].
+  AM25]; SB130 to SB140 and the verified halves above.
 - `docs/c4-lighting-guidelines.md`: the notes of section 12.
 - `docs/composer-checklist.md` section V (agent I): the rows gone, Room Off
   leaves the box awake, the two input-switching choices gone, the new
@@ -2326,20 +2943,29 @@ output:
   power-save line).
 - **The #603 contract** (`docs/syncbox-levels-design.md`, on
   `design/syncbox-levels-603`, not this branch; its writer, briefed by the
-  coordinator) is stale against this revision in four places: its tag
-  table lists "#602's three" kinds, now four with `plan_stop` (7.5); it
-  counts Power Save as a Control4 stop, which is now refused (3.4); its 3.7
-  says the wake is the only write at start, and the settings write rides the
-  same reads (4.7); its 3.5 relies on the box's own restart of a sync after
-  a resync (its LF8) and on the box's auto-sync (its line 179), which is now
-  kept off (4.9, section 9). It also reads the plan stop's test (Control4's
-  last word, 8.4) and the 60 s cadence at rest (4.8).
+  coordinator) is stale against this revision in five places: its tag
+  table lists "#602's three" kinds, now five with `cure` and `plan_stop`
+  (7.5); it counts Power Save as a Control4 stop, which is now refused
+  (3.4); its 3.7 says the wake is the only write at start, and the settings
+  write rides the same reads (4.7); its 3.5 relies on the box's own restart
+  of a sync after a resync (its LF8) and on the box's auto-sync (its line
+  179), which is now kept off (4.9, section 9); and the cure stops and
+  starts a sync for a few seconds inside a window the levels must ignore,
+  its start carrying the levels the box had, and a Control4 level write
+  (the Sync Intensity button, a brightness change) in those seconds is
+  folded into that start rather than sent (7.4 step 10, 7.6). It also reads the
+  plan stop's test (Control4's last word, 8.4), the 60 s cadence at rest
+  (4.8), and its LM1, measured on 2026-12-04 (AF21).
 - The Documentation tabs (agent I): on the box, rest awake, keep-awake and
   its texts, the box's own automations kept off by the driver and put back by
   Forget Pairing (Forget Pairing before deleting the device), Power Save
   refused, Ready and the dealer's gate (and that a Navigator pick cannot be
-  held), the no-picture texts and the re-seat, the input put-back during a
-  film (a person's pick on the box is undone), the plan stop (a Control4
+  held), the no-picture texts and the cure (a few seconds of power save on
+  the wired input after 10 or 20 s with no picture, never left asleep but
+  where Room Off in line or behind a receiver comes during it; the cure
+  watch in those wirings and what it cannot see; a press during it kept for
+  the repaired sync), the input put-back during a film (a person's pick on the box is
+  undone), the plan stop (a Control4
   start is never stopped), `Leave it` after #602, Follow Room None keeping
   the box's auto-sync, the LED; on the bridge, the put-back rules (the last
   word), As Hue decides; on the light, a command to a syncing lamp is kept
@@ -2354,9 +2980,9 @@ of 2026-12-04:
 
 ```markdown
 - The Hue Sync Box now rests awake in every wiring and Control4 runs it:
-  Room Off stops syncing and keeps the picture, and the driver never puts
-  the box in power save (a box woken from power save on another input could
-  sync with no picture). The At Room Off and When The Source Leaves The Box
+  Room Off stops syncing and keeps the picture, and the box no longer rests
+  in power save (a box woken from power save on another input could sync
+  with no picture). The At Room Off and When The Source Leaves The Box
   properties are gone; an install that had Power save selected now stops
   syncing at Room Off. Once the box is paired the driver turns its own
   automations off and keeps them off for as long as the box is in the
@@ -2379,13 +3005,24 @@ of 2026-12-04:
   auto-sync. At rest the box is read once a minute, and at once on the Hue
   Bridge's word that a sync started or stopped. Before a sync starts the
   driver checks the box (awake,
-  on the input Control4 connects) and fixes what is off; it cannot hold back
+  on the input Control4 connects) and fixes what is off, before the start
+  where it can and by the repair below where it cannot; it cannot hold back
   the receiver or the TV, so programming gets a Sync Ready variable, Sync
   Ready and Sync Not Ready events, a Sync Ready conditional and a Get Ready
   command for scenes that want to wait. A sync with no picture now shows on
-  Status, and the driver re-seats the input (another input for 3 seconds,
-  then back) within limits. The Resume Guard no longer takes a stop for an
-  HDMI resync when the sync never had a picture. With After A Sync Ends =
+  Status, and the driver repairs it by putting the box in power save for a
+  few seconds on the wired input and waking it there, the one power save it
+  still sends, within limits: after 10 seconds without a picture when the
+  start followed a wake on another input, after 20 seconds otherwise. It
+  never leaves the box asleep, except in line or behind a receiver when the
+  room turns off or leaves the box during those seconds, where the box
+  wakes at the next start through it. A repair that brings the sync back
+  raises none of the sync box's Sync Interrupted, Power Save, Powered On or
+  Sync Ready events, and the Hue Bridge puts no light back during it (the
+  bridge's own Sync Stopped and Sync Started still fire, as for an HDMI
+  resync); a Sync Intensity or brightness press in those seconds is kept
+  for the repaired sync. The Resume Guard no longer
+  takes a stop for an HDMI resync when the sync never had a picture. With After A Sync Ends =
   Put the lights back, the last word now wins: a Control4 command to a lamp
   that syncs with the TV is kept by the Hue Bridge and applied when the sync
   ends, as is a change made in the Hue app or by a Hue automation, and the
@@ -2401,12 +3038,16 @@ of 2026-12-04:
 1. This contract on the branch; the PR opened with "Closes #602" at the first
    integrated commit; the `question` issue with AQ1 to AQ5 (#606, answered
    2026-12-04, the readings of AQ4 and AQ5 confirmed and LQ1 decided the
-   same day; the readings R3 to R6 and the nearest behaviours N1 to N7
-   posted there for the owner's look).
-2. **Before the code that depends on them:** AM1 to AM6, AM14, AM24 to AM26
-   (about fifteen minutes of the VM probe, a few of them with the owner for
-   the receiver and his eyes on the lamp). The build does not wait for
-   them: agent C builds SR0 first, SR1 and SR2 behind `seat.RECIPE`; agent E
+   same day; the readings R3 to R7 and the nearest behaviours N1 to N7
+   posted there for the owner's look, R7 first).
+2. **Before the code that depends on them:** AM6, AM14, AM24, AM25, AM26,
+   AM30 and AM32 (about fifteen minutes of the VM probe, a few of them with
+   the owner for the receiver and his eyes on the lamp), and AM10 before the
+   house install (5 below); AM1 to AM5, AM20,
+   AM22's first half and AM23 ran on 2026-12-04 (section 14). The build
+   does not wait for them: agent C builds SR0 with the cure first, SR3 and
+   SR4 behind `seat.RECIPE` and `seat.SEAT_AT_REST`, the re-seat behind
+   `seat.REMEDY`; agent E
    builds the per-input write as 4.9 assumes, with the whole-object fallback
    behind `own.WHOLE_INPUT`; agent F builds PB12 with PB12-F behind
    `KEEP_COMMANDS` and PB1 with the restore's GET behind `RESTORE_FETCH`.
@@ -2417,8 +3058,13 @@ of 2026-12-04:
 4. `tools/check.sh` (end to end included) and `tools/build.sh` pass; five
    packages build. A dev build goes to the house only through
    `serve_install.py` for the measurements that need the driver (AM7, AM17,
-   AM28, AM29).
-5. **Release:** a prerelease `v2.0-beta.7` with the CHANGELOG line. No
+   AM28, AM29), and AM10's cure runs from the VM probe with the owner's eyes
+   on the TV before the prerelease goes to the house.
+5. **Release:** a prerelease `v2.0-beta.7` with the CHANGELOG line. AM10
+   runs before it is installed on the house, the usual second-output case
+   of R7's automatic cure; its outcome goes into R7 for the owner, and a TV
+   that blanks or resyncs makes the cure there follow the display wirings'
+   cure watch or OFFERED only, his call, before the install. No
    `<capabilities>`, proxy or connection change, so no controller reboot
    [assumed: AM18]; the brief names what to read afterwards (the rows gone,
    the new items).
@@ -2431,8 +3077,12 @@ of 2026-12-04:
    a sync the box starts by itself with the room off is stopped, and one
    Control4 started is not; at rest the box is read once a minute; a Room On
    after the button moved the box gives a picture; a start into an input at
-   risk ends with a picture without a person (re-seat said on Last Action);
-   a dark sync shows on Status within 20 s; a Hue-app stop of a dark sync is
+   risk ends with a picture without a person, within about 20 s of the start
+   (the cure said on Last Action), and a cure that brings the sync back
+   raises none of the box's Sync Interrupted, Power Save, Powered On or Sync
+   Ready events, puts no lamp back and leaves the box awake; no wake shares
+   a PUT with an input or a start; the driver sends no other power save; a dark sync shows
+   on Status within 20 s and is cured; a Hue-app stop of a dark sync is
    released `unexplained`; every Room Off puts the lamp in its last word
    (its pre-sync state when nothing was asked; Goodnight's off; a Control4
    or Hue change made during the film); the Hue Light device shows that last
@@ -2446,15 +3096,18 @@ of 2026-12-04:
 - **Holding the receiver, the TV or the room** for the box, in any form
   (5.1).
 - **Programming events or a variable for "no picture"**, and a programming
-  command to re-seat: the offered click and the texts cover it; added later
-  if a dealer asks (additions are allowed).
-- **A dealer property "When Sync Has No Picture"**: the re-seat selects only
-  the box's own unconnected input, so the advice that driver-made selections
-  of other devices be dealer-selectable does not apply.
+  command to cure or re-seat: the offered click and the texts cover it;
+  added later if a dealer asks (additions are allowed); a command that sends
+  the cure's power save would be a sleep path from programming (AQ2).
+- **A dealer property "When Sync Has No Picture"**: the cure selects no
+  input and the re-seat only the box's own unconnected input, so the advice
+  that driver-made selections of other devices be dealer-selectable does
+  not apply; the owner's answer to R7 picks the remedy (`seat.REMEDY`).
 - **A Navigator "not ready" icon**: a capabilities change.
 - **A sleep path of any kind** (a property, a honoured Power Save, a
   schedule): refused by the owner (AQ2) until a reason "that solves a
-  problem rather than creates one" is found.
+  problem rather than creates one" is found. The cure is not one: a few
+  seconds on evidence, ended by its own wake (R7).
 - **A dealer property for the input put-back or the settings**: the owner's
   "no questions" (AQ3) and "maintained throughout the lifespan" (AQ1).
 - **`ledMode`**, `/ir`, `/presets`, the firmware actions, Bluetooth, the
@@ -2488,11 +3141,20 @@ of 2026-12-04:
 | The input outside a session (2026-12-04; the owner spoke of sessions only) | put back on a receiver's second output; nothing at rest in the display wirings (R4) | invisible on a second output; a switch at rest could reach the TV in the display wirings (AR9) |
 | Power Save redefined as "stop syncing, stay awake" (inventory D1) | rejected | a command named power save must not do something else |
 | Remove the rows, or only the item with a migration | remove the rows | one item left serves no purpose; no undocumented stored-item behaviour, no `UpdateProperty` migration |
-| The wake recipe for a box asleep elsewhere (four versions) | SR0 as shipped, SR1 and SR2 behind a constant, chosen by AM3 to AM6 | none of the proposed sequences ran; the data does not blame the wake PUT itself (the input in the PUT, 2.5 s and 20 s later all failed alike). AR2 keeps `hdmiSource` out of the keep-awake wake for AR2's own reason (a wake is a wake; SR1's selection is its own earlier PUT), not for that one |
-| `woke_elsewhere` (sleep paths) and `reseat_pending` (lifecycle) | one seat record (5.3), persisted per box id, the union of H-a and H-b | the same flag; conservative until AM4 |
+| The wake recipe for a box asleep elsewhere (four versions) | SR0 as shipped, SR1 and SR2 behind a constant, chosen by AM3 to AM6; **re-decided 2026-12-04 by AM3 to AM5: SR1 and SR2 withdrawn (measured failures), SR0's remedy the cure, SR3 and SR4 behind constants (5.3)** | then: none of the proposed sequences ran; now: every route to another input after a sleep failed (AF18), and only a wake on the input the box slept on gave the picture every time (AF20). AR2 keeps `hdmiSource` out of the keep-awake wake for AR2's own reason (a wake is a wake), and now also because a selection while asleep does not count (AF17) |
+| `woke_elsewhere` (sleep paths) and `reseat_pending` (lifecycle) | one seat record (5.3), persisted per box id, the union of H-a and H-b; **re-decided 2026-12-04: `slept_on`, the input of the last awake read before the sleep; switching does not end the risk, a picture or a sleep does** | then: the same flag, conservative until AM4; now: H-a and H-b refuted (U1) |
+| The remedy for a sync with no picture (2026-12-04): the re-seat (8 of 12), the re-seat first and the cure after, or the cure | the cure (7.4), on the no-picture verdict in every wiring (10 s after a start into an input at risk), automatic, with the cure watch in the display wirings; the re-seat behind `seat.REMEDY`; the cure's power save put to the owner as R7 | the cure never failed (10 of 10) and is quicker on expectation than a re-seat that fails one time in three; it needs no away input (HSB3, every input used) and selects no picture Control4 did not route; the owner's "no power save" was about resting, and AQ2 asked for exactly this kind of reason |
+| The cure's stop against the guard, keep-awake, the bridge's keep and the periods (2026-12-04) | one window (`seat:window()`, kind `cure`) that each reads: the guard holds silently and counts nothing, keep-awake stays out, `keeping` stays true, the periods see no stop (7.6) | a deliberate stop of a few seconds must not raise an interruption, put a lamp back, spend a budget or release a hand-set level |
+| The cure's wake and a Control4 write (review, 2026-12-04): merged in one PUT, as the queue's latest-wins would, or kept apart | apart: both wakes `alone`, a Control4 write after the first read (AR2, 7.4) | the merged PUT of a wake, an input and a start is AF18's stuck PUT; the cost is one read of delay, rarely |
+| The cure's wake after Room Off or a leaving source in the display wirings (review): sent at once, or held | held under R5 until the next start through the box (7.4 step 10) | the TV has just been sent to standby or shows another input, and the sink watch cannot latch on a cure's wake (4.6); on a second output it goes at once |
+| SR0's cure at an at-risk start (review): at once after the start lands, or at the at-risk verdict | at the verdict, 10 s on B, in every wiring (5.3) | every measured cure followed 10 to 12 s on B (AF20); a box only seconds on B is AM30's open case; AM30 may shorten it |
+| The cure watch in the display wirings (review): automatic with the watch, or OFFERED until a tester | automatic on the verdict, the watch's limit stated, the offer named as the alternative in R7 | the owner's AR12 (Control4 repairs without a click) and AR9's "reactive" are met; the limit is for his eye |
+| A window that closes with no sync (review): a fresh `HOLD_MS` from the close, or counted from the sleep | counted from the sleep: one resume at once, then SUSPENDED (7.6, section 9) | the bridge's cap counts from the area's stop, so a fresh hold would put the lamps back while the guard still meant to resume |
+| A Control4 level write during a cure (review): an abort, or folded | folded into the cure's start (7.4 step 10) | an abort left the box in passthrough with no start for the rest of the window, for a press made because the lamp looked dim |
+| The at-risk rule for the input the box slept on, after it left it (review) | at risk until a picture on it (5.3) | no run shows such a box linking at once; a false "at risk" costs one cure |
 | Input correction: at once (no picture), after 15 s (lifecycle), report only (sleep paths) | 15 s, only away from unplugged and unconnected inputs, under AQ3; **re-decided 2026-12-04 by the owner: at the first confirmed read, whatever the other input holds, with a fight bound (AD8)** | then: O4 is the owner's, a person stepping through inputs must reach HDMI 3; now: "change it back no questions" |
 | A target from "the input last seen with a picture" or "HDMI 1" | FORBIDDEN | Control4's connections are the source of truth (8.1) |
-| The away input "else any other" | unplugged and unconnected only; plugged offered; connected FORBIDDEN | PP 116/_1 |
+| The away input "else any other" | unplugged and unconnected only; plugged offered; connected FORBIDDEN (the re-seat only, since 2026-12-04) | PP 116/_1 |
 | Idle cadence 5, 10 or 30 s | 10 s; **re-decided 2026-12-04 by the owner's polling constraint: 60 s, events first (4.8)** | then: halves the load; now: no rule at rest has a deadline (the pre-flight reads fresh, the bridge's area event reads at once), and Online's five-minute rule still gets four reads |
 | Wake budgets (three versions) | 6 an hour overall; yield only after unexplained repeats; the idle timer always woken; **2026-12-04: no yield, no give-up; past 6 an hour a back-off of one wake per 10 minutes (AD7)** | the owner's "make sure it's awake", and AQ2's "no" |
 | "One read in three timed out" (sleep paths) | about 4 % (5 in about 150 s) | the box's log |
@@ -2544,4 +3206,5 @@ The project's own: [`hdmi-sync-design.md`](hdmi-sync-design.md),
 [`composer-remote.md`](composer-remote.md),
 [`composer-checklist.md`](composer-checklist.md),
 [`hue-automation-audit-design.md`](hue-automation-audit-design.md); issues
-#280, #514, #557, #586, #598, #602, #606 (the owner's answers).
+#280, #514, #557, #586, #598, #602 (the measurements of 2026-12-04), #603,
+#606 (the owner's answers).
