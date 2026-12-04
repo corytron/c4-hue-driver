@@ -78,7 +78,11 @@
 --     after OUTSIDE_SETTLE_MS and two asleep reads (the second asked through
 --     soon), every time.
 --   * The gates (4.5), at the moment of the write: paired and the read's box
---     the paired one; no firmware action (device.action absent or "none") and
+--     the paired one; no firmware action (device.action absent or "none"; a
+--     value of none of the three known firmware actions holds only
+--     FIRMWARE_SETTLE_MS from its first read, then counts as idle while the
+--     same value reads, said once on Attention: 4.5 amended 2026-12-04,
+--     syncbox/state.lua's action_gate) and
 --     no firmware or build change in the last FIRMWARE_SETTLE_MS; neither
 --     overheating nor undervolt; no hold of R5 (the sink watch, the bypass
 --     hold, a cec_usb or cure Room Off hold) and the back-off's clock run out;
@@ -103,6 +107,8 @@
 --     COALESCE_MS into one "N times in the last hour" line (4.10).
 --
 -- Placeholders only in specs and examples (CLAUDE.md, Licensing).
+
+local boxstate = require("syncbox.state") -- the model's gate-5 clock (state.action_gate)
 
 local awake = {}
 
@@ -166,6 +172,9 @@ awake.TEXT = {
 	sink = "Waking the sync box seems to turn on the TV or receiver; the driver no longer wakes it while the room"
 		.. " is off",
 	registrations = "Another controller or app controls this box",
+	-- 4.5 gate 5, amended 2026-12-04: a device action the driver does not know, after its settle.
+	action = "%s has reported the device action \"%s\" for %d minutes; the driver does not know it and no longer"
+		.. " waits for it",
 	power = "%s loses power with the room: give it constant power",
 	offer_sink = "Wake the box while the room is off again",
 }
@@ -230,16 +239,6 @@ local function active(model)
 		end
 	end
 	return false
-end
-
--- device.action (agent D's model.action): absent or its idle value "none"
--- (AF15, [verified: house #602 AM1]); anything else is a firmware action (gate 5).
-local function action_busy(model)
-	local act = model.action
-	if act == nil or act == "" or act == "none" then
-		return false
-	end
-	return true
 end
 
 -- A window of `span` from `at` overlaps the sleep's span [from, now] (4.4).
@@ -316,6 +315,9 @@ function A:_clear()
 	self.out_left_at = nil     -- the output left linked
 	self.room_off_at = nil
 	self.fw_sig, self.fw_changed_at = nil, nil
+	-- Gate 5's device action (4.5, amended 2026-12-04): its clock, and the Attention said for it.
+	self.act = boxstate.action_gate(self.c.FIRMWARE_SETTLE_MS)
+	self.act_said, self.act_attention = nil, nil
 	self.cure = nil            -- the cure window as last seen { since, until_ms }
 	self.cure_last_at = nil    -- the last read (good or failed) that saw a cure window
 	self.cure_room_off = false -- Control4's Room Off came inside a cure window
@@ -561,6 +563,7 @@ function A:_observe(model)
 		self.log.debug("keep-awake: contact (%s)", self.contact.reason)
 	end
 	self:_firmware(model, now)
+	self:_action(model, now)
 	local win = self:_window()
 	self:_track_cure(win, now)
 	self:_power_read()
@@ -607,6 +610,27 @@ function A:_firmware(model, now)
 			math.floor(self.c.FIRMWARE_SETTLE_MS / 1000))
 	end
 	self.fw_sig = sig
+end
+
+-- Gate 5's device action (4.5, amended 2026-12-04): absent or "none" is idle, the known
+-- firmware actions hold the wake while they read (AF15 [verified: house #602 AM1]; R1 §2.5), and
+-- any other value holds it FIRMWARE_SETTLE_MS from its first read, then counts as idle while the
+-- same value reads, said once on Attention (and in the log at debug) so a value no document names
+-- cannot hold the box asleep for good (AR8).
+function A:_action(model, now)
+	local lapsed = self.act:see(model.action, now)
+	local value = self.act:value()
+	if self.act_said ~= nil and self.act_said ~= value then
+		self.act_said, self.act_attention = nil, nil
+	end
+	if lapsed then
+		local mins = math.floor(self.c.FIRMWARE_SETTLE_MS / 60000 + 0.5)
+		local text = string.format(awake.TEXT.action, self:_name(), tostring(value), mins)
+		self.act_said, self.act_attention = value, text
+		self.log.debug("keep-awake: device action \"%s\" is not one the driver knows; it read the same for %d s: no"
+			.. " longer a gate", tostring(value), math.floor(self.c.FIRMWARE_SETTLE_MS / 1000))
+		self:_say(text, text)
+	end
 end
 
 -- The cure window as this read (or failed read) sees it.
@@ -768,8 +792,9 @@ function A:_gate(model, now)
 	if model.id ~= nil and model.id ~= id then
 		return "gated", "identity"
 	end
-	if action_busy(model) then
-		return "gated", "firmware"
+	local busy, act_left = self.act:busy(model.action, now)
+	if busy then
+		return "gated", "firmware", act_left
 	end
 	if self.fw_changed_at and now - self.fw_changed_at < self.c.FIRMWARE_SETTLE_MS then
 		return "gated", "firmware", self.fw_changed_at + self.c.FIRMWARE_SETTLE_MS - now
@@ -1139,7 +1164,7 @@ function A:_attention(now)
 	if self.latched then
 		return awake.TEXT.sink
 	end
-	return self.pw_attention or self.registrations
+	return self.pw_attention or self.registrations or self.act_attention
 end
 
 local function status_text(state, reason, left)

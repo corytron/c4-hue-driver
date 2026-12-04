@@ -48,7 +48,10 @@
 --                    wiring offer out, a Control4 write waiting in the queue.
 --                    This module adds its own firmware gate (model.action not
 --                    idle, a build change in the last FIRMWARE_SETTLE_MS) and
---                    its own PUT out
+--                    its own PUT out. model.action is gate 5 as amended on
+--                    2026-12-04 (syncbox/state.lua's action_gate): a known
+--                    firmware action holds while it reads, any other value
+--                    not "none" for FIRMWARE_SETTLE_MS from its first read
 --   autosync_own()   true on a receiver's second output with Follow Room None
 --                    (W2, N4): linkAutoSync is then the box's own
 --   notify(what, ...)  "say", text (Last Action); "attention", text or nil;
@@ -85,9 +88,11 @@
 --      a key not 0 sends the same PUT with those keys. A read with no
 --      behavior, or a value this module does not know, writes nothing (AR3).
 --   3. Gates: the driver's gated(), a firmware action (model.action other
---      than "none") or a build change in the last FIRMWARE_SETTLE_MS, and one
---      PUT of ours out at a time. A gate delays a write; the next read after
---      it opens sends it.
+--      than "none": one of the known firmware actions while it reads, any
+--      other value for FIRMWARE_SETTLE_MS from its first read, then idle
+--      while the same value reads, 4.5 amended 2026-12-04) or a build change
+--      in the last FIRMWARE_SETTLE_MS, and one PUT of ours out at a time. A
+--      gate delays a write; the next read after it opens sends it.
 --   4. Refusals: 13 as above; 15 is logged and the key tried again at the
 --      next read, counting toward the back-off; no answer counts too, so a box
 --      that never answers a settings PUT meets the back-off (AC96).
@@ -133,6 +138,7 @@
 
 local num = require("common.num")
 local https = require("common.https")
+local state = require("syncbox.state")
 
 local own = {}
 own.__index = own
@@ -453,6 +459,7 @@ function own:_fresh()
 	self.refused = {}      -- key -> true: refused with 13 on this build
 	self.build_key = nil
 	self.build_at = nil    -- a build or firmware change seen then
+	self.act = state.action_gate(own.C.FIRMWARE_SETTLE_MS) -- gate 5's device action (4.5, amended 2026-12-04)
 	self.w2_seen = nil     -- autosync_own() at the last read
 	self.w2_restore = false
 	self.row_said, self.att_said = nil, nil
@@ -526,7 +533,7 @@ function own:_gated(model, t)
 			return true
 		end
 	end
-	if model.action ~= nil and model.action ~= "none" then
+	if self.act:busy(model.action, t) then
 		return true
 	end
 	return self.build_at ~= nil and t - self.build_at < own.C.FIRMWARE_SETTLE_MS
@@ -867,6 +874,10 @@ function own:_track(model, t)
 				math.floor(own.C.FIRMWARE_SETTLE_MS / 1000))
 		end
 		self.build_key = key
+	end
+	if self.act:see(model.action, t) then
+		self.log.debug("Sync box: own settings: device action \"%s\" is not one the driver knows; it read the same "
+			.. "for %d s: no longer a gate", tostring(self.act:value()), math.floor(own.C.FIRMWARE_SETTLE_MS / 1000))
 	end
 	local w2 = self:_w2()
 	if self.w2_seen == false and w2 then

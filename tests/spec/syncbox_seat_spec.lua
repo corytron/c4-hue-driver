@@ -744,6 +744,49 @@ describe("syncbox/seat.lua (#602)", function()
 			assert.same({ "cure:sleep" }, h.steps())
 		end)
 
+		-- 4.5 gate 5, amended 2026-12-04: only the known firmware actions hold for as long as they read.
+		it("waits for as long as a known firmware action reads, past FIRMWARE_SETTLE_MS", function()
+			local fw = { action = "checkForFirmwareUpdates" }
+			baseline(with(dark(1), fw))
+			reads(with(dark(1), fw), 300000)
+			assert.equals(0, #h.sent)
+			read(dark(1), 2000)
+			assert.same({ "cure:sleep" }, h.steps())
+		end)
+
+		it("waits FIRMWARE_SETTLE_MS from the first read of a device action it does not know, then cures through",
+			function()
+				local odd = { action = "somethingNew" }
+				baseline(with(dark(1), odd))         -- the value's first read: 0 s
+				reads(with(dark(1), odd), 20000)     -- the verdict
+				assert.equals(0, #h.sent)
+				reads(with(dark(1), odd), 96000)     -- through 117 s
+				assert.equals(0, #h.sent)
+				read(with(dark(1), odd), 3000)       -- 120 s
+				assert.same({ "cure:sleep" }, h.steps())
+				read(with(on(1), ASLEEP, odd), 1000)
+				c4.advance(3000)
+				read(with(on(1), PASS_DARK, odd), 1000)
+				read(with(on(1), PASS_DARK, odd), 1000)
+				read(with(on(1), PASS_DARK, odd), 1000)
+				assert.same({ "cure:sleep", "cure:wake", "cure:start" }, h.steps(), "the same value ends no step")
+				local logged
+				for _, line in ipairs(lines) do
+					if line:find("[DEBUG]", 1, true) and line:find("somethingNew", 1, true) then logged = line end
+				end
+				assert.truthy(logged, "a debug line names the value")
+			end)
+
+		it("ends a try at a device action it does not know that appears during the sleep, as at a firmware action",
+			function()
+				baseline(dark(1))
+				dark_verdict(1)
+				read(with(on(1), ASLEEP, { action = "somethingNew" }), 1000)
+				c4.advance(10000)
+				assert.same({ "cure:sleep" }, h.steps())
+				assert.is_nil(s:window())
+			end)
+
 		it("waits while overheating or undervolt", function()
 			baseline(dark(1))
 			reads(with(dark(1), { overheating = true }), 22000)

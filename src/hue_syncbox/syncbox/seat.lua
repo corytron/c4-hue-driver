@@ -85,7 +85,10 @@
 -- which this module reads when present and otherwise derives the same way, 4.1, 16.2):
 -- power, mode, syncing, input, last_sync_mode, intensity, brightness, area, inputs
 -- { { n, status } }, output { status }, specs { none }, video_supported, bridge { state },
--- model, overheating, undervolt, action.
+-- model, overheating, undervolt, action. model.action is gate 5 as amended on 2026-12-04
+-- (syncbox/state.lua's action_gate, fed at every read): a known firmware action holds a cure
+-- while it reads, any other value not "none" for FIRMWARE_SETTLE_MS from its first read, then
+-- counts as idle while the same value reads.
 --
 -- status(): dark (a dark verdict holds), dark_since, remedy (seat.REMEDY), curing,
 -- reseating, tries (this episode), at_risk (the box's input is at risk), note (the Status
@@ -94,6 +97,8 @@
 -- the once-per-link record of a stop that landed holds; a stop the box did not take holds
 -- the record too, said and left running, AR8), cure_watch (latched), seat_pending (SR4 will follow:
 -- Ready waits for its close, 5.5), gave_up, held (a cure's wake held by R5).
+
+local state = require("syncbox.state")
 
 local seat = {}
 
@@ -123,6 +128,9 @@ seat.C = {
 	FIGHT_WINDOW_MS = 60000,
 	PLAN_STOP_CONFIRM_MS = 1000,     -- two reads this far apart before the plan stop (8.4)
 	HURRY_MS = 1000,                 -- the poller's cadence while a remedy runs
+	-- 4.5 gate 5 (amended 2026-12-04): a device action that is none of the known firmware
+	-- actions holds a cure this long from its first read (keep-awake's FIRMWARE_SETTLE_MS).
+	FIRMWARE_SETTLE_MS = 120000,
 }
 
 -- The texts of 6.4, 8.2 and 8.4 (placeholders: Living Room, Living Room Sync Box, Apple TV).
@@ -280,13 +288,13 @@ local function input_count(m)
 	return type(m) == "table" and type(m.inputs) == "table" and #m.inputs or 0
 end
 
--- Gate 5 (4.5): a firmware action read (agent D's model.action; "none" is its idle value).
-local function action_busy(m)
+-- Gate 5 (4.5): the device action a read shows (agent D's model.action; "none" is its idle value).
+local function action_of(m)
 	local a = type(m) == "table" and m.action or nil
 	if type(a) == "table" then
 		a = a.action
 	end
-	return type(a) == "string" and a ~= "" and a ~= "none"
+	return a
 end
 
 local function protected(m)
@@ -396,6 +404,12 @@ function S:_clear()
 	self.held = nil             -- a cure's wake held by R5 (display wirings)
 	self.hint = nil
 	self.own_resume = nil       -- the put-back's own resume is running (8.2: no Control4 start)
+	self.act = state.action_gate(self.c.FIRMWARE_SETTLE_MS) -- gate 5's device action (4.5, amended 2026-12-04)
+end
+
+-- Gate 5 (4.5, amended 2026-12-04): a firmware action in the read `m` holds the cure.
+function S:_action_busy(m)
+	return (self.act:busy(action_of(m), self.now()))
 end
 
 -- Dependencies -------------------------------------------------------------------------------------
@@ -1066,7 +1080,7 @@ end
 
 -- The gates of 7.4 step 2, at the moment of a write.
 function S:_gates_ok(j, m)
-	if self:_gated() or action_busy(m) or protected(m) then
+	if self:_gated() or self:_action_busy(m) or protected(m) then
 		return false
 	end
 	if awake_of(m) ~= true then
@@ -1417,7 +1431,7 @@ function S:_job_read(m, awake)
 		end
 	end
 	if j.phase == "sleep" or j.phase == "asleep" then
-		if action_busy(m) then
+		if self:_action_busy(m) then
 			-- Gate 5 before the wake: the try ends, keep-awake wakes the box under its own gate.
 			return self:_end_job("failed", "a firmware action began")
 		end
@@ -1459,7 +1473,7 @@ function S:_job_read(m, awake)
 			end
 			return self:_end_job("failed", "the box woke on " .. hdmi(m.input))
 		end
-		if action_busy(m) then
+		if self:_action_busy(m) then
 			return self:_end_job("failed", "a firmware action began")
 		end
 		if j.how == "sr4" or (j.how ~= "sr3" and not j.pre.syncing) then
@@ -2076,6 +2090,10 @@ function S:_observe(m)
 	local now = self.now()
 	self:_load()
 	local awake = awake_of(m)
+	if self.act:see(action_of(m), now) then
+		self.log.debug("seat: device action \"%s\" is not one the driver knows; it read the same for %d s: no longer "
+			.. "a gate", tostring(self.act:value()), math.floor(self.c.FIRMWARE_SETTLE_MS / 1000))
+	end
 	self:_hurry("confirm", false)
 	local baseline = self.baseline_left > 0
 	if baseline then

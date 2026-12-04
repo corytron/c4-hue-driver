@@ -1681,7 +1681,7 @@ function route.ready(view)
 		return false
 	end
 	local link = type(view.bridge) == "table" and view.bridge.state or nil
-	if mod.awake.of(view) ~= true or view.area == nil or (view.action ~= nil and view.action ~= "none")
+	if mod.awake.of(view) ~= true or view.area == nil or route.action_busy(view.action)
 		or not (link == nil or link == "connected" or link == "streaming" or link == "busy") then
 		return false
 	end
@@ -2918,11 +2918,23 @@ function route.hurry_for(who, ms, through)
 	end
 end
 
+-- Gate 5 of 4.5 for the device action (amended 2026-12-04): a known
+-- firmware action while it reads; any other value not "none" for
+-- FIRMWARE_SETTLE_MS from its first read (poll.on_state feeds the clock),
+-- then idle while the same value reads, so own's settings, the cure and
+-- Ready are not held for good (keep-awake says it once on Attention).
+function route.action_busy(action)
+	if not st.action_gate then
+		return mod.state.action_kind(action) ~= "idle"
+	end
+	return (st.action_gate:busy(action, now_ms()))
+end
+
 -- Gate 5 of 4.5: a firmware action, or a firmware or build change seen in
 -- the last FIRMWARE_SETTLE_MS (poll.on_state).
 function route.firmware_gated()
 	local model = st.model
-	if model and model.action ~= nil and model.action ~= "none" then
+	if model and route.action_busy(model.action) then
 		return true
 	end
 	return st.fw_changed_at ~= nil and now_ms() - st.fw_changed_at < mod.awake.C.FIRMWARE_SETTLE_MS
@@ -3184,6 +3196,10 @@ function poll.on_state(model, changes)
 	if before and (before.firmware ~= model.firmware or before.build ~= model.build) then
 		st.fw_changed_at = now_ms()
 	end
+	-- Gate 5's device action (A 4.5, amended 2026-12-04): its clock, before
+	-- anything reads route.action_busy for this read.
+	st.action_gate = st.action_gate or mod.state.action_gate(mod.awake.C.FIRMWARE_SETTLE_MS)
+	st.action_gate:see(model.action, now_ms())
 	if log.enabled("debug") and type(changes) == "table" and #changes > 0 then
 		log.debug("state: %s changed", table.concat(changes, ", "))
 	end

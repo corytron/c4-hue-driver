@@ -42,6 +42,16 @@
 --   - The budget (section 9): a resume that is confirmed (it held through CONFIRM_MS) is taken
 --     off the list of tries; one that does not land, or ends with evidence inside CONFIRM_MS,
 --     stays. With the box's auto-sync off every resync is a guard try (AF9 was the auto-sync).
+--     Amended 2026-12-04 (AR8): a confirmed resume that does not hold counts toward its own
+--     cap, so a link that drops more than CONFIRM_MS after each resume is not resumed for good.
+--     It counts when the link drops again within FLAP_WINDOW_MS (30 s) of its confirmation
+--     with the same contentSpecs as the drop before (sync_sig at the drop); a later drop, or
+--     one whose picture format changed (frame-rate or HDR matching, a channel change), does
+--     not count. More than FLAP_RESUMES of them in FLAP_COUNT_MS (10 minutes) release `budget`
+--     at the moment of the next write (the same words, said once); until a new Control4 start
+--     (a start written through tko.set, or follow's adoption of a start plan the box already
+--     shows) counts afresh, neither adopt() of the driver's put-back ("input_fix") nor the
+--     adoption at the first read (after Leave it) keeps that link again.
 --   - deps.seat_window() -> { kind = "cure" | "reseat" | "input_fix", input, away, back,
 --     until_ms, since } | nil, read on every read (7.6). A window whose until_ms has passed is
 --     closed. Kind "cure" (from the cure's sleep write until the sync's return or 20 s): a
@@ -130,6 +140,12 @@ guard.CONSTANTS = {
 	STORM_WINDOW_MS = 60000,     -- ... in this time double the stable window
 	BUDGET_TRIES = 6,            -- tries ...
 	BUDGET_WINDOW_MS = 600000,   -- ... in this time, then release budget
+	-- #602 section 9, amended 2026-12-04: confirmed resumes come off the budget above, so the ones
+	-- that do not hold have their own bound (AR8): more than this many ...
+	FLAP_RESUMES = 6,
+	FLAP_COUNT_MS = 600000,      -- ... in this time, then release budget at the next write;
+	FLAP_WINDOW_MS = 30000,      -- a confirmed resume counts only when the link drops again this soon
+	                             -- after its confirmation, with the same contentSpecs as the drop before
 	HURRY_MIN_MS = 1000,         -- poller:hurry never reads faster
 	PROVISIONAL_MS = 1000,       -- a provisional hold decides on a read this much later
 	SUSPENDED_FAST_MS = 60000,   -- SUSPENDED keeps the armed cadence this long
@@ -340,6 +356,10 @@ function guard.new(deps)
 	g.said_unsupported = false
 	g.stops = {}
 	g.try_times = {}
+	g.resume_times = {} -- #602 section 9, amended 2026-12-04: the drops that ended a confirmed resume
+	g.flap_ended = false -- released for them: only a new Control4 start keeps the link again
+	g.flap_from = nil -- the confirmation of the last confirmed resume, until the next drop
+	g.drop_sig = nil -- the contentSpecs of the sync the last drop ended
 	g.episodes = {}
 	g.transitions = {}
 	g.coalesce = { count = 0, last_s = 0 }
@@ -883,11 +903,22 @@ function G:_written(fields, tag)
 		self:_release(reason)
 	end
 	if start and not stop then
+		self:_flap_reset("a Control4 start") -- section 9, amended 2026-12-04
 		self.pending = {
 			origin = origin_of(tag), fields = fields, tag = tag, key = self:_key_now(), at = self.now(),
 			carry = carry,
 		}
 	end
+end
+
+-- Section 9 (amended 2026-12-04): a new Control4 start (or a reset) counts the resumes that did
+-- not hold afresh. `why` names it for the log.
+function G:_flap_reset(why)
+	if self.flap_ended or #self.resume_times > 0 then
+		self.log.debug("guard: %s; the resumes that did not hold count afresh", why or "a Control4 start")
+	end
+	self.resume_times, self.flap_ended = {}, false
+	self.flap_from, self.drop_sig = nil, nil
 end
 
 function G:refused(fields, tag)
@@ -1237,6 +1268,13 @@ function G:_observe_idle(model)
 		return
 	end
 	self.adoptable = false -- the first read with both known adopts, or nothing does (3.8 rule 1)
+	if self.flap_ended then
+		-- Section 9, amended 2026-12-04: after a release for a link that kept dropping (also when
+		-- Leave it is over), only Control4's own next start keeps that link again.
+		self.log.debug("guard: not adopted at the first read: the sync kept dropping; Control4's next start "
+			.. "keeps it again")
+		return
+	end
 	if p == nil and model.syncing == true and kind == "sync" and self:_wiring() ~= "in_line"
 		and model.power ~= "powersave" and bridge_state(model) ~= "busy" then
 		self.counts.adopted = self.counts.adopted + 1
@@ -1381,6 +1419,9 @@ function G:_confirm(now)
 				break
 			end
 		end
+		-- ... and counts toward its own cap instead if the link drops again within FLAP_WINDOW_MS
+		-- (amended 2026-12-04, AR8): decided at that drop (_note_drop).
+		self.flap_from = now
 	end
 	self:_end_episode("resumed")
 	self.tries, self.next_try_at, self.transient16 = 0, nil, 0
@@ -1543,11 +1584,34 @@ function G:_enter_holding(classified, cause)
 	self:_cancel("fast")
 	self:_set_state(guard.HOLDING, classified and cause or "provisional")
 	self.provisional = not classified
+	if cause ~= "reseat" and cause ~= "cure" then
+		self:_note_drop()
+	end
 	self:_start_episode(false)
 	self:_arm("hold", self.c.HOLD_MS, self._on_hold)
 	if classified then
 		self:_classify(cause, from_confirming)
 	end
+end
+
+-- Section 9, amended 2026-12-04 (AR8): a drop from ARMED. The confirmed resume before it did not
+-- hold, and counts toward the cap, when this drop comes within FLAP_WINDOW_MS of its confirmation
+-- and the sync it ends had the same contentSpecs as the one the drop before ended. A later drop
+-- or a new picture format (frame-rate or HDR matching, a channel change) is a source's own resync.
+function G:_note_drop()
+	local now, sig = self.now(), self.sync_sig
+	local from = self.flap_from
+	if from and now - from <= self.c.FLAP_WINDOW_MS then
+		if sig == self.drop_sig then
+			self.resume_times[#self.resume_times + 1] = now
+			self.log.debug("guard: the link dropped %d s after a confirmed resume: it did not hold (%d in %d min)",
+				math.floor((now - from) / 1000 + 0.5), #prune(self.resume_times, now, self.c.FLAP_COUNT_MS),
+				math.floor(self.c.FLAP_COUNT_MS / 60000 + 0.5))
+		else
+			self.log.debug("guard: the link dropped after a confirmed resume with a new picture format; not counted")
+		end
+	end
+	self.flap_from, self.drop_sig = nil, sig
 end
 
 -- The hold is a resync (or, under the opt-in policy, an unexplained stop held as one): the
@@ -1780,6 +1844,14 @@ function G:_try_resume(model)
 	if #self.try_times >= self.c.BUDGET_TRIES then
 		return self:_release("budget")
 	end
+	-- Section 9, amended 2026-12-04 (AR8): a link that drops again within FLAP_WINDOW_MS of every
+	-- confirmed resume, with the same picture format.
+	self.resume_times = prune(self.resume_times, now, self.c.FLAP_COUNT_MS)
+	if #self.resume_times > self.c.FLAP_RESUMES then
+		self.flap_ended = true
+		return self:_release("budget", string.format("%d resumes that did not hold in %d s", #self.resume_times,
+			math.floor(self.c.FLAP_COUNT_MS / 1000)))
+	end
 	self:_set_blocking(nil)
 	if at_once then
 		c.resume = "sent"
@@ -2010,6 +2082,15 @@ function G:_adopt(origin, model)
 	if self.state ~= guard.IDLE then
 		return false
 	end
+	-- Section 9, amended 2026-12-04: follow's skipped start plan is Control4's own start; after a
+	-- release for a link that kept dropping, nothing else keeps that link again.
+	if origin == "follow" then
+		self:_flap_reset("a Control4 start")
+	elseif self.flap_ended then
+		self.log.debug("guard: not adopted for %s: the sync kept dropping; Control4's next start keeps it again",
+			tostring(origin))
+		return false
+	end
 	self.counts.adopted = self.counts.adopted + 1
 	self:_arm_intent("adopted", model.input, model.mode, key, "adopted for " .. tostring(origin))
 	self:_note_picture(model)
@@ -2028,6 +2109,7 @@ function G:_reset(why)
 	self.pending = nil
 	self.offer, self.attention = nil, nil
 	self.stops, self.try_times = {}, {}
+	self:_flap_reset("a reset (" .. tostring(why) .. ")")
 	self.coalesce.count = 0
 	self:_cancel_all(false)
 	self.attempt = self.attempt + 1
@@ -2077,6 +2159,13 @@ function G:describe()
 		parts[#parts + 1] = reason .. " " .. c.releases[reason]
 	end
 	lines[#lines + 1] = "guard: releases " .. (#parts > 0 and table.concat(parts, ", ") or "none")
+	-- #602 section 9, amended 2026-12-04: the two budgets, each in its own window.
+	local now = self.now()
+	lines[#lines + 1] = string.format("guard: budget: %d tries in the last %d min, %d confirmed resumes that did "
+		.. "not hold in the last %d min%s", #prune(self.try_times, now, self.c.BUDGET_WINDOW_MS),
+		math.floor(self.c.BUDGET_WINDOW_MS / 60000 + 0.5), #prune(self.resume_times, now, self.c.FLAP_COUNT_MS),
+		math.floor(self.c.FLAP_COUNT_MS / 60000 + 0.5),
+		self.flap_ended and "; released for a link that kept dropping" or "")
 	for _, t in ipairs(s.transitions) do
 		lines[#lines + 1] = string.format("guard: %s %s -> %s (%s)", os.date("%H:%M:%S", t.wall), t.from, t.to,
 			tostring(t.why))

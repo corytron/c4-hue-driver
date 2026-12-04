@@ -217,6 +217,10 @@ describe("syncbox/guard.lua (#586)", function()
 			assert.equals(20000, c.LINK_GRACE_MS)
 			assert.equals(15000, c.CURE_WAIT_MS)
 			assert.equals(20000, c.CURE_WINDOW_MS)
+			-- #602 section 9, amended 2026-12-04: the cap of the confirmed resumes that did not hold.
+			assert.equals(6, c.FLAP_RESUMES)
+			assert.equals(600000, c.FLAP_COUNT_MS)
+			assert.equals(30000, c.FLAP_WINDOW_MS)
 		end)
 
 		it("takes overrides for a spec and ignores a value of the wrong type", function()
@@ -1728,6 +1732,162 @@ describe("syncbox/guard.lua (#586)", function()
 				read({}, 2000)
 				assert.is_false(g:status().confirming)
 				assert.equals(1, #g.try_times, "the confirmed second try came off; the failed first stays")
+			end)
+
+		-- #602 section 9, amended 2026-12-04 (AR8): confirmed resumes are off the budget, so a link
+		-- that drops more than CONFIRM_MS after each resume has its own bound.
+		it("a link that drops after every confirmed resume: seven resumed, the eighth released budget, said once",
+			function()
+				for i = 1, 7 do
+					assert.truthy(flap_cycle(), "cycle " .. i)
+					assert.equals("ARMED", g:status().state, "cycle " .. i)
+				end
+				assert.equals(0, #g.try_times, "every confirmed resume is off the try budget")
+				local says = #h.says()
+				assert.is_nil(flap_cycle(), "the eighth resume is never sent")
+				assert.equals(7, #h.sent)
+				local s = g:status()
+				assert.equals("IDLE", s.state)
+				assert.equals("budget", s.reason)
+				assert.is_false(s.keeping)
+				assert.equals(says + 1, #h.says(), "one Last Action line")
+				assert.truthy(h.last_say():find("Sync keeps dropping on HDMI 1; stopped resuming", 1, true))
+				assert.truthy(s.attention:find("keeps losing its picture on HDMI 1", 1, true))
+				assert.truthy(s.offer, "Resume Sync Now is offered")
+				assert.equals(1, h.count("interruption", "given_up"))
+				assert.equals(1, s.counts.releases.budget)
+				-- The link goes on flapping: nothing more is held, resumed or said.
+				for _ = 1, 3 do
+					read({}, 2000)
+					read(stopped({ link = "plugged" }), 2000)
+					read(stopped(), 5000)
+				end
+				assert.equals(7, #h.sent)
+				assert.equals(says + 1, #h.says())
+				assert.equals(8, h.count("interruption", "interrupted"), "no pause after the release")
+				assert.truthy(table.concat(g:describe(), "\n"):find("guard: budget: 0 tries in the last 10 min, 7 confirmed "
+					.. "resumes that did not hold in the last 10 min; released for a link that kept dropping", 1, true))
+			end)
+
+		it("after that release a put-back's adoption does not keep the link again; Control4's own start does",
+			function()
+				for _ = 1, 8 do flap_cycle() end
+				assert.equals("budget", g:status().reason)
+				read({}, 2000)
+				assert.is_false(g:adopt("input_fix", model({})))
+				assert.equals("IDLE", g:status().state)
+				assert.is_true(g:adopt("follow", model({})), "a start plan Control4 skipped is its own start")
+				assert.equals("ARMED", g:status().state)
+				assert.truthy(flap_cycle(), "resumed: the count starts afresh")
+			end)
+
+		it("a new Control4 start counts the confirmed resumes afresh", function()
+			for _ = 1, 8 do flap_cycle() end
+			assert.equals("budget", g:status().reason)
+			local says = #h.says()
+			for i = 1, 7 do
+				assert.truthy(flap_cycle(), "cycle " .. i) -- the first re-arms through written and landed
+			end
+			assert.equals(14, #h.sent)
+			assert.equals("ARMED", g:status().state)
+			assert.equals(says, #h.says(), "no release said")
+		end)
+
+		it("resumes that did not hold older than FLAP_COUNT_MS do not count", function()
+			for _ = 1, 7 do flap_cycle() end -- six that did not hold: at the cap, not over it
+			c4.advance(guard.CONSTANTS.FLAP_COUNT_MS)
+			for _ = 1, 7 do
+				assert.truthy(flap_cycle())
+			end
+			assert.equals(14, #h.sent)
+			assert.equals("ARMED", g:status().state)
+		end)
+
+		-- The review of 2026-12-04: only a resume that does not hold counts, a drop within
+		-- FLAP_WINDOW_MS of its confirmation with the same contentSpecs as the drop before.
+		-- One cycle whose sync shows `from` until the link drops, then `to` from the drop on; the
+		-- sync holds `hold_ms` after its confirmation (counted from the next cycle's drop).
+		local function format_cycle(from, to, hold_ms)
+			if g:status().state == "IDLE" then arm() end
+			local n = #h.sent
+			for _ = 1, math.floor((hold_ms or 2000) / 2000) do read({ specs = from }, 2000) end
+			read(stopped({ link = "plugged", specs = to }), 2000)
+			read(stopped({ specs = to }), 1000)
+			for _ = 1, 12 do
+				if #h.sent > n then break end
+				read(stopped({ specs = to }), 1000)
+			end
+			if #h.sent == n then return false end
+			h.ack(#h.sent, true)
+			read({ specs = to }, 1000)
+			read({ specs = to }, 2000)
+			read({ specs = to }, 2000)
+			return true
+		end
+
+		it("eight format-change resyncs in ten minutes keep syncing (frame-rate and HDR matching)", function()
+			local formats = { SDR, DV }
+			for i = 1, 10 do
+				assert.is_true(format_cycle(formats[(i - 1) % 2 + 1], formats[i % 2 + 1]), "cycle " .. i)
+				assert.equals("ARMED", g:status().state, "cycle " .. i)
+			end
+			assert.equals(10, #h.sent)
+			assert.is_true(h.sent[10].at - h.sent[1].at < guard.CONSTANTS.FLAP_COUNT_MS)
+			assert.equals(0, #g.resume_times, "a new picture format is the source's own resync")
+			assert.is_nil(g:status().counts.releases.budget)
+		end)
+
+		it("eight drops, each within 30 s of the confirmed resume before it, release budget", function()
+			for i = 1, 7 do
+				assert.is_true(format_cycle(SDR, SDR, 20000), "cycle " .. i) -- each drop ~22 s after the confirm
+				assert.equals("ARMED", g:status().state, "cycle " .. i)
+			end
+			assert.equals(6, #g.resume_times)
+			assert.is_false(format_cycle(SDR, SDR, 20000), "the eighth drop: no resume")
+			assert.equals(7, #h.sent)
+			local s = g:status()
+			assert.equals("IDLE", s.state)
+			assert.equals("budget", s.reason)
+			assert.truthy(h.last_say():find("Sync keeps dropping on HDMI 1; stopped resuming", 1, true))
+		end)
+
+		it("drops 60 s after the confirmed resume do not count", function()
+			for i = 1, 10 do
+				assert.is_true(format_cycle(SDR, SDR, 60000), "cycle " .. i)
+				assert.equals("ARMED", g:status().state, "cycle " .. i)
+			end
+			assert.equals(10, #h.sent)
+			assert.equals(0, #g.resume_times)
+			assert.is_nil(g:status().counts.releases.budget)
+		end)
+
+		it("a reset says so in the log, not a Control4 start", function()
+			for _ = 1, 8 do flap_cycle() end
+			assert.equals("budget", g:status().reason)
+			lines = {}
+			g:reset("wiring")
+			local all = table.concat(lines, "\n")
+			assert.truthy(all:find("a reset (wiring); the resumes that did not hold count afresh", 1, true))
+			assert.falsy(all:find("a Control4 start", 1, true))
+		end)
+
+		it("after that release Leave it and back does not adopt the link at the first read; Control4's start does",
+			function()
+				h.wiring_now = "second_output"
+				for _ = 1, 8 do flap_cycle() end
+				assert.equals("budget", g:status().reason)
+				h.pol = "off"
+				g:policy_changed()
+				read({}, 2000)
+				h.pol = "evidence"
+				g:policy_changed()
+				read({}, 2000)
+				read({}, 2000)
+				assert.equals("IDLE", g:status().state, "Leave it is over, but the link kept dropping")
+				assert.equals(0, g:status().counts.adopted)
+				arm()
+				assert.equals("ARMED", g:status().state)
+				assert.truthy(flap_cycle(), "resumed: the count starts afresh")
 			end)
 
 		it("tries older than the budget window do not count", function()

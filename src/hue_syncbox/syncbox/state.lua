@@ -85,7 +85,8 @@
 --   action       device.action as the box writes it, capped ("none" at rest;
 --                a firmware action's name while one runs); "unknown" for a
 --                value that is not text; absent when the box sends none or ""
---                (gate 5 of docs/syncbox-awake-design.md 4.5 reads it)
+--                (gate 5 of docs/syncbox-awake-design.md 4.5 reads it through
+--                state.action_kind and state.action_gate, below)
 --   update       { auto = true | false | nil, hour = 0..23 | nil } from
 --                device.update (the hour is UTC); absent with no update object
 --   update_available  the version waiting to install (text), else absent
@@ -316,6 +317,90 @@ function state.picture_of(m)
 		return true
 	end
 	return nil
+end
+
+-- Gate 5 of docs/syncbox-awake-design.md 4.5 (amended 2026-12-04): what
+-- model.action means to the driver's own writes (keep-awake, the box's own
+-- settings, the cure, Ready). The firmware actions the box is known to write
+-- (R1 §2.5; docs/syncbox-behaviour.md I184 and SB111: a restart, a firmware
+-- update, a check for one) hold those writes for as long as one reads, as
+-- before. "none", "" and no action are idle. Any other value, "unknown" for
+-- one that is not text included, holds them for a settle from the first read
+-- that showed it and is idle after that for as long as the same value reads:
+-- a value no document names is no update the driver knows to wait for, and a
+-- gate with no end would hold them for good (AR8).
+state.FIRMWARE_ACTIONS = set({ "doSoftwareRestart", "doFirmwareUpdate", "checkForFirmwareUpdates" })
+
+-- A value that is not text reads as from_api writes it: "unknown".
+local function action_value(a)
+	if a ~= nil and type(a) ~= "string" then
+		return "unknown"
+	end
+	return a
+end
+
+-- "idle" | "firmware" | "other" (see above).
+function state.action_kind(action)
+	action = action_value(action)
+	if action == nil or action == "" or action == "none" then
+		return "idle"
+	end
+	if state.FIRMWARE_ACTIONS[action] then
+		return "firmware"
+	end
+	return "other"
+end
+
+-- Gate 5's clock, one per owner of the gate, fed at every good read:
+--   local g = state.action_gate(settle_ms)
+--   g:see(action, now) -> lapsed   true at the one read where a value of kind
+--                      "other" has read the same for settle_ms
+--   g:busy(action, now) -> busy, left   busy while gate 5 holds for
+--                      `action`: a firmware action (left nil), or a value of
+--                      kind "other" not yet read the same for settle_ms (left
+--                      the time to go; one this clock has not seen is busy)
+--   g:value() -> the value of kind "other" whose clock runs, or nil
+local ActionGate = {}
+ActionGate.__index = ActionGate
+
+function state.action_gate(settle_ms)
+	return setmetatable({ settle = tonumber(settle_ms) or 0, current = nil, since = nil, lapsed = false }, ActionGate)
+end
+
+function ActionGate:see(action, now)
+	action, now = action_value(action), tonumber(now) or 0
+	if state.action_kind(action) ~= "other" then
+		self.current, self.since, self.lapsed = nil, nil, false
+		return false
+	end
+	if self.current ~= action then
+		self.current, self.since, self.lapsed = action, now, false
+	end
+	if not self.lapsed and now - self.since >= self.settle then
+		self.lapsed = true
+		return true
+	end
+	return false
+end
+
+function ActionGate:busy(action, now)
+	action, now = action_value(action), tonumber(now) or 0
+	local kind = state.action_kind(action)
+	if kind ~= "other" then
+		return kind == "firmware", nil
+	end
+	if self.current ~= action or self.since == nil then
+		return true, self.settle
+	end
+	local left = self.since + self.settle - now
+	if left > 0 then
+		return true, left
+	end
+	return false, nil
+end
+
+function ActionGate:value()
+	return self.current
 end
 
 -- model.awake (see the header): nil for anything that is not plainly one or

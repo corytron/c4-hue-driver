@@ -773,6 +773,67 @@ describe("syncbox/state.lua (#534)", function()
 			assert.is_nil(long:find("%c"))
 		end)
 
+		-- #602 4.5 gate 5, amended 2026-12-04: a value no document names holds for a settle, not for good.
+		it("tells gate 5's kinds of device.action: idle, a known firmware action, anything else", function()
+			for _, a in ipairs({ "none", "" }) do
+				assert.equal("idle", state.action_kind(a), a)
+			end
+			assert.equal("idle", state.action_kind(nil))
+			for _, a in ipairs({ "doSoftwareRestart", "doFirmwareUpdate", "checkForFirmwareUpdates" }) do
+				assert.equal("firmware", state.action_kind(a), a)
+				assert.equal("firmware", state.action_kind(with_device({ action = a }).action), a)
+			end
+			for _, a in ipairs({ "somethingNew", "unknown", "None", "updating", 3, {} }) do
+				assert.equal("other", state.action_kind(a), tostring(a))
+			end
+			assert.equal("other", state.action_kind(with_device({ action = 3 }).action))
+		end)
+
+		it("holds a value of kind other for the settle from its first read, then lets it pass while it reads the same",
+			function()
+				local g = state.action_gate(120000)
+				assert.is_false(g:see("none", 0))
+				assert.is_false(g:busy("none", 0))
+				assert.is_nil(g:value())
+				assert.is_false(g:see("somethingNew", 1000))
+				assert.equal("somethingNew", g:value())
+				assert.same({ true, 120000 }, { g:busy("somethingNew", 1000) })
+				assert.same({ true, 1 }, { g:busy("somethingNew", 120999) })
+				assert.is_false(g:see("somethingNew", 60000), "the same value: the clock runs from its first read")
+				assert.is_true(g:see("somethingNew", 121000), "the one read where it lapses")
+				assert.same({ false }, { g:busy("somethingNew", 121000) })
+				assert.is_false(g:see("somethingNew", 181000), "it lapses once")
+				assert.is_false(g:busy("somethingNew", 181000))
+				-- One this clock has not seen holds; another value starts afresh.
+				assert.is_true(g:busy("otherThing", 181000))
+				assert.is_false(g:see("otherThing", 182000))
+				assert.is_true(g:busy("otherThing", 301999))
+				assert.is_true(g:see("otherThing", 302000))
+				-- The idle value ends the clock: the same value again starts afresh.
+				assert.is_false(g:see("none", 400000))
+				assert.is_nil(g:value())
+				g:see("otherThing", 401000)
+				assert.is_true(g:busy("otherThing", 500000))
+			end)
+
+		it("holds a known firmware action for as long as it reads, as before", function()
+			local g = state.action_gate(120000)
+			for t = 0, 3600000, 60000 do
+				assert.is_false(g:see("doFirmwareUpdate", t))
+				assert.is_true(g:busy("doFirmwareUpdate", t), tostring(t))
+			end
+			assert.is_nil(g:value())
+		end)
+
+		it("takes a value that is not text as from_api writes it, \"unknown\"", function()
+			local g = state.action_gate(1000)
+			g:see(3, 0)
+			assert.equal("unknown", g:value())
+			assert.is_true(g:see({}, 1000), "the same \"unknown\"")
+			assert.is_false(g:busy("unknown", 1000))
+			assert.is_false(g:busy(7, 1000))
+		end)
+
 		it("reads device.update: the auto-update and its UTC hour", function()
 			assert.same({ auto = true, hour = 3 },
 				with_device({ update = { autoUpdateEnabled = true, autoUpdateTime = 3 } }).update)

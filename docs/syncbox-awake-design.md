@@ -446,7 +446,12 @@ resync design.
    input is selected while the box sleeps to choose where it wakes: the box
    takes such a selection, and it does not count (AF17).
 3. **AR3. A failed read is never "asleep".** An unknown or contradictory
-   state writes nothing (4.1).
+   state writes nothing (4.1). *Amended 2026-12-04:* a `device.action` the
+   driver does not know is not such a state but a gate with a clock (4.5,
+   gate 5): it holds the driver's writes `FIRMWARE_SETTLE_MS` from the
+   first read that showed it, then counts as idle while the same value
+   reads, said once on Attention, so a value no document names cannot hold
+   keep-awake, the box's own settings and the cure for good (AR8).
 4. **AR4. Control4 owns inputs.** Input writes go only toward Control4's
    own input: the input Control4 last selected, Director's route or a
    Composer connection (8.1), never a guessed one, except the bounded away
@@ -481,6 +486,15 @@ resync design.
    driver down, never an end; elsewhere (a cure or a re-seat, the input
    put-back) it ends the loop until Control4 acts again. Each bound is engineering
    against a fight with a person or another controller, not a policy.
+   *Amended 2026-12-04:* the guard's resumes of a link that drops more
+   than `CONFIRM_MS` after each one are such a loop, since a confirmed
+   resume is off the try budget (section 9). A confirmed resume that does
+   not hold (the link drops again within `FLAP_WINDOW_MS`, 30 s, of its
+   confirmation, with the same contentSpecs as the drop before) counts:
+   more than `FLAP_RESUMES` (6) of them in `FLAP_COUNT_MS` (10 minutes)
+   end the guard's keeping for that link until Control4 starts the box
+   again. A source's own resyncs (a new picture format, or a drop later
+   than 30 s) never count.
 9. **AR9. Every wiring, every house.** Nothing depends on this house. Where
    a fault is measured (a receiver's second output) the driver acts ahead of
    it; where it is not (in line, behind a receiver) the driver acts only on
@@ -750,6 +764,23 @@ box, and the wake still goes. The other registration is never deleted.
    verified per `syncbox-api-research.md` §2.5), and no
    firmware or build change seen in the last `FIRMWARE_SETTLE_MS` (120 s).
    The driver never sends `action` or `update` (SB111).
+   *Amended 2026-12-04:* only the three firmware actions above hold the
+   gate for as long as one reads (`checkForFirmwareUpdates` during a
+   background check: `syncbox-behaviour.md` I184; a restart and an update:
+   SB111). Absent, `""` and `none` are idle. Any other value, including a
+   value that is not text (`state.lua` maps it to `unknown`), holds the
+   gate `FIRMWARE_SETTLE_MS` from the first read that showed it and then
+   counts as idle for as long as the same value reads, with one Attention
+   line naming the value (keep-awake's, also on Last Action: `Living Room
+   Sync Box has reported the device action "…" for 2 minutes; the driver
+   does not know it and no longer waits for it`, gone when the box reports
+   no action again) and a debug log line; a new value starts its own
+   clock. Without this an unknown value at rest held keep-awake, the box's
+   own settings (4.9), the cure (7.4) and Ready (5.5) for good (AR3, AR8).
+   The clock is `syncbox/state.lua`'s `state.action_gate`, one per owner
+   of the gate, each fed at every good read: keep-awake, `own.lua`, the
+   seat module (`seat.C.FIRMWARE_SETTLE_MS`, keep-awake's value) and the
+   driver (Ready and the gates it hands `own.lua` and the seat module).
 6. Neither `device.overheating` nor `device.undervolt` (B25; a wake could
    defeat the box's own protection).
 
@@ -1880,6 +1911,44 @@ HDMI change, brings it back. Three consequences, each decided here:
   failed try), stays on it. A storm still doubles the stable window, and
   seven failed tries in ten minutes still release `budget` (K5 for
   failures). This amends R8 and K5 of the resync design (2.6).
+  *Amended 2026-12-04 (AR8):* taken off the budget, the confirmed resumes
+  had no bound: a link that drops more than 3 s (`CONFIRM_MS`) after each
+  resume was resumed about every 10 s for good. A confirmed resume that
+  **does not hold** now counts toward a cap of its own: it counts when the
+  link drops again within `FLAP_WINDOW_MS` (30 s) of the resume's
+  confirmation and the sync that drop ends had the same contentSpecs as
+  the sync the drop before ended (the guard's `sync_sig` at each drop). A
+  drop later than that, or one after a change of picture format (the
+  sources this section takes confirmed resumes off the budget for: Apple
+  TV frame-rate matching, HDR switching, channel zapping, which can
+  resync eight times in ten minutes legitimately), does not count; nor
+  does a stop of the driver's own cure or re-seat. More than
+  `FLAP_RESUMES` (6) counted resumes in `FLAP_COUNT_MS` (600 s) end the
+  guard's keeping for that link at the
+  moment of the next resume's write, released `budget` with the existing
+  words (`Sync keeps dropping on HDMI n; stopped resuming`, its Attention,
+  the Resume Sync Now offer, and Sync Resume Given Up as the pause ends),
+  said once on Last Action. A new Control4 start counts afresh: a start
+  written through `tko.set` (a source picked, Start Sync, Resume Sync
+  Now) or follow's adoption of a start plan the box already shows; until
+  then neither `g:adopt("input_fix")` nor the adoption at the first read
+  (when When Sync Ends By Itself goes from Leave it back to resuming)
+  keeps that link again, so the line is not said twice. A reset (a wiring
+  change, a re-pair) also counts afresh. A link that drops within 30 s of
+  each of seven confirmed resumes in ten minutes, the format unchanged, is
+  released at the eighth resume; ten format-change resyncs, or drops 60 s
+  after each resume, are all resumed. Diagnostics shows both budgets.
+  Specs: "a link that drops after every confirmed resume: seven resumed,
+  the eighth released budget, said once", "after that release a
+  put-back's adoption does not keep the link again; Control4's own start
+  does", "a new Control4 start counts the confirmed resumes afresh",
+  "resumes that did not hold older than FLAP_COUNT_MS do not count",
+  "eight format-change resyncs in ten minutes keep syncing (frame-rate and
+  HDR matching)", "eight drops, each within 30 s of the confirmed resume
+  before it, release budget", "drops 60 s after the confirmed resume do
+  not count", "a reset says so in the log, not a Control4 start" and
+  "after that release Leave it and back does not adopt the link at the
+  first read; Control4's start does".
 - **`Leave it`** (When Sync Ends By Itself): no guard, as before, and now
   nothing heals a resync either, so a resync ends the sync until Control4
   starts it again (N5). The property's help text says so: `Leave it: a sync
@@ -2584,7 +2653,7 @@ seat.C = { NO_PICTURE_MS = 20000, NO_PICTURE_AT_RISK_MS = 10000, NO_PICTURE_READ
            REMEDY_TRIES = 2, REMEDY_GAP_MS = 30000, REMEDY_BUDGET = 6,
            REMEDY_BUDGET_WINDOW_MS = 3600000,
            INPUT_CONFIRM_MS = 1000, FIGHT_MAX = 3, FIGHT_WINDOW_MS = 60000,
-           PLAN_STOP_CONFIRM_MS = 1000,
+           PLAN_STOP_CONFIRM_MS = 1000, FIRMWARE_SETTLE_MS = 120000,
            HURRY_MS = 1000 }
 -- removed from the first draft: INPUT_SETTLE_MS, INPUT_FIX_BUDGET, INPUT_FIX_WINDOW_MS (AQ3);
 -- PLAN_STOP_GRACE_MS (8.4 reads Control4's last word, not a grace); removed 2026-12-04:
@@ -2614,6 +2683,12 @@ guard.new{ ..., constants = { LINK_GRACE_MS = 20000 }, seat_window = function() 
 g:adopt("input_fix")         -- accepted in every wiring when wanted() names the box's source
                              --    and the box still syncs (else the seat's resume, 8.2)
 -- the budget: a confirmed resume is taken off try_times; a failed try stays (section 9)
+guard.CONSTANTS: FLAP_RESUMES = 6, FLAP_COUNT_MS = 600000, FLAP_WINDOW_MS = 30000
+                             -- amended 2026-12-04 (section 9, AR8): a confirmed resume
+                             --    counts when the link drops again within 30 s of its
+                             --    confirmation with the same contentSpecs as the drop before;
+                             --    more than 6 in 10 minutes release budget at the next write,
+                             --    until a new Control4 start (or a reset)
 -- removed: g:intent() (8.4 reads Control4's last word, not the guard)
 
 -- syncbox/av.lua, syncbox/follow.lua (B)

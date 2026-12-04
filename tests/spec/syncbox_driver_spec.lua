@@ -3430,6 +3430,25 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.is_true(env.TestCondition("BOOL_SYNC_READY", { VALUE = "True" }))
 		end)
 
+		it("holds Sync Ready and the settings write FIRMWARE_SETTLE_MS on a device action the driver does not know, "
+			.. "then goes on, with Attention naming it (4.5, amended 2026-12-04)", function()
+			local s = F.copy(F.state.HSB2)
+			s.device.action = "somethingNew"
+			local env, c4, box = paired(s, { bind = true, switching = true })
+			c4.advance(15000)
+			assert.equal("0", var(c4, "SYNC_READY"), "the value's first reads")
+			assert.equal(0, #box:requests_of("PUT", "/behavior"))
+			c4.advance(100000) -- 115 s from the first read
+			assert.equal("0", var(c4, "SYNC_READY"))
+			assert.equal(0, #box:requests_of("PUT", "/behavior"))
+			assert.is_nil(env.Properties["Status"]:find("somethingNew", 1, true), env.Properties["Status"])
+			c4.advance(70000) -- a read 120 s or more after the first
+			assert.equal("1", var(c4, "SYNC_READY"))
+			assert.equal(1, #box:requests_of("PUT", "/behavior"))
+			assert.truthy(env.Properties["Status"]:find("Attention: Living Room Sync Box has reported the device action "
+				.. "\"somethingNew\"", 1, true), env.Properties["Status"])
+		end)
+
 		it("gets the box ready on Get Ready: the wake alone, then Control4's input, no sync (5.4)", function()
 			local env, c4, box = asleep(F.state.HSB2_second_output, { bind = true })
 			local src = add_sources()

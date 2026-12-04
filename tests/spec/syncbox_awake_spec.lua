@@ -532,6 +532,71 @@ describe("syncbox/awake.lua (#602)", function()
 			assert.equal(1, #h.sent)
 		end)
 
+		-- 4.5 gate 5, amended 2026-12-04: only the known firmware actions hold for as long as they read.
+		it("holds the wake for as long as a known firmware action reads, past FIRMWARE_SETTLE_MS", function()
+			settled()
+			read({ asleep = true, action = "doFirmwareUpdate" }, 1000)
+			for _ = 1, 10 do
+				read({ asleep = true, action = "doFirmwareUpdate" }, 60000)
+			end
+			assert.equal(0, #h.sent)
+			assert.equal("firmware", a:status().reason)
+			assert.is_nil(a:status().attention)
+		end)
+
+		it("holds the wake FIRMWARE_SETTLE_MS on a device action it does not know, then wakes, said once on Attention",
+			function()
+				local odd = { action = "somethingNew" }
+				local asleep = { asleep = true, action = "somethingNew" }
+				settled(odd)                -- the value's first read: 0 s
+				read(asleep, 1000)          -- 11 s
+				read(asleep, 10000)         -- 21 s
+				assert.equal(0, #h.sent)
+				local st = a:status()
+				assert.equal("gated", st.state)
+				assert.equal("firmware", st.reason)
+				assert.equal(99000, st.next_ms)
+				read(asleep, 98000)         -- 119 s
+				assert.equal(0, #h.sent)
+				read(asleep, 1000)          -- 120 s: the same value for FIRMWARE_SETTLE_MS
+				assert.equal(1, #h.sent)
+				assert.same({ hdmiActive = true }, h.sent[1].fields)
+				local att = h.attentions()
+				assert.equal(1, #att)
+				assert.truthy(att[1]:find("\"somethingNew\"", 1, true), att[1])
+				assert.truthy(att[1]:find("Living Room Sync Box", 1, true), att[1])
+				assert.equal(att[1], a:status().attention)
+				local logged
+				for _, line in ipairs(lines) do
+					if line:find("[DEBUG]", 1, true) and line:find("somethingNew", 1, true) then logged = line end
+				end
+				assert.truthy(logged, "a debug line names the value")
+				-- The same value later holds nothing and is not said again.
+				h.ack()
+				read(odd, 1000)
+				read(asleep, 60000)
+				read(asleep, 10000)
+				assert.equal(2, #h.sent)
+				assert.equal(1, #h.attentions(), "said once")
+				-- The idle value ends the note.
+				read({ action = "none" }, 1000)
+				assert.is_nil(a:status().attention)
+			end)
+
+		it("restarts the clock on a new value, a value that is not text (\"unknown\") included", function()
+			settled({ action = "valueA" })
+			read({ asleep = true, action = "valueA" }, 1000)
+			read({ asleep = true, action = "valueA" }, 10000)       -- 21 s
+			read({ asleep = true, action = "unknown" }, 79000)      -- 100 s: another value
+			read({ asleep = true, action = "unknown" }, 30000)      -- 130 s
+			assert.equal(0, #h.sent, "valueA's settle does not carry over")
+			read({ asleep = true, action = "unknown" }, 89000)      -- 219 s
+			assert.equal(0, #h.sent)
+			read({ asleep = true, action = "unknown" }, 1000)       -- 220 s
+			assert.equal(1, #h.sent)
+			assert.truthy(h.attentions()[1]:find("\"unknown\"", 1, true))
+		end)
+
 		it("holds the wake while a Control4 write waits or a take-over runs (AC54)", function()
 			settled()
 			h.pending_now = true

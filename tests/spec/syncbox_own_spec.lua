@@ -477,6 +477,49 @@ describe("syncbox/own.lua (#602)", function()
 			assert.equal(1, #puts())
 		end)
 
+		-- Gate 5, amended 2026-12-04: only the known firmware actions hold for as long as they read.
+		it("sends nothing for as long as a known firmware action reads, past FIRMWARE_SETTLE_MS", function()
+			rig("HSB2", function(s) house(s); s.device.action = "checkForFirmwareUpdates" end)
+			contact()
+			for _ = 1, 5 do
+				c4.advance(60000)
+				read()
+			end
+			assert.equal(0, #puts())
+			h.state.device.action = "none"
+			read()
+			assert.equal(1, #puts())
+		end)
+
+		it("on a device action it does not know sends nothing for FIRMWARE_SETTLE_MS from its first read, then writes",
+			function()
+				rig("HSB2", function(s) house(s); s.device.action = "somethingNew" end)
+				contact()
+				assert.equal(0, #puts())
+				c4.advance(own.C.FIRMWARE_SETTLE_MS - own.C.CONTACT_GAP_MS - 1000)
+				read()
+				assert.equal(0, #puts(), "119 s after the value's first read")
+				c4.advance(1000)
+				read()
+				assert.equal(1, #puts())
+				assert.same({ input1 = { cecInputSwitch = 0, linkAutoSync = 0 } }, last_put())
+				local logged
+				for _, line in ipairs(lines) do
+					if line:find("[DEBUG]", 1, true) and line:find("somethingNew", 1, true) then logged = line end
+				end
+				assert.truthy(logged, "a debug line names the value")
+				-- Another value starts its own settle; the idle value none ends it at once.
+				h.state.device.action = "otherThing"
+				h.state.behavior.cecPowersave = 1
+				c4.advance(5000)
+				read()
+				assert.equal(1, #puts(), "a new value holds again")
+				h.state.device.action = "none"
+				read()
+				assert.equal(2, #puts())
+				assert.same({ cecPowersave = 0 }, last_put())
+			end)
+
 		it("keeps one PUT of its own out at a time", function()
 			rig("HSB2", house)
 			h:defer(true)
