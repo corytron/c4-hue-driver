@@ -152,24 +152,23 @@ describe("syncbox/offers.lua (#568)", function()
 		end)
 	end)
 
-	-- #602 (design 6.4, 7.2, 4.6): the driver's repairs, each listed while the
-	-- driver offers it and each a pick that asks the driver.
-	describe("the driver's repairs (#602)", function()
-		local offer, watch, sink, asked
+	-- #602 (design 4.6): the driver's repair, listed while the driver offers it and a pick that asks
+	-- the driver. Since 2026-12-05 (design AD13, 7.7) the cure's click and the cure watch's choice are
+	-- withdrawn: the Fix Sync Picture action runs the repair, and no cure watch exists.
+	describe("the driver's repair (#602)", function()
+		local sink, asked
 
 		local function with_repairs(extra)
 			rig("HSB2")
-			offer, watch, sink, asked = nil, false, false, {}
+			sink, asked = false, {}
 			local deps = {
-				remedy_offer = function() return offer end,
-				remedy = function(n)
-					asked[#asked + 1] = "remedy " .. n
-					return true, "Waking the box again on HDMI " .. n .. " (no picture for 20 s)"
-				end,
-				cure_watch_offer = function() return watch end,
-				cure_watch_clear = function() asked[#asked + 1] = "cure watch"; return true end,
 				sink_offer = function() return sink end,
 				sink_clear = function() asked[#asked + 1] = "sink"; return true, "The driver wakes the box again" end,
+				-- The withdrawn deps of 2026-12-04, should a driver still pass them: never asked.
+				remedy_offer = function() asked[#asked + 1] = "remedy_offer"; return { input = 1, remedy = "cure" } end,
+				remedy = function() asked[#asked + 1] = "remedy"; return true end,
+				cure_watch_offer = function() asked[#asked + 1] = "cure_watch_offer"; return true end,
+				cure_watch_clear = function() asked[#asked + 1] = "cure_watch_clear"; return true end,
 			}
 			for k, v in pairs(extra or {}) do deps[k] = v end
 			o = new_offers(deps)
@@ -182,77 +181,47 @@ describe("syncbox/offers.lua (#568)", function()
 			return out
 		end
 
-		it("lists each only while the driver offers it, after Resume Sync Now and before the wirings", function()
+		it("lists the sink watch's choice only while the driver offers it, after Resume Sync Now and before the "
+			.. "wirings; never the withdrawn cure's or cure watch's", function()
 			with_repairs({ resume_offer = function() return "sync ended with no sign of an HDMI change" end })
 			assert.same({ offers.OFFER_RESUME, "wiring:behind_receiver", "wiring:second_output" }, values_of(o:choices()))
-			offer, watch, sink = { input = 1, remedy = "cure" }, true, true
-			assert.same({ offers.OFFER_RESUME, "remedy:1", offers.OFFER_CURE_WATCH, offers.OFFER_SINK,
-				"wiring:behind_receiver", "wiring:second_output" }, values_of(o:choices()))
-			local items = o:choices()
-			assert.equal("Wake the box again on HDMI 1 now", items[2].text)
-			assert.equal("Repair a sync with no picture by itself again", items[3].text)
-			assert.equal("Wake the box while the room is off again", items[4].text)
-			offer = { input = 2, remedy = "reseat", why = "re-seated twice; is the source on?" }
-			assert.same({ text = "Re-seat HDMI 2 now (re-seated twice; is the source on?)", value = "remedy:2" },
-				o:choices()[2])
-			for _, bad in ipairs({ { input = 9 }, { input = 1.5 }, { input = "x" }, "remedy" }) do
-				offer = bad
-				assert.is_nil(o:choices()[2].value:find("^remedy:"), "not an input: not offered")
-			end
+			sink = true
+			assert.same({ offers.OFFER_RESUME, offers.OFFER_SINK, "wiring:behind_receiver", "wiring:second_output" },
+				values_of(o:choices()))
+			assert.equal("Wake the box while the room is off again", o:choices()[2].text)
+			assert.same({}, asked, "the withdrawn deps are never asked")
+			assert.is_nil(offers.OFFER_REMEDY)
+			assert.is_nil(offers.OFFER_CURE_WATCH)
+			assert.is_false(o:choose("remedy:1", function() error("not ours") end))
+			assert.is_false(o:choose("cure_watch:clear", function() error("not ours") end))
 		end)
 
-		it("asks the driver on a pick and says its answer; none sends anything here", function()
+		it("asks the driver on a pick and says its answer; nothing is sent here", function()
 			with_repairs()
-			offer, watch, sink = { input = 1, remedy = "cure" }, true, true
-			assert.same({ ok = true, text = "Waking the box again on HDMI 1 (no picture for 20 s)" }, click("remedy:1"))
-			assert.same({ ok = true, text = "The driver repairs a sync with no picture by itself again on this box" },
-				click(offers.OFFER_CURE_WATCH), "the driver's words, else the plain ones")
+			sink = true
 			assert.same({ ok = true, text = "The driver wakes the box again" }, click(offers.OFFER_SINK))
-			assert.same({ "remedy 1", "cure watch", "sink" }, asked)
+			assert.same({ "sink" }, asked)
 			assert.equal(0, #puts())
-			-- A wiring PUT on its way holds none of them up.
+			-- A wiring PUT on its way does not hold it up.
 			h:defer(true)
 			o:choose("wiring:behind_receiver", function() end)
-			assert.is_true(click("remedy:1").ok)
-			assert.equal(4, #asked)
+			assert.is_true(click(offers.OFFER_SINK).ok)
+			assert.equal(2, #asked)
 			h:answer()
 		end)
 
-		it("asks nothing for a pick of a list opened before the offer moved or ended", function()
+		it("asks nothing once the latch is gone, and catches a dep that raises", function()
 			with_repairs()
-			offer = { input = 2, remedy = "cure" }
-			local a = click("remedy:1")
-			assert.is_false(a.ok)
-			assert.truthy(a.text:find("^Nothing to repair any more"), a.text)
-			offer = nil
-			assert.is_false(click("remedy:2").ok)
-			assert.is_false(click("remedy:x").ok)
-			assert.same({}, asked)
-			watch, sink = false, false
-			assert.same({ ok = true, text = "Nothing to change: the driver already repairs a sync with no picture by "
-				.. "itself" }, click(offers.OFFER_CURE_WATCH))
 			assert.same({ ok = true, text = "Nothing to change: the driver already wakes the box while the room is off" },
 				click(offers.OFFER_SINK))
 			assert.same({}, asked)
-		end)
-
-		it("passes a refusal on, catches a dep that raises, and words a re-seat's default", function()
-			with_repairs({ remedy = function() return false, "Not done: the box is asleep" end })
-			offer = { input = 1, remedy = "cure" }
-			assert.same({ ok = false, text = "Not done: the box is asleep" }, click("remedy:1"))
-			with_repairs({ remedy = function() error("boom") end, remedy_offer = function() error("boom") end })
-			assert.equal(2, #o:choices(), "an offer that raises is no offer")
-			with_repairs({ remedy = function() error("boom") end })
-			offer = { input = 3, remedy = "cure" }
-			assert.same({ ok = false, text = "Wake the box again on HDMI 3 now: not done (an error; see the Lua output)" },
-				click("remedy:3"))
-			with_repairs({ remedy = function() return true end })
-			offer = { input = 1, remedy = "reseat" }
-			assert.same({ ok = true, text = "Re-seating HDMI 1" }, click("remedy:1"))
-			-- Without the driver's functions nothing is listed or asked.
+			with_repairs({ sink_clear = function() error("boom") end })
+			sink = true
+			assert.same({ ok = false, text = "Wake the box while the room is off again: not done (an error; see the Lua "
+				.. "output)" }, click(offers.OFFER_SINK))
+			-- Without the driver's functions nothing is listed.
 			rig("HSB2")
 			assert.equal(2, #o:choices())
-			assert.is_false(click("remedy:1").ok)
 		end)
 	end)
 

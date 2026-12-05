@@ -2,7 +2,7 @@
 -- #568; docs/hdmi-sync-stage4-design.md §1.4 and §5, design
 -- docs/hdmi-sync-design.md §5.8, contracts C1.5 and C2 in
 -- docs/hdmi-sync-contracts.md, owner's answer O17; #602,
--- docs/syncbox-awake-design.md 4.9, 7.2, 4.6 and 16.2): the clicks Sync Box
+-- docs/syncbox-awake-design.md 4.9, 4.6, 7.7 and 16.2): the clicks Sync Box
 -- Settings lists. The box's wiring setting (in line, behind a receiver, on a
 -- receiver's second output) is shown by the driver's Wiring row and changed
 -- only by a click here; the rest are the driver's own repairs, offered where
@@ -18,16 +18,11 @@
 --
 --   local o = offers.new{ client, poller, persist_get, persist_set,
 --                         persist_delete, now, log, resume_offer, resume,
---                         remedy_offer, remedy, cure_watch_offer,
---                         cure_watch_clear, sink_offer, sink_clear,
---                         behavior_busy }
+--                         sink_offer, sink_clear, behavior_busy }
 --   o:observe(model)     every good read (syncbox/state.lua's model)
 --   o:choices()          -> { { text, value } }: the Sync Box Settings items,
 --                        in this order: OFFER_RESUME while resume_offer()
---                        gives a text (#586); the remedy's click while
---                        remedy_offer() gives one (OFFER_REMEDY .. n); the
---                        cure watch's while cure_watch_offer() is true
---                        (OFFER_CURE_WATCH); the sink watch's while
+--                        gives a text (#586); the sink watch's while
 --                        sink_offer() is true (OFFER_SINK); then each wiring
 --                        the box can be set to and is not in now
 --                        (OFFER_WIRING[w], in WIRING_ORDER); then
@@ -77,24 +72,17 @@
 -- it. A pick asks resume() (the driver's: the guard's check, then the
 -- wiring's own sync start) -> ok, text, and says that text.
 --
--- The driver's repairs (#602), each listed only while its dep says so, each
--- a pick that asks the driver and says its answer (dep() -> ok, text), none a
--- write of this module, so a wiring PUT on its way holds none of them up:
---   - "Wake the box again on HDMI n now" (design 6.4, 7.2): the seat module's
---     cure, offered where it does not run by itself (a sync Control4 did not
---     start, a plan that is not sync, the guard not ARMED, over the budget,
---     the cure watch latched, a music start into an input at risk);
---     "Re-seat HDMI n now" under seat.REMEDY "reseat". remedy_offer() -> {
---     input = n, remedy = "cure" | "reseat", why = text or nil } or nil;
---     remedy(n) -> ok, text. The click is a Control4 start-type intent: the
---     driver sets Control4's last word to start (8.4). A pick of a list opened
---     before the offer moved to another input, or ended, asks nothing.
---   - "Repair a sync with no picture by itself again" (design 7.2): the cure
---     watch latched for this box in line or behind a receiver;
---     cure_watch_offer() -> true while latched; cure_watch_clear() -> ok, text.
+-- The driver's repair (#602), listed only while its dep says so, a pick that
+-- asks the driver and says its answer (dep() -> ok, text), no write of this
+-- module, so a wiring PUT on its way does not hold it up:
 --   - "Wake the box while the room is off again" (design 4.6): keep-awake's
 --     sink watch latched; sink_offer() -> true while latched; sink_clear() ->
 --     ok, text.
+-- Withdrawn on 2026-12-05 (design AD13, 7.7): "Wake the box again on HDMI n
+-- now" (the seat's cure offered where it did not run by itself), replaced by
+-- the device's own Composer action Fix Sync Picture and the programming
+-- command of the same name, and "Repair a sync with no picture by itself
+-- again", which cleared the cure watch, withdrawn with it.
 --
 -- The wiring's record is persisted plain (no secret in it) under WIRING_KEY:
 -- { v, box_id, at, values = { arcBypassMode = 0, soloMode = 0 } } [verified:
@@ -131,12 +119,7 @@ offers.OFFER_WIRING_RESTORE = "wiring:restore"
 offers.LABEL_WIRING_RESTORE = "Restore the box's wiring"
 offers.OFFER_RESUME = "resume:now"     -- #586
 offers.LABEL_RESUME = "Resume Sync Now"
--- #602 (design 6.4, 7.2, 4.6): the driver's repairs.
-offers.OFFER_REMEDY = "remedy:"        -- .. the input's number
-offers.LABEL_CURE = "Wake the box again on HDMI %d now"
-offers.LABEL_RESEAT = "Re-seat HDMI %d now"
-offers.OFFER_CURE_WATCH = "cure_watch:clear"
-offers.LABEL_CURE_WATCH = "Repair a sync with no picture by itself again"
+-- #602 (design 4.6): the driver's repair.
 offers.OFFER_SINK = "sink_watch:clear"
 offers.LABEL_SINK = "Wake the box while the room is off again"
 offers.UNKNOWN = "\226\128\148" -- an em dash: nothing known (as syncbox/state.lua)
@@ -452,39 +435,11 @@ function offers:ask(name, ...)
 	return unpack(res, 2)
 end
 
--- The remedy's click while the driver offers it: { input = n, remedy =
--- "cure" | "reseat", why } with n 1 to INPUTS, else nil.
-function offers:remedy_now_offer()
-	local o = self:ask("remedy_offer")
-	if type(o) ~= "table" then
-		return nil
-	end
-	local n = num.int(o.input, 1, offers.INPUTS)
-	if not n or num.finite(o.input) ~= n then
-		return nil
-	end
-	return { input = n, remedy = o.remedy == "reseat" and "reseat" or "cure",
-		why = type(o.why) == "string" and o.why ~= "" and o.why or nil }
-end
-
-local function remedy_label(o)
-	return string.format(o.remedy == "reseat" and offers.LABEL_RESEAT or offers.LABEL_CURE, o.input)
-end
-
 function offers:choices()
 	local out = {}
 	local resume = self:resume_text()
 	if resume then
 		out[1] = { text = cap(string.format("%s (%s)", offers.LABEL_RESUME, resume), 240), value = offers.OFFER_RESUME }
-	end
-	local remedy = self:remedy_now_offer()
-	if remedy then
-		local label = remedy_label(remedy)
-		out[#out + 1] = { text = cap(remedy.why and string.format("%s (%s)", label, remedy.why) or label, 240),
-			value = offers.OFFER_REMEDY .. remedy.input }
-	end
-	if self:ask("cure_watch_offer") == true then
-		out[#out + 1] = { text = offers.LABEL_CURE_WATCH, value = offers.OFFER_CURE_WATCH }
 	end
 	if self:ask("sink_offer") == true then
 		out[#out + 1] = { text = offers.LABEL_SINK, value = offers.OFFER_SINK }
@@ -776,37 +731,9 @@ function offers:repair(done, name, label, default_ok, ...)
 	return self:say(done, fine, text)
 end
 
--- The remedy's click: "remedy:<n>", asked only while the driver still
--- offers it on that input.
-function offers:remedy_pick(value, done)
-	local n = num.int(value:sub(#offers.OFFER_REMEDY + 1), 1, offers.INPUTS)
-	local o = self:remedy_now_offer()
-	if not (o and n and o.input == n) then
-		return self:say(done, false, "Nothing to repair any more on that input (the sync has its picture, or Control4 "
-			.. "acted meanwhile); open the What list again")
-	end
-	local label = remedy_label(o)
-	self.log.info("Sync box: Sync Box Settings: %s", label)
-	return self:repair(done, "remedy", label, o.remedy == "reseat" and string.format("Re-seating HDMI %d", n)
-		or string.format("Waking the box again on HDMI %d", n), n)
-end
-
 function offers:choose(value, done)
 	if value == offers.OFFER_RESUME then
 		self:resume_now(done)
-		return true
-	end
-	if type(value) == "string" and value:sub(1, #offers.OFFER_REMEDY) == offers.OFFER_REMEDY then
-		self:remedy_pick(value, done)
-		return true
-	end
-	if value == offers.OFFER_CURE_WATCH then
-		if self:ask("cure_watch_offer") ~= true then
-			self:say(done, true, "Nothing to change: the driver already repairs a sync with no picture by itself")
-		else
-			self:repair(done, "cure_watch_clear", offers.LABEL_CURE_WATCH,
-				"The driver repairs a sync with no picture by itself again on this box")
-		end
 		return true
 	end
 	if value == offers.OFFER_SINK then

@@ -2313,20 +2313,24 @@ Written on 2026-12-04 from the contract
 quoted text against the first build that brings it and paste what differs.
 Steps 187 and 188 were added on 2026-12-05 for the bridge's put-back (§10.2,
 the owner's AQ4 reversed: the lamps fade back to their state from before the
-film, R8's Goodnight aside; AM17 and AM29 of §14).
+film, R8's Goodnight aside; AM17 and AM29 of §14), and steps 189 and 190 the
+same evening for the owner's decision of R7 (AD13, §7 and §7.7: a sync with
+no picture is repaired by the input re-seat first and the power save and
+wake only if that does not bring the picture; the action and the
+programming command **Fix Sync Picture** run it once).
 The owner's manual says the same in prose: the Hue Sync Box device's
 Documentation tab, section 5 ("The box rests awake", "Control4 runs the
 box", "Ready before video", "A sync with no picture") and section 11, and
-the bridge's 16.3 and 16.4. Lua, properties removed, a command, two
-events, a conditional and a variable only: no `<capabilities>` change, so
-no controller reboot [assumed, AM18: step 178 settles it]. The Windows
+the bridge's 16.3 and 16.4. Lua, properties removed, an action, two
+commands, two events, a conditional and a variable only: no `<capabilities>`
+change, so no controller reboot [assumed, AM18: step 178 settles it]. The Windows
 session reads Composer, runs the actions and the programming commands
 (standing approval: no need to ask); the owner presses the box's button,
 uses the Hue Sync app and watches the TV and the lamp. None of these steps
 blocks the beta. Each takes under a minute.
 
 Setup: the bedroom's Hue Sync Box device, as for section U. `Debug Mode`
-On on the box device for steps 182 to 186, Off at the end (step 189). The Hue
+On on the box device for steps 182 to 186 and 189 to 190, Off at the end (step 191). The Hue
 Bridge's **After A Sync Ends** reads `Put the lights back` (the default) for
 steps 187 and 188.
 **Forget Pairing is not run on the house** (it would unpair the box): the
@@ -2336,7 +2340,10 @@ put-back of the box's own settings it starts is covered by the fakes.
      the build in place (step 1, or the deploy brief). Paste what Composer
      asks, if anything (expected: nothing). On the box device: **Driver
      Version** is the new build; **At Room Off** and **When The Source
-     Leaves The Box** are gone from Properties; **Input Switching** reads
+     Leaves The Box** are gone from Properties; the **Actions** tab lists
+     **Pair Sync Box**, **Sync Box Settings**, **Fix Sync Picture**, **Set
+     Source Sync Mode**, **Diagnostics** and **Forget Pairing**, in that
+     order; **Input Switching** reads
      `Kept off by Control4` (or names what it is still turning off, for a
      minute at most). The box device's Lua output holds no error and no
      `OnDriverRemovedFromProject` line for the update. Paste the
@@ -2357,13 +2364,18 @@ put-back of the box's own settings it starts is covered by the fakes.
      `Let Control4 choose inputs` and `Restore the box's input switching`
      are gone; the wiring choices remain (on the house, `Set the box to In
      line …` and `Set the box to Behind a receiver …`), and `Resume Sync
-     Now`, `Wake the box again on HDMI 1 now`, `Repair a sync with no
-     picture by itself again` and `Wake the box while the room is off
-     again` appear only when they apply. Cancel.
+     Now` and `Wake the box while the room is off again` appear only when
+     they apply. Since 2026-12-05 (AD13) no `Wake the box again on HDMI 1
+     now` or `Repair a sync with no picture by itself again` is ever
+     listed: the action **Fix Sync Picture** replaces the first, and the
+     second is withdrawn. Cancel.
      - **Done:** open.
 181. **Programming: the new items, and the old ones still resolve** (§3.4,
      §5.4; AM18). Read only. In Programming, select the box device: its
-     commands include **Get Ready** after **Select HDMI Input**, and
+     commands include **Get Ready** after **Select HDMI Input** and **Fix
+     Sync Picture** after **Get Ready**, its description `Fix the sync
+     picture of <box name> now: re-seat its input, then a short power save
+     and wake if there is still no picture`, and
      **Power Save** is still listed, its description `Kept for old
      programming: does nothing, the box stays awake`; its events end with
      **Sync Ready** and **Sync Not Ready**, after **Sync Resume Given Up**;
@@ -2436,8 +2448,34 @@ put-back of the box's own settings it starts is covered by the fakes.
      ended)`. Paste both **Last Action** rows, the seconds from the press to
      the fade (owner), and the bridge's log lines naming the area.
      - **Done:** open.
-189. **Clean up.** Remove the test programming of step 183, if any. Set
-     `Debug Mode` Off on the box device. Paste **Status** and **Input
+189. **Fix Sync Picture, the action** (§7.7, AD13; AC138). The bedroom
+     watching the Apple TV through the box, the lamp syncing with the
+     picture. Run the box device's action **Fix Sync Picture** once. At once
+     **Last Action** reads `Fix Sync Picture on HDMI 1: re-seating the
+     input, then a short power save and wake if there is still no
+     picture`; within about 10 seconds it reads `Fix Sync Picture on HDMI
+     1: re-seated the input (via HDMI n); picture there after N s (it was
+     there before too)`, and no power save was sent (the box's `seat:` lines
+     name no `cure:sleep`). The owner says whether the TV showed anything
+     (expected: nothing, as AM10's re-seat) and whether the lamp changed.
+     Paste both **Last Action** lines, the `seat:` lines and what the owner
+     saw. If a dark sync is on hand (a start after the box woke on another
+     input), run it then instead: the lines then read `re-seated the input
+     (via HDMI n)` and, if that did not bring the picture, `still no
+     picture 10 s later, so put the box in power save for N s and woke it on
+     HDMI 1; picture back after N s`, the TV showing the receiver's "no
+     signal" screen for those seconds (AM10).
+     - **Done:** open.
+190. **Fix Sync Picture, the programming command** (§7.7). In Programming,
+     run the box device's command **Fix Sync Picture** once (the session's
+     own test, removed afterwards; on the house a Navigator custom button
+     would call it the same way). **Last Action** reads as in step 189.
+     Then run it twice within a second: the second reads `Fix Sync Picture
+     not done: the box is being repaired already (re-seating HDMI 1)`.
+     Paste the lines.
+     - **Done:** open.
+191. **Clean up.** Remove the test programming of steps 183 and 190, if any.
+     Set `Debug Mode` Off on the box device. Paste **Status** and **Input
      Switching**.
      - **Done:** open.
 

@@ -1,6 +1,7 @@
 -- syncbox/seat.lua (#602, docs/syncbox-awake-design.md): a sync with no picture (6.1 to 6.4), the
--- seat record and the start recipes (5.2, 5.3), the cure and the re-seat with their gates, aborts,
--- folds and bounds (7.2 to 7.6), the input put-back (8.2) and the plan stop (8.4), as 16.3 lists for
+-- seat record and the start recipes (5.2, 5.3), the remedy's sequence (since 2026-12-05, AD13: the
+-- re-seat, then the cure if there is still no picture) with its gates, aborts, folds and bounds (7.2
+-- to 7.6), Fix Sync Picture (7.7), the input put-back (8.2) and the plan stop (8.4), as 16.3 lists for
 -- agent C. The module runs on the fake clock of tests/helpers/fake_c4.lua (c4.advance fires its
 -- timers), with stand-ins for the driver's dependencies (16.2); the reads are models as
 -- syncbox/state.lua builds them. Placeholders only: box 0A1B2C3D4E5F, Living Room, Apple TV.
@@ -83,11 +84,16 @@ local PASS_DARK = { mode = "passthrough", syncing = false, specs = NO_SIGNAL, vi
 
 describe("syncbox/seat.lua (#602)", function()
 	local seat, c4, h, s, lines
+	-- The inputs with a Composer connection a new harness starts with. The cure's own blocks connect
+	-- HDMI 3 and 4, so no input is free to re-seat through and the sequence starts at the cure (7.3,
+	-- 7.4 step 5): those blocks test the cure's steps as they stand.
+	local default_bound = {}
 
 	local function new_harness()
 		local hs = {
 			sent = {}, notes = {}, hurries = {}, store = {}, cancels = {}, resumes = {}, adopts = {}, soons = {}, drops = {},
-			wiring_now = "second_output", target_n = 1, bound_set = {}, watch_now = "watching", plan_now = "sync",
+			wiring_now = "second_output", target_n = 1, bound_set = default_bound, watch_now = "watching",
+			plan_now = "sync",
 			word = "start", gated_now = false, pending_now = false, guard_state = "ARMED", confirming = false,
 			cancel_result = false, send_result = true, box = BOX, last = nil,
 		}
@@ -236,7 +242,14 @@ describe("syncbox/seat.lua (#602)", function()
 	after_each(function()
 		log.set_debug(false)
 		log.sink = print
+		default_bound = {}
 	end)
+
+	-- No input free to re-seat through: the sequence is the cure alone (7.4 step 5).
+	local function no_away()
+		default_bound = { [3] = true, [4] = true }
+		h.bound_set = default_bound
+	end
 
 	-- 16.2: the constants and the shape --------------------------------------------------------------
 
@@ -251,9 +264,9 @@ describe("syncbox/seat.lua (#602)", function()
 			assert.equals(2000, c.CURE_START_MS)
 			assert.equals(15000, c.CURE_WAIT_MS)
 			assert.equals(20000, c.CURE_WINDOW_MS)
-			assert.equals(15000, c.CURE_SINK_MS)
+			assert.is_nil(c.CURE_SINK_MS, "the cure watch is withdrawn (AD13)")
 			assert.equals(1000, c.RESEAT_AWAY_MS)
-			assert.equals(15000, c.RESEAT_WAIT_MS)
+			assert.equals(10000, c.RESEAT_WAIT_MS, "the cure 10 s after the box is back (7.4 step 4)")
 			assert.equals(2, c.REMEDY_TRIES)
 			assert.equals(30000, c.REMEDY_GAP_MS)
 			assert.equals(6, c.REMEDY_BUDGET)
@@ -265,19 +278,21 @@ describe("syncbox/seat.lua (#602)", function()
 			assert.equals(1000, c.HURRY_MS)
 			assert.equals("SR0", seat.RECIPE)
 			assert.is_false(seat.SEAT_AT_REST)
-			assert.equals("cure", seat.REMEDY)
+			assert.is_nil(seat.REMEDY, "the remedy is the sequence (AD13)")
 		end)
 
 		it("offers every entry point of 16.2 and sends nothing without a read", function()
 			for _, name in ipairs({ "contact", "observe", "at_risk", "slept_on", "start_plan", "remedy_now", "fold",
-				"window", "view", "selected", "status", "reset", "clear_cure_watch" }) do
+				"window", "view", "selected", "status", "reset" }) do
 				assert.equals("function", type(s[name]), name)
 			end
+			assert.is_nil(s.clear_cure_watch, "withdrawn with the cure watch (AD13)")
 			assert.is_nil(s:window())
 			local st = s:status()
 			assert.is_false(st.dark)
-			assert.equals("cure", st.remedy)
-			assert.same({}, st.offers)
+			assert.is_false(st.manual)
+			assert.is_nil(st.offers)
+			assert.is_nil(st.cure_watch)
 			assert.equals(0, #h.sent)
 		end)
 
@@ -311,7 +326,8 @@ describe("syncbox/seat.lua (#602)", function()
 		it("is judged on 20 s of dark reads: syncing video, streaming, on Control4's input, plugged, no signal", function()
 			local st = verdict_after(dark(1))
 			assert.is_true(st.dark)
-			assert.equals("no picture on HDMI 1 (no signal while syncing)", st.note)
+			-- Not repaired by itself (the guard IDLE, 7.2): Status names Fix Sync Picture (6.4).
+			assert.equals("no picture on HDMI 1 (no signal while syncing; Fix Sync Picture repairs it)", st.note)
 		end)
 
 		it("is judged in game mode too", function()
@@ -365,7 +381,6 @@ describe("syncbox/seat.lua (#602)", function()
 			assert.is_false(st.dark)
 			assert.equals("no picture on HDMI 1 (no cable or the source is off)", st.note)
 			assert.equals(0, #h.sent)
-			assert.same({}, st.offers)
 		end)
 	end)
 
@@ -564,10 +579,9 @@ describe("syncbox/seat.lua (#602)", function()
 			assert.is_nil(after)
 			read(with(dark(1), { mode = "music", last_sync_mode = "music" }), 2000)
 			local st = s:status()
-			assert.equals("HDMI 1 may have no signal (the box woke on HDMI 2): Wake the box again on HDMI 1 now, in "
-				.. "Sync Box Settings", st.note)
+			assert.equals("HDMI 1 may have no signal (the box woke on HDMI 2): Fix Sync Picture repairs it", st.note)
 			assert.is_not_nil(st.attention)
-			assert.equals("Wake the box again on HDMI 1 now", st.offers[1].label)
+			assert.equals(0, #h.sent, "nothing automatic")
 		end)
 
 		it("passes a write that starts no sync through, dropping only the redundant selection", function()
@@ -581,7 +595,9 @@ describe("syncbox/seat.lua (#602)", function()
 
 	-- 7.4: the cure ---------------------------------------------------------------------------------
 
-	describe("the cure (7.4, R7)", function()
+	describe("the cure (7.4 step 5, R7): the sequence with no input to re-seat through", function()
+		before_each(no_away)
+
 		it("runs its steps in order on a dark verdict: sleep, an asleep read, 3 s, the wake alone, 2 s, the start",
 			function()
 				baseline(dark(1))
@@ -611,7 +627,7 @@ describe("syncbox/seat.lua (#602)", function()
 				assert.is_nil(s:window())
 				read({}, 1000) -- the picture
 				assert.matches("^No picture on HDMI 1 for %d+ s while syncing: put the box in power save for 4 s and "
-					.. "woke it on HDMI 1; picture back after 9 s$", h.last_say())
+					.. "woke it on HDMI 1 %(no free input to re%-seat it through%); picture back after 9 s$", h.last_say())
 				assert.equals(false, h.hurries[#h.hurries])
 				assert.is_false(s:status().dark)
 			end)
@@ -734,6 +750,8 @@ describe("syncbox/seat.lua (#602)", function()
 	end)
 
 	describe("the cure's gates (7.4 step 2)", function()
+		before_each(no_away)
+
 		it("waits while a gate of 4.5 holds, then cures", function()
 			baseline(dark(1))
 			h.gated_now = true
@@ -795,7 +813,8 @@ describe("syncbox/seat.lua (#602)", function()
 			assert.same({ "cure:sleep" }, h.steps())
 		end)
 
-		it("is offered only for a sync Control4 did not start, a plan that is not sync, or a guard not armed (7.2)",
+		it("is not automatic for a sync Control4 did not start, a plan that is not sync, or a guard not armed: "
+			.. "Status names Fix Sync Picture (7.2, 6.4)",
 			function()
 				local cases = {
 					{ "no last word", function() h.word = nil end },
@@ -815,7 +834,8 @@ describe("syncbox/seat.lua (#602)", function()
 					assert.equals(0, #h.sent, case[1])
 					local st = s:status()
 					assert.is_true(st.dark, case[1])
-					assert.equals("Wake the box again on HDMI 1 now", st.offers[1].label, case[1])
+					assert.equals("no picture on HDMI 1 (no signal while syncing; Fix Sync Picture repairs it)", st.note,
+						case[1])
 				end
 			end)
 
@@ -830,7 +850,9 @@ describe("syncbox/seat.lua (#602)", function()
 		end)
 	end)
 
-	describe("the cure's aborts and folds (7.4 step 10)", function()
+	describe("the cure's aborts and folds (7.4 step 5.7)", function()
+		before_each(no_away)
+
 		it("cancels a sleep not yet out at Room Off and sends nothing more", function()
 			baseline(dark(1))
 			dark_verdict(1)
@@ -1034,7 +1056,9 @@ describe("syncbox/seat.lua (#602)", function()
 		end)
 	end)
 
-	describe("the cure's bounds (7.4 step 9)", function()
+	describe("the cure's bounds (7.4 step 8)", function()
+		before_each(no_away)
+
 		local function failed_cure()
 			read(with(on(1), ASLEEP), 1000)
 			c4.advance(3000)
@@ -1058,11 +1082,11 @@ describe("syncbox/seat.lua (#602)", function()
 			assert.equals(2, #h.of("cure", "sleep"))
 			local st = s:status()
 			assert.is_true(st.gave_up)
-			assert.equals("no picture on HDMI 1 (woken again twice; is the source on?)", st.note)
-			assert.is_not_nil(st.attention)
-			assert.equals("Wake the box again on HDMI 1 now", st.offers[1].label)
-			assert.matches("^Still no picture on HDMI 1 after waking the box again on it twice; stopped trying",
-				h.last_say())
+			assert.equals("no picture on HDMI 1 (repaired twice; is the source on?)", st.note)
+			assert.equals("Still no picture on HDMI 1: is the source on? (Fix Sync Picture repairs it again)",
+				st.attention)
+			assert.equals("Still no picture on HDMI 1 after repairing it twice; stopped trying (Fix Sync Picture, in "
+				.. "the device's Actions or from programming, tries again)", h.last_say())
 		end)
 
 		it("waits for the guard to be armed again before the second try", function()
@@ -1091,7 +1115,8 @@ describe("syncbox/seat.lua (#602)", function()
 			dark_verdict(1)
 			reads(dark(1), 40000)
 			assert.equals(6, #h.of("cure", "sleep"))
-			assert.matches("not repaired by itself %(6 repairs in the last hour", h.last_say())
+			assert.equals("No picture on HDMI 1 while syncing; not repaired by itself (6 repairs in the last hour; Fix "
+				.. "Sync Picture repairs it now)", h.last_say())
 		end)
 
 		it("starts a new episode when the plan changes", function()
@@ -1106,91 +1131,613 @@ describe("syncbox/seat.lua (#602)", function()
 		end)
 	end)
 
-	describe("the cure watch (7.2)", function()
-		local function cure_and_wake(out_after)
+	-- 7.2 since 2026-12-05 (AD13): no cure watch; the cure is automatic in every wiring.
+	describe("no cure watch (7.2, withdrawn 2026-12-05 with AD13)", function()
+		before_each(no_away)
+
+		it("in line, latches nothing when the output does not link again after the cure's wake: the next dark "
+			.. "sync is repaired by itself", function()
+			h.wiring_now = "in_line"
 			baseline(dark(1))
 			dark_verdict(1)
 			read(with(on(1), ASLEEP), 1000)
 			c4.advance(3000)
-			read(with(on(1), PASS_DARK, { out = out_after }), 1000)
-		end
-
-		it("latches in line when the output does not read linked within CURE_SINK_MS of the wake (AC99)", function()
-			h.wiring_now = "in_line"
-			cure_and_wake("plugged")
-			for _ = 1, 15 do read(with(dark(1), { out = "plugged" }), 1000) end
+			read(with(on(1), PASS_DARK, { out = "plugged" }), 1000)
+			for _ = 1, 20 do read(with(dark(1), { out = "plugged" }), 1000) end
 			local st = s:status()
-			assert.is_true(st.cure_watch)
-			assert.matches("seemed to turn the TV or receiver off", st.attention)
-			assert.equals(true, h.store[seat.KEY].cure_watch)
-			local labels = {}
-			for _, o in ipairs(st.offers) do labels[#labels + 1] = o.label end
-			assert.is_true(labels[#labels] == "Repair a sync with no picture by itself again")
+			assert.is_nil(st.cure_watch)
+			assert.is_nil(st.attention)
+			assert.is_nil(h.store[seat.KEY].cure_watch)
+			s:start_plan({ mode = "video", syncActive = true }, h.last) -- Control4 starts the sync again
+			dark_verdict(1)
+			assert.equals(2, #h.of("cure", "sleep"))
 		end)
 
-		it("makes the cure offered only for that box until its choice clears it", function()
+		it("ignores a cure watch the build of 2026-12-04 persisted", function()
 			h.wiring_now = "in_line"
 			h.store[seat.KEY] = { v = 1, box_id = BOX, known = true, cure_watch = true }
 			baseline(dark(1))
 			dark_verdict(1)
-			assert.equals(0, #h.sent)
-			s:clear_cure_watch()
-			assert.is_false(s:status().cure_watch)
-			read(dark(1), 2000)
 			assert.same({ "cure:sleep" }, h.steps())
-		end)
-
-		it("does not latch when the output links again, nor on a second output", function()
-			h.wiring_now = "in_line"
-			cure_and_wake("linked")
-			c4.advance(20000)
-			assert.is_false(s:status().cure_watch)
-			h = new_harness()
-			new_seat()
-			cure_and_wake("plugged")
-			c4.advance(20000)
-			assert.is_false(s:status().cure_watch)
 		end)
 	end)
 
-	describe("the offered click (remedy_now)", function()
-		it("cures on HDMI n, with the input first when the box is elsewhere, and answers done", function()
-			h.word, h.guard_state = nil, "IDLE"
-			baseline(with(dark(2)))
-			local outcome
-			s:remedy_now(1, function(ok, text) outcome = { ok = ok, text = text } end)
-			read(with(dark(2)), 1000)
-			assert.same({ "cure:seat" }, h.steps())
-			assert.same({ hdmiSource = "input1" }, h.sent[1].fields)
-			h.ack(1, true)
+	-- 7.4 since 2026-12-05 (AD13): the sequence, the re-seat first --------------------------------------
+
+	describe("the sequence (7.4, AD13): the re-seat, then the cure if there is still no picture", function()
+		-- From the verdict: the away read 1 s later, the back write 1 s after it, its landing.
+		local function reseat_back(away)
+			read(with(dark(away or 3)), 1000)
+			c4.advance(1000)
+			h.ack(#h.sent, true)
+		end
+
+		it("re-seats first, through the lowest unplugged input with no connection, for 1 s; a picture ends it with "
+			.. "no power save (AC127)", function()
+			baseline(dark(1))
+			dark_verdict(1)
+			assert.same({ "reseat:away" }, h.steps())
+			assert.same({ hdmiSource = "input3" }, h.sent[1].fields)
+			assert.equals("reseat", s:window().kind)
+			assert.equals("no picture on HDMI 1: re-seating the input", s:status().note)
+			assert.is_true(s:status().reseating)
+			assert.equals(1, s:view(model(with(dark(3)))).input, "HDMI_INPUT held (7.5)")
+			assert.equals(1000, h.hurries[#h.hurries])
+			read(with(dark(3)), 1000)
+			c4.advance(999)
+			assert.equals(1, #h.sent)
+			c4.advance(1)
+			assert.same({ "reseat:away", "reseat:back" }, h.steps())
+			assert.same({ hdmiSource = "input1" }, h.sent[2].fields)
+			h.ack(2, true)
+			assert.is_nil(s:window())
+			read({}, 2000)
+			assert.matches("^No picture on HDMI 1 for %d+ s while syncing: re%-seated the input %(via HDMI 3%); picture "
+				.. "back after 4 s$", h.last_say())
+			assert.equals(0, #h.of("cure"))
+			assert.is_false(s:status().dark)
+			assert.equals(false, h.hurries[#h.hurries])
+			for _, w in ipairs(h.sent) do
+				assert.is_nil(w.fields.mode, "no power save")
+			end
+		end)
+
+		it("escalates to the cure when there is no picture 10 s after the box is back on B: one try in all (AC128)",
+			function()
+				baseline(dark(1))
+				dark_verdict(1)
+				reseat_back()
+				for _ = 1, 9 do read(dark(1), 1000) end
+				assert.equals(0, #h.of("cure"), "not before RESEAT_WAIT_MS")
+				assert.equals("no picture on HDMI 1: re-seating the input", s:status().note, "the wait is the re-seat's")
+				c4.advance(1000)
+				assert.same({ "reseat:away", "reseat:back", "cure:sleep" }, h.steps())
+				assert.same({ mode = "powersave" }, h.sent[3].fields)
+				assert.equals("cure", s:window().kind)
+				assert.equals("no picture on HDMI 1: waking the box again on it", s:status().note)
+				assert.equals(1, s:status().tries, "a sequence is one try (7.4 step 8)")
+				cure_through_start(1)
+				assert.same({ "reseat:away", "reseat:back", "cure:sleep", "cure:wake", "cure:start" }, h.steps())
+				read(dark(1), 1000)
+				read({}, 1000)
+				assert.matches("^No picture on HDMI 1 for %d+ s while syncing: re%-seated the input %(via HDMI 3%), still "
+					.. "no picture 10 s later, so put the box in power save for 4 s and woke it on HDMI 1; picture back "
+					.. "after %d+ s$", h.last_say())
+			end)
+
+		it("counts the 10 s from the box being back (the back write's landing), not from its send", function()
+			baseline(dark(1))
+			dark_verdict(1)
+			read(with(dark(3)), 1000)
+			c4.advance(1000)
+			c4.advance(4000)
+			h.ack(2, true) -- the landing, 4 s after the send
+			c4.advance(8500)
+			read(dark(1), 500)
+			assert.equals(0, #h.of("cure"))
+			c4.advance(1000)
+			assert.same({ "reseat:away", "reseat:back", "cure:sleep" }, h.steps())
+		end)
+
+		it("ends with no cure at a picture after the 10 s while a gate holds the cure (AC131)", function()
+			baseline(dark(1))
+			dark_verdict(1)
+			reseat_back()
+			h.gated_now = true -- a Control4 write waits: the cure waits for it
+			for _ = 1, 12 do read(dark(1), 1000) end
+			assert.equals(0, #h.of("cure"))
+			read({}, 1000)
+			h.gated_now = false
+			read({}, 1000)
+			assert.equals(0, #h.of("cure"))
+			assert.matches("^No picture on HDMI 1 for %d+ s while syncing: re%-seated the input %(via HDMI 3%); picture "
+				.. "back after %d+ s$", h.last_say())
+		end)
+
+		it("holds the cure, as a gate does, at a read in the escalation with no dark verdict, and cures at the next "
+			.. "dark read (in line, the TV handshakes again after the re-seat)", function()
+			h.wiring_now = "in_line"
+			baseline(dark(1))
+			dark_verdict(1)
+			reseat_back()
+			for _ = 1, 9 do read(dark(1), 1000) end
+			read(with(dark(1), { out = "plugged" }), 900) -- the read just before the 10 s: the output not linked
+			c4.advance(100)
+			assert.same({ "reseat:away", "reseat:back" }, h.steps(), "no power save with the output not linked (7.2)")
+			assert.equals("no picture on HDMI 1: waking the box again on it", s:status().note)
 			read(dark(1), 1000)
-			assert.same({ "cure:seat", "cure:sleep" }, h.steps())
+			assert.same({ "reseat:away", "reseat:back", "cure:sleep" }, h.steps())
+			assert.equals(1, s:status().tries, "still one try")
+		end)
+
+		it("ends the try as failed when no dark verdict comes back within the cap; the second try follows "
+			.. "REMEDY_GAP_MS later, then the give-up (7.4 steps 2 and 8)", function()
+			h.wiring_now = "in_line"
+			local tv_off = with(dark(1), { out = "plugged" })
+			baseline(dark(1))
+			dark_verdict(1)
+			reseat_back()
+			for _ = 1, 10 do read(tv_off, 1000) end -- the 10 s run out with the output not linked
+			reads(tv_off, 36000, 1000) -- the escalation's cap (35 s)
+			assert.same({ "reseat:away", "reseat:back" }, h.steps())
+			assert.is_false(s:status().curing)
+			assert.is_false(s:status().reseating)
+			assert.equals(1, s:status().tries)
+			reads(dark(1), 30000)
+			assert.equals(2, #h.of("reseat", "away"), "the second try, the whole sequence again")
+			assert.equals(2, s:status().tries)
+			read(with(dark(3)), 1000)
+			c4.advance(1000)
+			h.ack(#h.sent, true)
+			for _ = 1, 10 do read(tv_off, 1000) end
+			reads(tv_off, 36000, 1000)
+			assert.equals(0, #h.of("cure"))
+			assert.is_true(s:status().gave_up)
+			assert.equals("Still no picture on HDMI 1 after repairing it twice; stopped trying (Fix Sync Picture, in the "
+				.. "device's Actions or from programming, tries again)", h.last_say())
+			reads(dark(1), 60000)
+			assert.equals(2, #h.of("reseat", "away"), "nothing more by itself")
+			assert.equals("Still no picture on HDMI 1: is the source on? (Fix Sync Picture repairs it again)",
+				s:status().attention)
+		end)
+
+		it("counts a try that a stop of the box ends during the wait as failed: the guard's resume, still dark, "
+			.. "gets the second try REMEDY_GAP_MS later (7.4 step 8)", function()
+			baseline(dark(1))
+			dark_verdict(1)
+			reseat_back()
+			read(with(on(1), PASS_DARK), 1000) -- the box drops the sync
+			assert.is_false(s:status().reseating)
+			reads(dark(1), 40000) -- the guard resumed it, dark
+			assert.equals(2, #h.of("reseat", "away"))
+			assert.equals(2, s:status().tries)
+		end)
+
+		it("ends with the plain re-seat's text, not a cure, when the box takes no away input and the picture comes "
+			.. "before the cure's sleep (AC130, AC131)", function()
+			baseline(dark(1))
+			dark_verdict(1)
+			h.gated_now = true -- a Control4 write waits: the cure waits for it
+			h.ack(1, false, "refused")
+			assert.same({ "reseat:away" }, h.steps())
+			read({}, 1000)
+			assert.same({ "reseat:away" }, h.steps())
+			assert.matches("^No picture on HDMI 1 for %d+ s while syncing: could not re%-seat the input; picture back "
+				.. "after %d+ s$", h.last_say())
+		end)
+
+		it("goes to the cure at once with no free input, on HSB3, or when the box does not take the away input "
+			.. "(AC129, AC130)", function()
+			h.bound_set = { [3] = true, [4] = true } -- HDMI 2 is plugged: never by itself
+			baseline(dark(1))
+			dark_verdict(1)
+			assert.same({ "cure:sleep" }, h.steps())
+			h = new_harness()
+			new_seat()
+			local one = { model = "HSB3", inputs = { { n = 1, status = "plugged" } } }
+			baseline(with(dark(1), one))
+			reads(with(dark(1), one), 20000)
+			assert.same({ "cure:sleep" }, h.steps())
+			h = new_harness()
+			new_seat()
+			baseline(dark(1))
+			dark_verdict(1)
+			h.ack(1, false, "refused")
+			assert.same({ "reseat:away", "cure:sleep" }, h.steps())
 			cure_through_start(1)
 			read(dark(1), 1000)
 			read({}, 1000)
-			assert.is_true(outcome.ok)
-			assert.matches("as asked in Sync Box Settings", outcome.text)
+			assert.matches(": could not re%-seat the input, so put the box in power save for 4 s and woke it on HDMI 1; "
+				.. "picture back after %d+ s$", h.last_say())
 		end)
 
-		it("refuses while another repair runs", function()
+		it("ends with no cure at a stop, Room Off, or a Control4 input during the re-seat or its wait; the back write "
+			.. "still goes after Room Off (AC132, AC133)", function()
+			-- A person's stop (the Hue app) during the wait: no cure would start the sync again (R6).
 			baseline(dark(1))
 			dark_verdict(1)
-			local outcome
-			s:remedy_now(1, function(ok, text) outcome = { ok = ok, text = text } end)
-			assert.is_false(outcome.ok)
+			reseat_back()
+			read(with(on(1), PASS_DARK), 1000)
+			c4.advance(30000)
+			assert.same({ "reseat:away", "reseat:back" }, h.steps())
+			assert.is_nil(s:window())
+			-- Room Off during the away step: the back write still goes, then nothing.
+			h = new_harness()
+			new_seat()
+			baseline(dark(1))
+			dark_verdict(1)
+			h.watch_now, h.plan_now = "off", "off"
+			read(with(dark(3)), 1000)
+			c4.advance(1000)
+			assert.same({ "reseat:away", "reseat:back" }, h.steps(), "the back write still goes")
+			h.ack(2, true)
+			c4.advance(30000)
+			assert.same({ "reseat:away", "reseat:back" }, h.steps())
+			-- A Control4 input write during the wait.
+			h = new_harness()
+			new_seat()
+			baseline(dark(1))
+			dark_verdict(1)
+			reseat_back()
+			h.pending_now = true
+			read(dark(1), 1000)
+			h.pending_now = false
+			c4.advance(30000)
+			assert.same({ "reseat:away", "reseat:back" }, h.steps())
+			-- A Control4 input write during the away step: no back write.
+			h = new_harness()
+			new_seat()
+			baseline(dark(1))
+			dark_verdict(1)
+			h.pending_now = true
+			read(with(dark(3)), 1000)
+			c4.advance(1000)
+			assert.same({ "reseat:away" }, h.steps())
+			-- Room Off folded at the re-seat's window: the back write still goes.
+			h = new_harness()
+			new_seat()
+			baseline(dark(1))
+			dark_verdict(1)
+			assert.is_false(s:fold({ syncActive = false }, { kind = "off" }))
+			read(with(dark(3)), 1000)
+			c4.advance(1000)
+			assert.same({ "reseat:away", "reseat:back" }, h.steps())
 		end)
 
-		it("resets the episode after a give-up", function()
+		it("re-seats 10 s after a start into an input at risk too, in every wiring (SR0)", function()
+			for _, wiring in ipairs({ "second_output", "in_line", "behind_receiver" }) do
+				h = new_harness()
+				h.wiring_now = wiring
+				new_seat()
+				baseline(with(on(2), PASS))
+				woke_elsewhere(2)
+				local _, after = s:start_plan({ hdmiSource = "input1", mode = "video", syncActive = true }, h.last)
+				assert.equals("cure", after, wiring)
+				reads(dark(1), 8000)
+				assert.equals(0, #h.sent, wiring)
+				read(dark(1), 2000)
+				assert.same({ "reseat:away" }, h.steps(), wiring)
+				read(with(dark(3)), 1000)
+				c4.advance(1000)
+				h.ack(2, true)
+				read({}, 2000)
+				assert.matches("^HDMI 1 was selected after the box woke on HDMI 2 and had no picture for 10 s: re%-seated "
+					.. "the input %(via HDMI 3%); picture back after 4 s$", h.last_say(), 1, false)
+			end
+		end)
+
+		it("tries the whole sequence again REMEDY_GAP_MS after a failed one; each counts once", function()
 			baseline(dark(1))
 			dark_verdict(1)
+			reseat_back()
+			for _ = 1, 10 do read(dark(1), 1000) end
+			assert.equals(1, #h.of("cure", "sleep"))
 			read(with(on(1), ASLEEP), 1000)
 			c4.advance(3000)
 			read(with(on(1), PASS_DARK), 1000)
 			read(with(on(1), PASS_DARK), 2000)
-			for _ = 1, 8 do read(with(dark(1)), 2000) end
-			s:remedy_now(1)
+			for _ = 1, 8 do read(dark(1), 2000) end -- no picture within CURE_WAIT_MS
+			assert.is_nil(s:window())
+			assert.equals(1, s:status().tries)
+			reads(dark(1), 30000)
+			assert.equals(2, #h.of("reseat", "away"), "the second try starts with the re-seat again")
+			assert.equals(2, s:status().tries)
+		end)
+	end)
+
+	-- 7.7 (AD13): Fix Sync Picture ---------------------------------------------------------------------
+
+	describe("Fix Sync Picture (remedy_now, 7.7)", function()
+		local outcome
+
+		local function run(n)
+			outcome = nil
+			return s:remedy_now(n, function(ok, text) outcome = { ok = ok, text = text } end)
+		end
+
+		it("runs the sequence once with no dark verdict: the re-seat, then the cure, its end told once", function()
+			h.word, h.guard_state = nil, "IDLE" -- Leave it: nothing repairs by itself
+			baseline(dark(1))
+			local ok, first = run()
+			assert.is_true(ok)
+			assert.equals("Fix Sync Picture on HDMI 1: re-seating the input, then a short power save and wake if there "
+				.. "is still no picture", first)
+			assert.equals(0, #h.sent, "two reads 1 s apart first (AF11)")
 			read(dark(1), 1000)
-			assert.equals(2, #h.of("cure", "sleep"))
+			assert.same({ "reseat:away" }, h.steps())
+			assert.is_true(s:status().manual)
+			assert.equals("Fix Sync Picture on HDMI 1: re-seating the input", s:status().note)
+			read(with(dark(3)), 1000)
+			c4.advance(1000)
+			h.ack(2, true)
+			for _ = 1, 10 do read(dark(1), 1000) end
+			assert.same({ "reseat:away", "reseat:back", "cure:sleep" }, h.steps())
+			assert.equals("Fix Sync Picture on HDMI 1: waking the box again on it", s:status().note)
+			cure_through_start(1)
+			read(dark(1), 1000)
+			assert.is_nil(outcome)
+			read({}, 1000)
+			assert.is_true(outcome.ok)
+			assert.matches("^Fix Sync Picture on HDMI 1: re%-seated the input %(via HDMI 3%), still no picture 10 s "
+				.. "later, so put the box in power save for 4 s and woke it on HDMI 1; picture back after %d+ s$",
+				outcome.text)
+			assert.same({}, h.says(), "said by the caller (the driver's Last Action), not twice")
+			assert.is_false(s:status().manual)
+		end)
+
+		it("says the picture was there before too, with no cure (AC138)", function()
+			h.word, h.guard_state = nil, "IDLE"
+			baseline({})
+			assert.is_true((run()))
+			read({}, 1000)
+			assert.same({ "reseat:away" }, h.steps())
+			read(with(on(3), { specs = NO_SIGNAL, video_supported = false }), 1000)
+			c4.advance(1000)
+			h.ack(2, true)
+			read({}, 1000)
+			assert.is_true(outcome.ok)
+			assert.matches("^Fix Sync Picture on HDMI 1: re%-seated the input %(via HDMI 3%); picture there after %d+ s "
+				.. "%(it was there before too%)$", outcome.text)
+			assert.equals(0, #h.of("cure"))
+		end)
+
+		it("refuses at once, sending nothing, with why (AC135, AC136, AC140, AC143)", function()
+			local function refused(setup, why)
+				h = new_harness()
+				setup()
+				new_seat()
+				if not h.no_read then baseline(h.base or {}) end
+				local ok, text = s:remedy_now(nil, function() error("done is not called for a refusal") end)
+				assert.is_false(ok)
+				assert.equals(why, text)
+				assert.equals(0, #h.sent)
+				assert.is_false(s:status().manual)
+			end
+			refused(function() h.no_read = true end, "the driver has not read the box yet")
+			refused(function() h.guard_state = "HOLDING" end,
+				"the sync is being started again after an HDMI change; try again in a few seconds")
+			refused(function() h.base = { action = "doFirmwareUpdate" } end, "the box is busy with a firmware action")
+			refused(function() h.base = { overheating = true } end, "the box reports overheating")
+			refused(function() h.base = { undervolt = true } end, "the box reports undervolt")
+			refused(function() h.wiring_now, h.target_n, h.base = "in_line", nil, PASS end,
+				"nothing is routed through the box")
+			refused(function() h.target_n, h.base = nil, PASS end, "the driver does not know the box's wired input: "
+				.. "connect the receiver's second output to the box's HDMI input in Composer")
+			refused(function() h.wiring_now, h.target_n, h.base = "behind_receiver", nil, PASS end,
+				"the driver does not know the box's wired input: connect the receiver to the box's HDMI input in "
+					.. "Composer")
+			-- A repair already running, the driver's own: it goes on.
+			h = new_harness()
+			new_seat()
+			baseline(dark(1))
+			dark_verdict(1)
+			local ok, text = s:remedy_now()
+			assert.is_false(ok)
+			assert.equals("the box is being repaired already (re-seating HDMI 1)", text)
+			assert.same({ "reseat:away" }, h.steps())
+			assert.is_not_nil(s:window())
+			-- ... or a cure.
+			h = new_harness()
+			no_away()
+			new_seat()
+			baseline(dark(1))
+			dark_verdict(1)
+			text = select(2, s:remedy_now())
+			assert.equals("the box is being repaired already (waking the box again on HDMI 1)", text)
+			-- An input put-back on its way.
+			h = new_harness()
+			new_seat()
+			baseline({})
+			read(on(2), 2000)
+			read(on(2), 1000)
+			assert.same({ "input_fix" }, h.steps())
+			text = select(2, s:remedy_now())
+			assert.equals("the driver is putting the box back on HDMI 1", text)
+		end)
+
+		it("with no target, repairs the input the running sync started on", function()
+			h.target_n, h.word, h.guard_state = nil, nil, "IDLE"
+			baseline(dark(2))
+			local ok, first = run()
+			assert.is_true(ok)
+			assert.matches("^Fix Sync Picture on HDMI 2:", first)
+			read(dark(2), 1000)
+			assert.same({ hdmiSource = "input3" }, h.sent[1].fields)
+		end)
+
+		it("waits for a box asleep, then runs (AC137); ends when it does not wake within the cap", function()
+			h.word, h.guard_state = nil, "IDLE"
+			baseline(with(on(1), ASLEEP))
+			assert.is_true((run()))
+			read(with(on(1), ASLEEP), 1000)
+			assert.equals(0, #h.sent)
+			read(dark(1), 1000)
+			assert.equals(0, #h.sent, "two awake reads 1 s apart: an asleep read is not one of them")
+			read(dark(1), 1000)
+			assert.same({ "reseat:away" }, h.steps())
+			h = new_harness()
+			h.word, h.guard_state = nil, "IDLE"
+			new_seat()
+			baseline(with(on(1), ASLEEP))
+			run()
+			c4.advance(35000)
+			assert.is_false(outcome.ok)
+			assert.equals("Fix Sync Picture on HDMI 1 ended: the box was not ready", outcome.text)
+			assert.equals(0, #h.sent)
+		end)
+
+		it("runs after a give-up and over the hour's budget, counts toward it, and starts the episode afresh (AC141)",
+			function()
+				no_away()
+				h.bound_set = { [2] = true, [3] = true, [4] = true } -- no input free, even for a person's run
+				new_seat({ REMEDY_BUDGET = 1 })
+				baseline(dark(1))
+				dark_verdict(1)
+				read(with(on(1), ASLEEP), 1000)
+				c4.advance(3000)
+				read(with(on(1), PASS_DARK), 1000)
+				read(with(on(1), PASS_DARK), 2000)
+				for _ = 1, 8 do read(dark(1), 2000) end
+				assert.is_true(s:status().gave_up)
+				assert.is_true((run()))
+				read(dark(1), 1000)
+				assert.equals(2, #h.of("cure", "sleep"))
+				assert.is_false(s:status().gave_up)
+				assert.equals(1, s:status().tries)
+			end)
+
+		it("brings a box on another input back to B with the back write alone (7.4 step 3)", function()
+			h.word, h.guard_state = nil, "IDLE"
+			baseline(dark(2))
+			assert.is_true((run()))
+			read(dark(2), 1000)
+			assert.same({ "reseat:back" }, h.steps())
+			assert.same({ hdmiSource = "input1" }, h.sent[1].fields)
+			h.ack(1, true)
+			read({}, 1000)
+			assert.is_true(outcome.ok)
+			assert.matches("^Fix Sync Picture on HDMI 1: switched the box from HDMI 2 back to HDMI 1; picture back after "
+				.. "%d+ s$", outcome.text)
+		end)
+
+		it("on a box that does not sync: the re-seat, then the cure with no start, whose wake ends it (AC139)",
+			function()
+				h.word, h.guard_state, h.watch_now, h.plan_now = nil, "IDLE", "off", "off"
+				baseline(with(on(1), PASS_DARK))
+				assert.is_true((run()))
+				read(with(on(1), PASS_DARK), 1000)
+				assert.same({ "reseat:away" }, h.steps())
+				read(with(on(3), PASS_DARK), 1000)
+				c4.advance(1000)
+				h.ack(2, true)
+				for _ = 1, 10 do read(with(on(1), PASS_DARK), 1000) end
+				assert.same({ "reseat:away", "reseat:back", "cure:sleep" }, h.steps())
+				read(with(on(1), ASLEEP), 1000)
+				c4.advance(3000)
+				read(with(on(1), PASS_DARK), 1000)
+				assert.same({ "reseat:away", "reseat:back", "cure:sleep", "cure:wake" }, h.steps(), "no start")
+				assert.is_true(outcome.ok)
+				assert.equals("Fix Sync Picture on HDMI 1: re-seated the input (via HDMI 3), still no picture 10 s later, "
+					.. "so put the box in power save for 4 s and woke it on HDMI 1", outcome.text)
+			end)
+
+		it("says why a run ended without the picture", function()
+			h.word, h.guard_state = nil, "IDLE"
+			baseline({})
+			run()
+			read({}, 1000)
+			h.target_n = 2 -- Control4 routes another source meanwhile
+			read(with(on(3)), 1000)
+			c4.advance(1000)
+			h.ack(2, true)
+			assert.is_false(outcome.ok)
+			assert.equals("Fix Sync Picture on HDMI 1 ended: Control4 changed the plan", outcome.text)
+			-- A cure with no picture within CURE_WAIT_MS of its start.
+			h = new_harness()
+			h.word, h.guard_state = nil, "IDLE"
+			h.bound_set = { [2] = true, [3] = true, [4] = true }
+			new_seat()
+			baseline(dark(1))
+			run()
+			read(dark(1), 1000)
+			cure_through_start(1)
+			for _ = 1, 8 do read(dark(1), 2000) end
+			assert.is_false(outcome.ok)
+			assert.matches("^Fix Sync Picture on HDMI 1: still no picture after put the box in power save for %d s and "
+				.. "woke it on HDMI 1 %(no free input to re%-seat it through%); is the source on%?$", outcome.text)
+		end)
+
+		it("may re-seat through a plugged input with no connection, which the driver never does by itself (7.3)",
+			function()
+				h.bound_set = { [3] = true, [4] = true }
+				h.word, h.guard_state = nil, "IDLE"
+				baseline(dark(1))
+				run()
+				read(dark(1), 1000)
+				assert.same({ hdmiSource = "input2" }, h.sent[1].fields)
+			end)
+
+		it("on a box with no free input at all, says so and goes to the cure", function()
+			no_away()
+			h.bound_set = { [2] = true, [3] = true, [4] = true }
+			h.word, h.guard_state = nil, "IDLE"
+			baseline(dark(1))
+			local _, first = run()
+			assert.equals("Fix Sync Picture on HDMI 1: a short power save and wake if there is no picture (no free input "
+				.. "to re-seat it through)", first)
+			read(dark(1), 1000)
+			assert.same({ "cure:sleep" }, h.steps())
+		end)
+
+		it("on a box with no free input that shows a picture, sends nothing and says so (7.4 step 4: no cure on a "
+			.. "picture)", function()
+			no_away()
+			h.bound_set = { [2] = true, [3] = true, [4] = true }
+			h.word, h.guard_state = nil, "IDLE"
+			baseline({})
+			assert.is_true((run()))
+			read({}, 1000)
+			assert.same({}, h.steps())
+			assert.is_true(outcome.ok)
+			assert.equals("Fix Sync Picture on HDMI 1: the box shows a picture there, so nothing was sent (no free input "
+				.. "to re-seat it through)", outcome.text)
+			assert.is_false(s:status().manual)
+		end)
+
+		it("puts the box back on B when the back write is not taken, and ends at a picture there with no sleep "
+			.. "(AC130, AC131)", function()
+			h.word, h.guard_state = nil, "IDLE"
+			baseline(dark(2))
+			assert.is_true((run()))
+			read(dark(2), 1000)
+			assert.same({ "reseat:back" }, h.steps())
+			h.ack(1, false, "refused")
+			assert.same({ "reseat:back", "cure:seat" }, h.steps())
+			h.ack(2, true)
+			read({}, 1000)
+			assert.same({ "reseat:back", "cure:seat" }, h.steps(), "no power save after a picture")
+			assert.is_true(outcome.ok)
+			assert.matches("^Fix Sync Picture on HDMI 1: could not re%-seat the input; picture back after %d+ s$",
+				outcome.text)
+		end)
+
+		it("keeps the poller hurried through a late re-seat and its wait: the trigger's cap does not end it", function()
+			h.word, h.guard_state = nil, "IDLE"
+			baseline(with(on(1), ASLEEP))
+			run()
+			for _ = 1, 28 do read(with(on(1), ASLEEP), 1000) end
+			read(dark(1), 1000)
+			read(dark(1), 1000) -- the box woke about 30 s after the run began
+			assert.same({ "reseat:away" }, h.steps())
+			read(with(dark(3)), 1000)
+			c4.advance(1000)
+			h.ack(2, true)
+			c4.advance(4000) -- past 35 s from the run's trigger, inside the re-seat's wait
+			assert.is_true(s:status().reseating)
+			assert.equals(1000, h.hurries[#h.hurries])
+			read({}, 1000)
+			assert.is_true(outcome.ok)
+			assert.equals(false, h.hurries[#h.hurries])
 		end)
 	end)
 
@@ -1310,74 +1857,6 @@ describe("syncbox/seat.lua (#602)", function()
 			read(with(on(1), PASS_DARK), 1000)
 			read(with(on(1), PASS_DARK), 2000)
 			assert.equals(0, #h.of("cure"))
-		end)
-	end)
-
-	-- The re-seat, behind seat.REMEDY ----------------------------------------------------------------
-
-	describe("the re-seat (REMEDY = \"reseat\", 7.3, 7.4)", function()
-		before_each(function()
-			seat.REMEDY = "reseat"
-		end)
-		after_each(function()
-			seat.REMEDY = "cure"
-		end)
-
-		it("goes to the lowest unplugged input with no connection for 1 s, then back, and sends no power save",
-			function()
-				h.bound_set = { [1] = true, [3] = true }
-				baseline(dark(1))
-				dark_verdict(1)
-				assert.same({ "reseat:away" }, h.steps())
-				assert.same({ hdmiSource = "input4" }, h.sent[1].fields)
-				assert.equals("reseat", s:window().kind)
-				local v = s:view(model(with(dark(4))))
-				assert.equals(1, v.input)
-				read(with(dark(4)), 1000)
-				c4.advance(1000)
-				assert.same({ "reseat:away", "reseat:back" }, h.steps())
-				assert.same({ hdmiSource = "input1" }, h.sent[2].fields)
-				h.ack(2, true)
-				assert.is_nil(s:window())
-				read({}, 2000)
-				assert.matches("re%-seated the input %(via HDMI 4%); picture back after 2 s", h.last_say())
-				for _, w in ipairs(h.sent) do
-					assert.is_nil(w.fields.mode)
-				end
-			end)
-
-		it("never goes to a connected input, and a plugged one is offered only", function()
-			h.bound_set = { [3] = true, [4] = true }
-			baseline(dark(1))
-			dark_verdict(1)
-			assert.equals(0, #h.sent)
-			assert.equals("Re-seat HDMI 1 now", s:status().offers[1].label)
-			s:remedy_now(1)
-			read(dark(1), 1000)
-			assert.same({ hdmiSource = "input2" }, h.sent[1].fields) -- the plugged input, on the click
-		end)
-
-		it("is impossible on a box with one input (HSB3): report only", function()
-			baseline(with(dark(1), { model = "HSB3", inputs = { { n = 1, status = "plugged" } } }))
-			reads(with(dark(1), { model = "HSB3", inputs = { { n = 1, status = "plugged" } } }), 20000)
-			assert.equals(0, #h.sent)
-		end)
-
-		it("still sends the back write after Room Off, but not after a Control4 input write", function()
-			baseline(dark(1))
-			dark_verdict(1)
-			assert.is_false(s:fold({ syncActive = false }, { kind = "off" }))
-			read(with(dark(3)), 1000)
-			c4.advance(1000)
-			assert.same({ "reseat:away", "reseat:back" }, h.steps())
-			h = new_harness()
-			new_seat()
-			baseline(dark(1))
-			dark_verdict(1)
-			h.pending_now = true
-			read(with(dark(3)), 1000)
-			c4.advance(1000)
-			assert.same({ "reseat:away" }, h.steps())
 		end)
 	end)
 
@@ -1794,7 +2273,7 @@ describe("syncbox/seat.lua (#602)", function()
 			s:reset("unpaired")
 			assert.is_nil(s:window())
 			c4.advance(30000)
-			assert.same({ "cure:sleep" }, h.steps())
+			assert.same({ "reseat:away" }, h.steps())
 			assert.equals(false, h.hurries[#h.hurries])
 		end)
 	end)

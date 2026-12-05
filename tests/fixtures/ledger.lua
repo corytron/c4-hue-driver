@@ -1275,12 +1275,16 @@ ledger.rows = {
 	{
 		id = "E30",
 		capability = "The sync box rests awake (#602): a box that sleeps anyway is woken; a sync with no picture is "
-			.. "shown and repaired by a few seconds of power save on the wired input; an input someone else selects "
-			.. "during a film is put back; a sync Control4 did not ask for while the room is off is stopped; Sync "
-			.. "Ready, its events, its conditional and Get Ready for scenes that wait for the box",
+			.. "shown and repaired, by an input re-seat and, when that does not bring the picture, a few seconds of "
+			.. "power save on the wired input; Fix Sync Picture, an action and a programming command, runs that "
+			.. "repair once; an input someone else selects during a film is put back; a sync Control4 did not ask "
+			.. "for while the room is off is stopped; Sync Ready, its events, its conditional and Get Ready for "
+			.. "scenes that wait for the box",
 		gate = { "auto", "prog", "offered" },
 		paths = {
 			{ command = "Get Ready", driver = "hue_syncbox" },
+			{ command = "Fix Sync Picture", driver = "hue_syncbox" },
+			{ action = "Fix Sync Picture", driver = "hue_syncbox" },
 			{ event = "Sync Ready", id = 16, driver = "hue_syncbox" },
 			{ event = "Sync Not Ready", id = 17, driver = "hue_syncbox" },
 			{ conditional = "BOOL_SYNC_READY", id = 7, driver = "hue_syncbox" },
@@ -1390,6 +1394,7 @@ ledger.actions = {
 	hue_syncbox = {
 		{ command = "Pair Sync Box", params = { "Box", "Address" } },
 		{ command = "Sync Box Settings", params = { "What" } },
+		{ command = "Fix Sync Picture" },
 		{ command = "Set Source Sync Mode", params = { "Source", "Mode" } },
 		{ command = "Diagnostics", params = { "What" } },
 		{ command = "Forget Pairing", params = { "Confirm" } },

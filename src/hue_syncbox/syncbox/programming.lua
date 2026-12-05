@@ -1,7 +1,7 @@
 -- The box's programming surface (#568, docs/hdmi-sync-stage4-design.md §3,
 -- contracts C1.6 to C1.9 in docs/hdmi-sync-contracts.md, design
 -- docs/hdmi-sync-design.md §5.3 and §5.5; #602, docs/syncbox-awake-design.md
--- 3.4 and 5.4): the fourteen commands as writes for syncbox/queue.lua, the
+-- 3.4, 5.4 and 7.7): the fifteen commands as writes for syncbox/queue.lua, the
 -- eleven variables, the seventeen events (twelve from the box's state, three
 -- from the Resume Guard, two from the driver's Ready), the eight
 -- conditionals, and the manual hold the periods keep.
@@ -10,7 +10,7 @@
 --                              last_action, on_busy, changed, log,
 --                              set_variable, fire_event, add_variable,
 --                              persist_get, persist_set, started, get_ready,
---                              selected, name, now }
+--                              fix_picture, selected, name, now }
 --   p:init()         OnDriverInit: the eleven variables (C1.9) added in
 --                    their fixed order, read-only, each at its persisted
 --                    value (the tenth, SYNC_INTERRUPTED, and the eleventh,
@@ -99,11 +99,12 @@
 --                C4:PersistSetValue
 --   started(origin)  optional (#602, design 4.6): told after every Control4
 --                start-type intent this module queues (a write that starts a
---                sync or names a sync mode, Wake, Get Ready), so keep-awake
---                wakes through its back-off and holds and resets the back-off
---                (awake:started). `origin` is the command's key with "_" for
---                spaces: "start_sync", "toggle_sync", "set_sync_mode",
---                "apply_sync_settings", "wake", "get_ready"
+--                sync or names a sync mode, Wake, Get Ready, Fix Sync Picture),
+--                so keep-awake wakes through its back-off and holds and resets
+--                the back-off (awake:started). `origin` is the command's key
+--                with "_" for spaces: "start_sync", "toggle_sync",
+--                "set_sync_mode", "apply_sync_settings", "wake", "get_ready",
+--                "fix_sync_picture"
 --   get_ready(done)  the driver's Get Ready (#602, design 5.4): wakes the box
 --                (an `alone` write, AR2), puts it on Control4's input where
 --                the wiring names one (a Control4 selection, 8.2) and, with
@@ -111,6 +112,15 @@
 --                returns ok, text (said at once in Last Action: "Getting the
 --                sync box ready on HDMI 1") and may call done(ok, text) once
 --                later (its text, when given, said then)
+--   fix_picture(done)  the driver's Fix Sync Picture (#602, design 7.7, AD13
+--                of 2026-12-05): one run of the seat module's sequence (the
+--                input re-seat, then a short power save and wake if there is
+--                still no picture). It returns ok, text: false and why when
+--                refused (said as "Fix Sync Picture not done: <why>"), else
+--                true and the run's first line, said at once; done(ok, text)
+--                once when the run ends, its line said then. The Composer
+--                action of the same name reaches this command's handler (one
+--                dispatch key, Fix_Sync_Picture), so both say the same
 --   selected(n)  optional (#602, design 8.2): a Select HDMI Input the queue
 --                took, the input Control4 chose: the put-back's target
 --   name()       optional: the device's name for Power Save's refusal
@@ -182,6 +192,11 @@
 --     is the seat module's cure (R7), never from programming. Wake, Get Ready
 --     and the writes that start a sync are Control4 start-type intents
 --     (deps.started).
+--   - Fix Sync Picture (#602, design 7.7, the owner's decision of 2026-12-05)
+--     is appended after Get Ready, so no id or sort order moves [verified: SDK
+--     docs-driverworks-fundamentals 14_updating_released_drivers/
+--     _2-DRIVERUPDATECONSIDERATIONS.md]: a Control4 start-type intent once the
+--     run began (deps.started), never refused for want of a dark sync.
 --   - Get Ready, Sync Ready and Sync Not Ready, SYNC_READY and BOOL_SYNC_READY
 --     are appended, so no id moves (design 5.4). SYNC_READY is added last in
 --     OnDriverInit [verified: SDK docs-driverworks-api 36_variable/
@@ -238,10 +253,10 @@ programming.EVENT_NAMES = { "Sync Started", "Sync Stopped", "Sync Mode Changed",
 	"Sync Not Ready" }
 
 -- C1.6, in its order; Get Ready appended (#602), Power Save kept in its
--- place and refused (design 3.4).
+-- place and refused (design 3.4); Fix Sync Picture appended (design 7.7).
 programming.COMMANDS = { "Start Sync", "Stop Sync", "Toggle Sync", "Set Sync Mode", "Set Intensity",
 	"Next Intensity", "Set Brightness", "Adjust Brightness", "Set Entertainment Area", "Apply Sync Settings",
-	"Power Save", "Wake", "Select HDMI Input", "Get Ready" }
+	"Power Save", "Wake", "Select HDMI Input", "Get Ready", "Fix Sync Picture" }
 
 -- C1.8: `name` is the <name> driver.xml gives each (TestCondition's first
 -- argument), `label` the contract's; both are taken.
@@ -291,6 +306,9 @@ programming.TEXT = {
 	power_save = { no = "Not done: %s stays awake; the driver no longer lets it rest in power save (#602)" },
 	wake = { ok = "Awake", no = "Not turned on", landed = "the box did not wake from power save" },
 	get_ready = { ok = "Getting the sync box ready", no = "Not made ready" },
+	-- #602 (design 7.7): the driver's words come first; these only stand in.
+	fix_picture = { ok = "Fix Sync Picture: running", no = "Fix Sync Picture not done",
+		ended = "Fix Sync Picture ended" },
 	input = { ok = "HDMI %d%s selected: the Control4 room does not follow it", no = "Not switched",
 		landed = "the box did not change input" },
 	BUSY = "another app streams to the Hue Bridge's entertainment area, so the box is busy",
@@ -1380,6 +1398,53 @@ function C.get_ready(self, command)
 		return false, "not done"
 	end
 	say(type(text) == "string" and text ~= "" and text or t.ok)
+	self:_started(command)
+	return true
+end
+
+-- #602 (design 7.7, AD13): Fix Sync Picture, the programming command and the
+-- Composer action of the same name. The driver runs the seat module's sequence
+-- once and answers at once (its refusal, or the run's first line); its outcome
+-- comes later through done. A start-type intent only once the run began.
+function C.fix_sync_picture(self, command)
+	local f = self.deps.fix_picture
+	local t = programming.TEXT.fix_picture
+	if type(f) ~= "function" then
+		self:_say(t.no .. ": " .. programming.TEXT.NOT_READY)
+		return false, "not ready"
+	end
+	local said
+	local function say(text)
+		if type(text) == "string" and text ~= "" and text ~= said then
+			said = text
+			self:_say(text)
+		end
+	end
+	local answered = false
+	local function done(ok, text)
+		if answered then
+			return
+		end
+		answered = true
+		if type(text) ~= "string" or text == "" then
+			text = ok == false and t.ended or nil
+		end
+		say(text)
+	end
+	local fine, ok, text = pcall(f, done)
+	if not fine then
+		self.log.error("programming: %s failed: %s", command, tostring(ok))
+		say(t.no .. ": an error; see the Lua output")
+		return false, "failed"
+	end
+	if ok ~= true then
+		answered = true -- a refusal: nothing runs, no later word
+		say(t.no .. ": " .. (type(text) == "string" and text ~= "" and text or "the driver did not say why"))
+		return false, "not done"
+	end
+	if not answered then
+		say(type(text) == "string" and text ~= "" and text or t.ok)
+	end
 	self:_started(command)
 	return true
 end

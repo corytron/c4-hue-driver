@@ -4458,10 +4458,13 @@ end)
 -- groups' clock (the fake's moves only by RG.tick, so a cure's 3 s of sleep
 -- are the driver's 3 s): the box stuck with no picture after a wake on
 -- another input (the fake's option stuck_input, SB132, as on the house), the
--- cure (7.4) at the at-risk bound of 10 s (5.3, SR0), a press folded into it,
+-- sequence (7.4, AD13 of 2026-12-05) at the at-risk bound of 10 s (5.3, SR0):
+-- the re-seat, which heals the box when the fake's reseat_heals is on (SB133)
+-- and else is followed 10 s later by the cure, a press folded into the cure,
 -- Room Off during it (no wake in line, R5; the wake alone on a second output),
--- the re-seat under seat.REMEDY "reseat", the plan stop (8.4) and a setting
--- the Hue Sync app turns back on (4.9).
+-- Fix Sync Picture as the Composer action and as the programming command
+-- (7.7), the plan stop (8.4) and a setting the Hue Sync app turns back on
+-- (4.9).
 
 local AW = {}
 
@@ -4550,10 +4553,55 @@ function AW.asleep_elsewhere(T, c4, box, denv, what, read_first)
 	return text
 end
 
--- A start into the at-risk HDMI 1 (`act` routes it), cured at the at-risk
--- bound (SR0, 7.4): checked step by step. `fold`: a Sync Brighter press as
--- soon as the cure's sleep is out (7.4 step 10, AC112). Returns the sleep's
--- index among the PUT bodies after the start's transfer n, or nil.
+-- The re-seat's away write: an hdmiSource alone, to an input that is not
+-- HDMI 1 (the wired input of these suites).
+function AW.is_away(b, p)
+	return type(b.hdmiSource) == "string" and b.hdmiSource ~= "input1" and #top_keys(p.data) == 1
+end
+
+-- The first PUT /execution after the n-th transfer, from the `from`-th on,
+-- that `pred` accepts: its index and the PUT, or nil.
+function AW.index_where(T, n, pred, from)
+	for i, p in ipairs(S4.puts(T, n, "/execution")) do
+		if i > (from or 0) and pred(p.body, p) then
+			return i, p
+		end
+	end
+	return nil
+end
+
+-- The re-seat after the n-th transfer (7.4 step 3): ticks until its away
+-- write, then until the write back to HDMI 1 that follows it. The away
+-- write's index (AW.away_at its clock, AW.away its PUT), and the back write
+-- and its clock, or nil.
+function AW.reseat(T, c4, box, n, max_ms)
+	local away_i, away, back
+	AW.away, AW.away_at = nil, nil
+	RG.until_(c4, box, function()
+		away_i, away = AW.index_where(T, n, AW.is_away)
+		return away_i ~= nil
+	end, max_ms or 30000)
+	if not away_i then
+		return nil
+	end
+	AW.away, AW.away_at = away, c4.now_ms
+	RG.until_(c4, box, function()
+		local _
+		_, back = AW.index_where(T, n, function(b, p)
+			return b.hdmiSource == "input1" and #top_keys(p.data) == 1
+		end, away_i)
+		return back ~= nil
+	end, 10000)
+	return away_i, back, back and c4.now_ms or nil
+end
+
+-- A start into the at-risk HDMI 1 (`act` routes it), repaired at the at-risk
+-- bound (SR0) by the sequence (7.4, AD13): the re-seat 10 s after the start,
+-- which the fake's stuck input does not heal (reseat_heals off), then the
+-- cure 10 s after the box is back on HDMI 1; checked step by step. `fold`: a
+-- Sync Brighter press as soon as the cure's sleep is out (7.4 step 5.7,
+-- AC112). Returns the sleep's index among the PUT bodies after the start's
+-- transfer n, or nil.
 function AW.cured_start(T, c4, box, denv, what, act, fold)
 	local n, m = #T.history, #c4.calls
 	local before = lookup_path(fb.state(box), "execution.brightness")
@@ -4569,22 +4617,34 @@ function AW.cured_start(T, c4, box, denv, what, act, fold)
 		{ "execution.hdmiSource", "input1" }, { "hdmi.videoSyncSupported", false }, { "hdmi.input1.status", "plugged" } })
 	local e, k = #c4.events_fired, #log_lines
 	local ready = S4.var(c4, "SYNC_READY")
-	local sleep, sleep_at = AW.until_put(T, c4, box, n, AW.is_sleep, 30000)
-	if not check(what .. ": the cure's sleep goes out", sleep ~= nil, RG.put_text(T, n)) then
+	local away_i, back, back_at = AW.reseat(T, c4, box, n)
+	local away_at = AW.away_at
+	if not check(what .. ": the re-seat's away write goes out first", away_i ~= nil, RG.put_text(T, n)) then
 		return nil
 	end
-	local after = (sleep_at - start_at) / 1000
-	check(what .. ": the cure comes about 10 s after the start (at-risk bound; 8 to 16 s)", after >= 8 and after <= 16,
-		after)
+	local after = (away_at - start_at) / 1000
+	check(what .. ": the re-seat comes about 10 s after the start (at-risk bound; 8 to 16 s)", after >= 8
+		and after <= 16, after)
+	check(what .. ": then back to HDMI 1, alone, about a second later", back ~= nil and back_at - away_at <= 4000,
+		RG.put_text(T, n))
+	eq(what .. ": no power save during the re-seat", 0, #AW.puts_where(T, n, AW.is_sleep))
+	local sleep, sleep_at = AW.until_put(T, c4, box, n, AW.is_sleep, 30000)
+	if not check(what .. ": the cure's sleep goes out (the re-seat did not heal it)", sleep ~= nil,
+		RG.put_text(T, n)) then
+		return nil
+	end
+	after = (sleep_at - (back_at or away_at)) / 1000
+	check(what .. ": the cure comes about 10 s after the box is back on HDMI 1 (RESEAT_WAIT_MS; 9 to 16 s)",
+		after >= 9 and after <= 16, after)
 	if fold then
 		S4.press(denv, S4.BUTTONS.brighter)
 	end
-	local back = RG.until_(c4, box, function()
+	local pictured = RG.until_(c4, box, function()
 		local doc = fb.state(box)
 		return lookup_path(doc, "execution.syncActive") == true and lookup_path(doc, "hdmi.videoSyncSupported") == true
 	end, 30000)
 	RG.tick(c4, box, 4000)
-	check(what .. ": the picture is back", back, RG.put_text(T, n))
+	check(what .. ": the picture is back", pictured, RG.put_text(T, n))
 	local bodies = RG.bodies(T, n)
 	local seq = {}
 	for i, b in ipairs(bodies) do
@@ -4609,9 +4669,10 @@ function AW.cured_start(T, c4, box, denv, what, act, fold)
 	eq(what .. ": SYNC_READY did not move", ready, S4.var(c4, "SYNC_READY"))
 	eq(what .. ": SYNC_ACTIVE still 1, POWER still on", "1,on", S4.var(c4, "SYNC_ACTIVE") .. "," .. S4.var(c4, "POWER"))
 	local line = log_holds("HDMI 1 was selected after the box woke on HDMI 2", k)
-	check(what .. ": Last Action says the cure (6.4, at risk)", said(c4, m, "^HDMI 1 was selected after the box woke on")
-		~= nil and line ~= nil and line:find("put the box in power save for %d+ s and woke it on HDMI 1; picture back "
-		.. "after %d+ s") ~= nil, line or fake.last_action(denv))
+	check(what .. ": Last Action says the re-seat and the cure (6.4, at risk)", said(c4, m,
+		"^HDMI 1 was selected after the box woke on") ~= nil and line ~= nil and line:find("re%-seated the input %(via "
+		.. "HDMI %d%), still no picture 10 s later, so put the box in power save for %d+ s and woke it on HDMI 1; "
+		.. "picture back after %d+ s") ~= nil, line or fake.last_action(denv))
 	return seq[1] and seq[1].i
 end
 
@@ -4639,6 +4700,9 @@ suite("awake-inline", function()
 		return
 	end
 	fb.event(box, "option", { name = "stuck_input", value = true })
+	-- A stuck input the re-seat does not heal (SB133's 4 times in 12): the
+	-- sequence goes on to the cure (7.4, AD13).
+	fb.event(box, "option", { name = "reseat_heals", value = false })
 	RG.settle(c4, box)
 	local first = #T.history
 
@@ -4760,6 +4824,7 @@ suite("awake-second", function()
 		return
 	end
 	fb.event(box, "option", { name = "stuck_input", value = true })
+	fb.event(box, "option", { name = "reseat_heals", value = false })
 	RG.settle(c4, box)
 	local first = #T.history
 	local function off()
@@ -4808,28 +4873,80 @@ suite("awake-second", function()
 	end
 	RG.settle(c4, box)
 
-	-- The re-seat, the alternative (seat.REMEDY = "reseat", AC110): HDMI 3
-	-- (unplugged, no Composer connection) for a second, then HDMI 1 again; no
-	-- power save at all; the sync stays on.
-	local seat = require("syncbox.seat")
-	seat.REMEDY = "reseat"
+	-- A stuck start the re-seat heals (AC127, SB133's 8 times in 12): HDMI 3
+	-- (unplugged, not connected in Composer) for a second, then HDMI 1 again;
+	-- no power save at all; the sync stays on.
+	fb.event(box, "option", { name = "reseat_heals", value = true })
 	stuck("for the re-seat")
 	local n, k = #T.history, #log_lines
 	on()
-	local away = AW.until_put(T, c4, box, n, function(b) return b.hdmiSource == "input3" end, 40000)
-	check("the re-seat: the away input, HDMI 3 (unplugged, not connected in Composer)", away ~= nil, RG.put_text(T, n))
+	local away_i, back = AW.reseat(T, c4, box, n, 40000)
+	check("the re-seat: the away input, HDMI 3 (unplugged, not connected in Composer)", away_i ~= nil
+		and AW.away.body.hdmiSource == "input3", RG.put_text(T, n))
+	check("the re-seat: then HDMI 1 again", back ~= nil, RG.put_text(T, n))
 	local healed = RG.until_(c4, box, function()
 		local doc = fb.state(box)
 		return lookup_path(doc, "execution.hdmiSource") == "input1" and lookup_path(doc, "hdmi.videoSyncSupported")
 			== true
 	end, 30000)
-	RG.tick(c4, box, 4000)
+	RG.tick(c4, box, 15000)
 	check("the re-seat: back on HDMI 1 with a picture", healed, RG.put_text(T, n))
 	eq("the re-seat: no power save at all", 0, #AW.puts_where(T, n, function(b) return b.mode == "powersave" end))
 	box_is("the re-seat: the sync went on", box, { { "execution.syncActive", true } })
-	check("the re-seat: Last Action names it", log_holds("re-seated it (via HDMI 3)", k) ~= nil
-		or log_holds("re-seated the input (via HDMI 3)", k) ~= nil, fake.last_action(denv))
-	seat.REMEDY = "cure"
+	check("the re-seat: Last Action names it", log_holds("re-seated the input (via HDMI 3); picture back after", k)
+		~= nil, fake.last_action(denv))
+	fb.event(box, "option", { name = "reseat_heals", value = false })
+	RG.settle(c4, box)
+
+	-- Fix Sync Picture, the Composer action (7.7): a person sees a dark
+	-- sync before the driver's own verdict and runs it; the re-seat does not
+	-- heal this box, so the cure follows 10 s after it is back; the
+	-- driver's own sequence does not run as well.
+	stuck("for Fix Sync Picture")
+	n, k = #T.history, #log_lines
+	local calls = #c4.calls
+	on()
+	local start = AW.until_put(T, c4, box, n, function(b)
+		return b.syncActive == true or SYNC_MODES[b.mode] ~= nil
+	end, 20000)
+	check("Fix Sync Picture: the start goes out", start ~= nil, RG.put_text(T, n))
+	RG.tick(c4, box, 2000)
+	local acted_at = c4.now_ms
+	action(denv, "Fix Sync Picture")
+	check("Fix Sync Picture: its first line at once", log_holds("Fix Sync Picture on HDMI 1: re-seating the input, then "
+		.. "a short power save and wake if there is still no picture", k) ~= nil and said(c4, calls, "^Fix Sync Picture "
+		.. "on HDMI 1") ~= nil, fake.last_action(denv))
+	away_i, back = AW.reseat(T, c4, box, n, 10000)
+	check("Fix Sync Picture: the re-seat first, within a few seconds, before the driver's own verdict", away_i ~= nil
+		and back ~= nil and AW.away_at - acted_at <= 4000, RG.put_text(T, n))
+	local sleep = AW.until_put(T, c4, box, n, AW.is_sleep, 30000)
+	check("Fix Sync Picture: the cure follows the re-seat that did not heal", sleep ~= nil, RG.put_text(T, n))
+	local fixed = RG.until_(c4, box, function()
+		return log_holds("Fix Sync Picture on HDMI 1: re-seated the input (via HDMI 3), still no picture 10 s later, so "
+			.. "put the box in power save for", k) ~= nil
+	end, 40000)
+	RG.tick(c4, box, 30000)
+	check("Fix Sync Picture: Last Action says what it did", fixed, fake.last_action(denv))
+	box_is("Fix Sync Picture: syncing on HDMI 1 with a picture", box, { { "execution.syncActive", true },
+		{ "execution.hdmiSource", "input1" }, { "hdmi.videoSyncSupported", true } })
+	eq("Fix Sync Picture: one re-seat and one cure in all (the driver's own sequence does not run as well)", "1,1",
+		#AW.puts_where(T, n, AW.is_away) .. "," .. #AW.puts_where(T, n, AW.is_sleep))
+
+	-- Fix Sync Picture, the programming command (7.7; a Navigator custom
+	-- button's programming): the box has its picture now, so the re-seat
+	-- alone, and Last Action says the picture was there before too.
+	n, k = #T.history, #log_lines
+	S4.command(denv, "Fix Sync Picture", {})
+	away_i, back = AW.reseat(T, c4, box, n, 10000)
+	check("the command: the re-seat", away_i ~= nil and back ~= nil, RG.put_text(T, n))
+	local there = RG.until_(c4, box, function()
+		return log_holds("Fix Sync Picture on HDMI 1: re-seated the input (via HDMI 3); picture there after", k) ~= nil
+	end, 20000)
+	check("the command: Last Action says the picture was there before too", there and log_holds("(it was there "
+		.. "before too)", k) ~= nil, fake.last_action(denv))
+	eq("the command: no power save", 0, #AW.puts_where(T, n, AW.is_sleep))
+	box_is("the command: still syncing on HDMI 1 with a picture", box, { { "execution.syncActive", true },
+		{ "execution.hdmiSource", "input1" }, { "hdmi.videoSyncSupported", true } })
 	off()
 	RG.tick(c4, box, 10000)
 	only_execution("rest awake on a second output", T, first)
@@ -5086,12 +5203,14 @@ suite("awake-bridge", function()
 		check("a Hue change as the sync ends: the other lamps are put back", (BR.puts_to(S, pn, "tv_strip")) == 1,
 			BR.put_urls(S, pn))
 
-		-- The cure on a stuck start (AC97, AC102, AC103): no lamp put back, the
-		-- light's label held, the box keeping the area through it. Room Off
+		-- The sequence on a stuck start, its re-seat and then its cure (AC97,
+		-- AC102, AC103, AC128): no lamp put back, the light's label held, the
+		-- box keeping the area through it. Room Off
 		-- first: the box's button below moves it at rest, outside a session.
 		S.as(director, denv, "OFF")
 		BR.tick(S, 15000)
 		fb.event(box, "option", { name = "stuck_input", value = true })
+		fb.event(box, "option", { name = "reseat_heals", value = false }) -- the sequence reaches the cure
 		AW.asleep_elsewhere(T, c4, box, denv, "with the bridge: asleep on HDMI 2", true)
 		local bm
 		pn, bm = #S.puts, #S.bc4.sent

@@ -2,8 +2,14 @@
 -- with no picture and its remedy, the start recipes, the input put-back and
 -- the plan stop. The contract is docs/syncbox-awake-design.md; the numbers
 -- below are its sections (5.3 the seat record and the recipes, 6 a sync with
--- no picture, 7 the cure and the re-seat, 8.2 the put-back, 8.4 the plan
--- stop, 16.2 the signatures). Pure Lua 5.1 with injected dependencies: no C4
+-- no picture, 7 the remedy, 8.2 the put-back, 8.4 the plan stop, 16.2 the
+-- signatures). The remedy is a sequence (AD13, the owner's decision of
+-- 2026-12-05): the input re-seat first (another input for a second, then
+-- back: invisible on the house), and the cure (a few seconds of power save on
+-- the wired input, its own wake and the start: visible on the house, but it
+-- never failed) when the box still has no picture RESEAT_WAIT_MS after it is
+-- back; Fix Sync Picture (remedy_now) runs the same sequence on a person's
+-- word (7.7). Pure Lua 5.1 with injected dependencies: no C4
 -- call but the defaults of `now` and `after` (C4:GetTime and C4:SetTimer, SDK
 -- docs-driverworks-api 34_timer/_1-SetTimer.md, _2-GetTime.md), no module
 -- state, and nothing sent at the first two reads after a start or a contact
@@ -24,9 +30,12 @@
 --                                the wake (or nothing) and after = "seat", and the seat's
 --                                start carries the plan's tag and answers its cb(tag, ok,
 --                                model, why, detail) once
---   s:remedy_now(n, done)        the offered click: the cure (the re-seat under REMEDY
---                                "reseat"); done(ok, text) once the try ends
---   s:fold(fields, tag, cb) -> bool   tko.set inside a cure window (7.4 step 10)
+--   s:remedy_now(n, done) -> ok, text   Fix Sync Picture (7.7): one run of the sequence on n,
+--                                else Control4's input, else the input the running sync
+--                                started on; false and why when refused at once (nothing
+--                                sent, done not called), else true and the first Last Action
+--                                line; done(ok, text) once the run ends, with its line
+--   s:fold(fields, tag, cb) -> bool   tko.set inside a cure window (7.4 step 5.7)
 --   s:window() -> { kind, input, away, back, until_ms, since } | nil   (7.6)
 --   s:view(model) -> model       the programming view inside a window (7.5)
 --   s:selected(n)                a Control4 input selection (8.2's target): programming's,
@@ -35,11 +44,8 @@
 --   s:puts_back(model) -> bool   whether this read shows a move the put-back will undo (the
 --                                driver's "one line for the pair", 8.2); reads only
 --   s:status() -> table          see the end of this header
---   s:clear_cure_watch()         Sync Box Settings' "Repair a sync with no picture by itself
---                                again" (7.2; an addition to 16.2)
 --   s:reset(why)                 Forget Pairing, a new box, a refused token, the offline rule,
---                                a wiring change ("wiring" also clears the seat record and
---                                the cure watch, AC20)
+--                                a wiring change ("wiring" also clears the seat record, AC20)
 --
 -- Dependencies (16.2), each optional, each called under pcall:
 --   now() -> ms; after(ms, fn) -> a handle with :Cancel(); log; persist_get(key),
@@ -54,15 +60,16 @@
 --     { kind = "plan_stop" }; under SR3 the cure's start goes with the plan's own tag when
 --     start_plan was given it, else { kind = "cure", step = "start", plan = true };
 --   cancel(kind) -> true when it removed a write of that kind not yet sent (the cure's
---     sleep: then nothing more is sent, 7.4 step 10); anything else means it is out;
+--     sleep: then nothing more is sent, 7.4 step 5.7); anything else means it is out;
 --   drop(kind), optional (an addition to 16.2): ends every waiting write of that kind, out or
 --     not, so the queue never sends it again nor merges it with a later write: the cure's
 --     sleep once a Control4 write aborts the cure after it went out (AR1: the cure's power save
 --     goes alone; a Room Off merged with it would put the box to sleep with the stop);
 --   takeover(), optional (an addition to 16.2): true while a take-over asks or waits; neither
 --     the put-back nor the plan stop is sent then (7.5);
---   hurry(ms or nil): poller:hurry, while a remedy runs (at most CURE_WINDOW_MS plus
---     CURE_WAIT_MS for a cure, RESEAT_WAIT_MS after the back write for a re-seat) and for
+--   hurry(ms or nil): poller:hurry, while a remedy runs (the re-seat and its wait of
+--     RESEAT_WAIT_MS after the box is back, then at most CURE_WINDOW_MS plus CURE_WAIT_MS for
+--     the cure) and for
 --     the confirming read of a put-back or a plan stop; soon(why), optional: p:soon for that
 --     confirming read instead of a hurry;
 --   gated() -> true while gates 4 to 6 of 4.5 hold; wiring() -> "in_line" |
@@ -90,13 +97,15 @@
 -- while it reads, any other value not "none" for FIRMWARE_SETTLE_MS from its first read, then
 -- counts as idle while the same value reads.
 --
--- status(): dark (a dark verdict holds), dark_since, remedy (seat.REMEDY), curing,
--- reseating, tries (this episode), at_risk (the box's input is at risk), note (the Status
--- words after the sync text, 6.4), attention, offers ({ id = "remedy" | "cure_watch",
--- label, input }), fixes (put-backs landed), fight_held, plan_stopped ({ input, at } while
+-- status(): dark (a dark verdict holds), dark_since, curing (the cure's steps run), reseating
+-- (the re-seat or its wait runs), manual (a Fix Sync Picture run goes on), tries (this
+-- episode), at_risk (the box's input is at risk), note (the Status words after the sync text,
+-- 6.4), attention, fixes (put-backs landed), fight_held, plan_stopped ({ input, at } while
 -- the once-per-link record of a stop that landed holds; a stop the box did not take holds
--- the record too, said and left running, AR8), cure_watch (latched), seat_pending (SR4 will follow:
--- Ready waits for its close, 5.5), gave_up, held (a cure's wake held by R5).
+-- the record too, said and left running, AR8), seat_pending (SR4 will follow: Ready waits for
+-- its close, 5.5), gave_up, held (a cure's wake held by R5). Withdrawn 2026-12-05 (AD13):
+-- remedy, offers and cure_watch, with seat.REMEDY, the Sync Box Settings click and the cure
+-- watch.
 
 local state = require("syncbox.state")
 
@@ -105,7 +114,7 @@ local seat = {}
 seat.KEY = "syncbox_seat"     -- the persisted seat record, keyed inside by the box id
 seat.RECIPE = "SR0"           -- or "SR3" (5.3; AM30)
 seat.SEAT_AT_REST = false     -- true: SR4 (5.3; AM6, AM30)
-seat.REMEDY = "cure"          -- or "reseat", the alternative of R7 (7.4)
+-- seat.REMEDY ("cure" or "reseat") is withdrawn (AD13, 2026-12-05): the remedy is the sequence.
 
 seat.C = {
 	NO_PICTURE_MS = 20000,           -- dark this long (6.2); the guard's LINK_GRACE_MS
@@ -116,9 +125,12 @@ seat.C = {
 	CURE_START_MS = 2000,            -- the start no sooner than this after the wake landed
 	CURE_WAIT_MS = 15000,            -- a picture within this of the start: success
 	CURE_WINDOW_MS = 20000,          -- the window closes at the latest this long after the sleep
-	CURE_SINK_MS = 15000,            -- the cure watch: the output linked again within this
 	RESEAT_AWAY_MS = 1000,           -- the re-seat's time on the away input (AM20)
-	RESEAT_WAIT_MS = 15000,          -- a picture within this of the back write
+	-- No picture this long after the box is back on B (the back write landed): the cure follows
+	-- (7.4 step 4). The healed re-seats gave the picture 4.4 to 6.8 s after the box was back
+	-- (AF19, AM20), the link 2.7 to 5.9 s after the picture (AF5): 10 s covers the slowest
+	-- measured heal with about 3 s to spare. It also caps the re-seat's window from the away write.
+	RESEAT_WAIT_MS = 10000,
 	REMEDY_TRIES = 2,                -- per episode
 	REMEDY_GAP_MS = 30000,           -- the second try this long after the failed one
 	REMEDY_BUDGET = 6,               -- tries per box ...
@@ -133,20 +145,20 @@ seat.C = {
 	FIRMWARE_SETTLE_MS = 120000,
 }
 
--- The texts of 6.4, 8.2 and 8.4 (placeholders: Living Room, Living Room Sync Box, Apple TV).
+-- The texts of 6.4, 7.7, 8.2 and 8.4 (placeholders: Living Room, Living Room Sync Box, Apple TV).
 seat.TEXT = {
 	dark = "no picture on %s (no signal while syncing)",
+	dark_manual = "no picture on %s (no signal while syncing; Fix Sync Picture repairs it)",
 	unplugged = "no picture on %s (no cable or the source is off)",
 	tv_off = "no picture (the TV or receiver is off)",
 	curing = "no picture on %s: waking the box again on it",
 	reseating = "no picture on %s: re-seating the input",
-	gave_up = "no picture on %s (woken again %s; is the source on?)",
-	gave_up_reseat = "no picture on %s (re-seated %s; is the source on?)",
-	music = "%s may have no signal (the box woke on %s): %s, in Sync Box Settings",
+	fix_curing = "Fix Sync Picture on %s: waking the box again on it",
+	fix_reseating = "Fix Sync Picture on %s: re-seating the input",
+	gave_up = "no picture on %s (repaired %s; is the source on?)",
+	music = "%s may have no signal (the box woke on %s): Fix Sync Picture repairs it",
 	hint = "connect the receiver's second output to %s in Composer",
-	offer_cure = "Wake the box again on %s now",
-	offer_reseat = "Re-seat %s now",
-	offer_watch = "Repair a sync with no picture by itself again",
+	fix = "Fix Sync Picture",
 }
 
 local SYNC_MODES = { video = true, game = true, music = true }
@@ -155,7 +167,7 @@ local DISPLAY = { in_line = true, behind_receiver = true }
 local IN_SESSION = { start = true, watching = true }
 local WATCHING = { start = true, watching = true, rest = true, off = true, unknown = true }
 local PLANS = { sync = true, no_sync = true, off = true }
--- What a Control4 write inside a cure window may name and still be folded (7.4 step 10).
+-- What a Control4 write inside a cure window may name and still be folded (7.4 step 5.7).
 local FOLDABLE = { hdmiActive = true, intensity = true, brightness = true, mode = true, syncActive = true }
 local LEVELS = { "intensity", "brightness" }
 
@@ -393,7 +405,6 @@ function S:_clear()
 	self.ps_out = nil           -- a plan stop out
 	self.plink = nil            -- once per link: { input, left, at, reported, why }
 	self.budget = {}            -- the times of the tries of the last hour
-	self.watch = nil            -- the cure watch after a cure's wake
 	self.music = nil            -- a music sync on an input at risk (6.4, 7.2)
 	self.sync_on = nil          -- the input the running sync started on (6.1 clause 3)
 	self.was_syncing = false
@@ -667,14 +678,13 @@ function S:_load()
 		self.since, self.asleep_seen, self.episode, self.run = nil, nil, nil, nil
 	end
 	self.rec_id = id
-	local rec = { known = false, cure_watch = false }
+	local rec = { known = false }
 	if id then
 		local stored = self:_dep("persist_get", seat.KEY)
 		if type(stored) == "table" and stored.v == 1 and stored.box_id == id then
 			rec.known = stored.known ~= false
 			rec.slept_on = input_number(stored.slept_on)
 			rec.awake_on = input_number(stored.awake_on)
-			rec.cure_watch = stored.cure_watch == true
 			if type(stored.since) == "table" then
 				self.since = {
 					woke_on = input_number(stored.since.woke_on),
@@ -691,10 +701,7 @@ end
 
 function S:_rec_table()
 	local r = self.rec
-	local t = {
-		v = 1, box_id = self.rec_id, known = r.known, slept_on = r.slept_on, awake_on = r.awake_on,
-		cure_watch = r.cure_watch or nil,
-	}
+	local t = { v = 1, box_id = self.rec_id, known = r.known, slept_on = r.slept_on, awake_on = r.awake_on }
 	if self.since then
 		t.since = { woke_on = self.since.woke_on, visited = list_of(self.since.visited),
 			pictured = list_of(self.since.pictured) }
@@ -709,8 +716,8 @@ function S:_rec_sig()
 	local t = self:_rec_table()
 	local since = t.since and table.concat({ tostring(t.since.woke_on), table.concat(t.since.visited, ","),
 		table.concat(t.since.pictured, ",") }, "/") or "-"
-	return table.concat({ tostring(t.box_id), tostring(t.known), tostring(t.slept_on), tostring(t.awake_on),
-		tostring(t.cure_watch), since }, "|")
+	return table.concat({ tostring(t.box_id), tostring(t.known), tostring(t.slept_on), tostring(t.awake_on), since },
+		"|")
 end
 
 -- Written only when it changed (the input of the last awake read changes rarely).
@@ -949,13 +956,10 @@ function S:_budget_left()
 	return self.c.REMEDY_BUDGET - #keep
 end
 
--- 7.2: whether the remedy runs by itself here; false and why when it is offered only.
-function S:_auto_ok(m)
-	local w = self:_wiring()
-	local reseat = seat.REMEDY == "reseat"
-	if not reseat and DISPLAY[w] and self.rec.cure_watch then
-		return false, "cure_watch"
-	end
+-- 7.2: whether the sequence runs by itself here; false and why when it does not (then Status
+-- names Fix Sync Picture, 6.4). `j`, a sequence already counted (its escalation), is not
+-- held to the budget again.
+function S:_auto_ok(_, j)
 	if self:_plan() ~= "sync" then
 		return false, "plan"
 	end
@@ -966,35 +970,23 @@ function S:_auto_ok(m)
 	if gs ~= "ARMED" or confirming then
 		return false, "guard"
 	end
-	if self:_budget_left() <= 0 then
+	if not (j and j.counted) and self:_budget_left() <= 0 then
 		return false, "budget"
-	end
-	if reseat then
-		if input_count(m) < 2 or m.model == "HSB3" then
-			return false, "one_input"
-		end
-		local away = self:_away(m, false)
-		if not away then
-			return false, "no_away"
-		end
 	end
 	return true
 end
 
--- The verdict's remedy, or the offer.
+-- The verdict's sequence, or the hint that Fix Sync Picture repairs it.
 function S:_auto(m, now, r)
 	local ep = self.episode
 	local ok, why = self:_auto_ok(m)
 	if not ok then
 		if not ep.offered then
 			ep.offered = why
-			self.log.info("seat: no picture on %s: offered only (%s)", hdmi(m.input), tostring(why))
+			self.log.info("seat: no picture on %s: not repaired by itself (%s)", hdmi(m.input), tostring(why))
 			if why == "budget" then
-				local n = hdmi(m.input)
-				self:_say(string.format("No picture on %s while syncing; not repaired by itself (%d repairs in the "
-					.. "last hour; %s, in Sync Box Settings)", n, self.c.REMEDY_BUDGET,
-					string.format(seat.REMEDY == "reseat" and seat.TEXT.offer_reseat or seat.TEXT.offer_cure, n)),
-					nil, true)
+				self:_say(string.format("No picture on %s while syncing; not repaired by itself (%d repairs in the last "
+					.. "hour; Fix Sync Picture repairs it now)", hdmi(m.input), self.c.REMEDY_BUDGET), nil, true)
 			end
 		end
 		return
@@ -1004,29 +996,25 @@ end
 
 function S:_give_up(ep)
 	ep.gave_up = true
-	local n = hdmi(ep.input)
-	local text
-	if seat.REMEDY == "reseat" then
-		text = string.format("Still no picture on %s after re-seating it %s; stopped trying (Re-seat %s now, in "
-			.. "Sync Box Settings, tries again)", n, times(ep.tries), n)
-	else
-		text = string.format("Still no picture on %s after waking the box again on it %s; stopped trying (Wake "
-			.. "the box again on %s now, in Sync Box Settings, tries again)", n, times(ep.tries), n)
-	end
-	self:_say(text, self:_give_up_attention(ep), true)
+	self:_say(string.format("Still no picture on %s after repairing it %s; stopped trying (Fix Sync Picture, in the "
+		.. "device's Actions or from programming, tries again)", hdmi(ep.input), times(ep.tries)),
+		self:_give_up_attention(ep), true)
 end
 
 function S._give_up_attention(_, ep)
-	return string.format("Still no picture on %s: is the source on? (%s, in Sync Box Settings)", hdmi(ep.input),
-		string.format(seat.REMEDY == "reseat" and seat.TEXT.offer_reseat or seat.TEXT.offer_cure, hdmi(ep.input)))
+	return string.format("Still no picture on %s: is the source on? (Fix Sync Picture repairs it again)",
+		hdmi(ep.input))
 end
 
 -- The away input of the re-seat (7.3): the lowest unplugged input other than B with no
--- Composer connection; with `offered`, a plugged one with no connection too. Never a
--- connected input.
-function S:_away(m, offered)
+-- Composer connection; with `offered` (Fix Sync Picture, a person's word), a plugged one with
+-- no connection too. Never a connected input; none on a box with one input.
+function S:_away(m, offered, B)
+	if input_count(m) < 2 or m.model == "HSB3" then
+		return nil
+	end
 	local b = self:_bound()
-	local B = m.input
+	B = B or m.input
 	local plugged
 	for _, i in ipairs(type(m.inputs) == "table" and m.inputs or {}) do
 		if type(i) == "table" and i.n ~= B and not b[i.n] then
@@ -1042,18 +1030,25 @@ end
 
 -- The remedy: a job -------------------------------------------------------------------------------
 
--- how: "verdict" | "click" | "sr3" | "sr4". opts: dark_ms, risk, done, away, plan_fields, plan_tag,
--- plan_cb.
+-- how: "verdict" | "manual" | "sr3" | "sr4". The sequence (verdict, manual) starts as a re-seat
+-- (kind "reseat") and escalates to the cure (kind "cure", 7.4 step 4); SR3 and SR4 are the cure
+-- alone. opts: dark_ms, risk, done, plan_fields, plan_tag, plan_cb.
 function S:_begin(how, B, opts)
 	opts = opts or {}
 	local now = self.now()
+	local m = self.prev
+	local seq = how == "verdict" or how == "manual"
 	self.jobs = self.jobs + 1
 	local j = {
-		id = self.jobs, kind = seat.REMEDY == "reseat" and how ~= "sr3" and how ~= "sr4" and "reseat" or "cure",
-		how = how, input = B, phase = "pending", t0 = now, reads = {}, folds = {}, sess0 = self:_in_session(),
+		id = self.jobs, kind = seq and "reseat" or "cure", seq = seq, how = how, input = B, phase = "pending",
+		t0 = now, reads = {}, folds = {}, sess0 = self:_in_session(),
 		sig0 = how ~= "sr3" and self:_plan_sig() or nil, dark_ms = opts.dark_ms, risk = opts.risk, done = opts.done,
-		away = opts.away, plan_fields = opts.plan_fields, plan_tag = opts.plan_tag, plan_cb = opts.plan_cb,
+		plan_fields = opts.plan_fields, plan_tag = opts.plan_tag, plan_cb = opts.plan_cb,
 		woke_on = self.since and self.since.woke_on or nil,
+		-- What the box showed at the trigger: the sync (a stop during the re-seat ends the sequence,
+		-- 7.4 step 6) and a picture on B (Fix Sync Picture says it was there before too, 7.7).
+		synced0 = how == "verdict" or (type(m) == "table" and m.syncing == true),
+		pictured0 = type(m) == "table" and m.input == B and picture_of(m) == true,
 	}
 	if how == "verdict" and self.run then
 		j.reads = { self.run.since, now } -- the dark run's own reads (AF11's two reads)
@@ -1068,9 +1063,12 @@ function S:_begin(how, B, opts)
 		if s.job == j and j.phase == "pending" and j.how ~= "verdict" then
 			return s:_end_job("failed", "the box was not ready")
 		end
+		if s.job == j and j.kind == "reseat" and j.phase ~= "pending" then
+			return -- a late re-seat runs: its window and its wait bound the hurry, the escalation arms its own cap
+		end
 		s:_hurry("job", false)
 	end)
-	self.log.info("seat: %s on %s (%s)", j.kind == "cure" and "the cure" or "the re-seat", hdmi(B), how)
+	self.log.info("seat: %s on %s (%s)", seq and "the sequence" or "the cure", hdmi(B), how)
 	-- SR3 begins inside start_plan, before av or follow has routed: it waits for the next read.
 	if self.prev and how ~= "sr3" then
 		self:_step(self.prev)
@@ -1086,11 +1084,21 @@ function S:_gates_ok(j, m)
 	if awake_of(m) ~= true then
 		return false
 	end
+	if j.how == "verdict" and j.escalated and m.input == j.input and self:_dark_kind(m) ~= "dark" then
+		-- A verdict's cure after the escalation: a read on B with no dark verdict (a TV that handshakes
+		-- again after the re-seat and reads its output plugged, a blip of the bridge's state) holds it as
+		-- a gate does, up to the cap, and the try then fails (7.4 steps 2 and 4; 7.2 forbids the cure
+		-- with the output not linked or the input unplugged). The try is counted: ending it here as
+		-- cancelled would leave the episode with no second try and no give-up.
+		return false
+	end
+	local gs, confirming = self:_guard()
 	if j.how == "verdict" then
-		local gs, confirming = self:_guard()
 		if gs ~= "ARMED" or confirming then
 			return false
 		end
+	elseif j.how == "manual" and gs == "HOLDING" then
+		return false -- the guard's own resume is the repair then (7.7)
 	end
 	return true
 end
@@ -1104,7 +1112,29 @@ function S:_aborted_by_plan(j)
 	return j.sig0 ~= sig
 end
 
--- A read while the job is pending (before its first write) or seated.
+-- A picture on B that ends the sequence: non-zero specs and the flag true, and the box still
+-- syncing where it synced at the trigger (7.4 step 4).
+function S._pictured(_, j, m)
+	return m.input == j.input and picture_of(m) == true and (m.syncing == true or not j.synced0)
+end
+
+-- The job's last two reads of the box awake (7.4 step 2, AF11): a read that shows it asleep, or
+-- not known, starts them again, so a run on a box asleep waits for two awake reads 1 s apart
+-- (7.7, AC137). The cure's two good reads after a re-seat are the re-seat's own.
+function S._job_reads(_, j, m, at)
+	if awake_of(m) ~= true then
+		j.reads = {}
+		return
+	end
+	if at and j.reads[#j.reads] ~= at then
+		j.reads[#j.reads + 1] = at
+		while #j.reads > 2 do
+			table.remove(j.reads, 1)
+		end
+	end
+end
+
+-- A read while the job is pending (before a step's first write) or seated.
 function S:_step(m)
 	local j = self.job
 	if not j or not (j.phase == "pending" or j.phase == "seated") then
@@ -1113,25 +1143,34 @@ function S:_step(m)
 	if self:_aborted_by_plan(j) then
 		return self:_end_job("aborted", "Control4 changed the plan")
 	end
-	if j.how == "verdict" and j.phase == "pending" then
+	if j.escalated then
+		if self:_pictured(j, m) then
+			if not j.t_first then
+				-- Nothing was sent (no free input to re-seat through, the box already on B): no repair to
+				-- claim. A verdict's sequence ends as its verdict does; a person's run says so (7.7).
+				if j.how == "verdict" then
+					return self:_end_job("cancelled", "the picture came back")
+				end
+				j.nothing = true
+			end
+			return self:_end_job("success") -- the re-seat's late picture: no cure (AC131)
+		end
+		if j.synced0 and m.syncing ~= true then
+			return self:_end_job("aborted", "the sync stopped") -- no cure after a stop (7.4 step 6, R6)
+		end
+	elseif j.how == "verdict" and j.phase == "pending" then
 		if self:_dark_kind(m) ~= "dark" then
 			return self:_end_job("cancelled", "the picture came back")
 		end
-		local auto, why = self:_auto_ok(m)
+		local auto, why = self:_auto_ok(m, j)
 		if not auto then
-			return self:_end_job("cancelled", "offered only now (" .. tostring(why) .. ")")
+			return self:_end_job("cancelled", "not repaired by itself now (" .. tostring(why) .. ")")
 		end
 	end
 	if j.phase == "pending" and self:_pending_input() and j.how ~= "sr3" then
 		return self:_end_job("aborted", "Control4 selected an input")
 	end
-	local at = self.prev_at or self.now()
-	if j.reads[#j.reads] ~= at then
-		j.reads[#j.reads + 1] = at
-	end
-	while #j.reads > 2 do
-		table.remove(j.reads, 1)
-	end
+	self:_job_reads(j, m, self.prev_at or self.now())
 	if #j.reads < 2 or j.reads[2] - j.reads[1] < 1000 then
 		return
 	end
@@ -1144,6 +1183,7 @@ function S:_step(m)
 	if m.input ~= j.input then
 		if j.phase == "pending" then
 			j.phase = "seat"
+			j.t_first = j.t_first or self.now()
 			local ok = self:_send({ hdmiSource = "input" .. j.input }, { kind = "cure", step = "seat" },
 				function(s, _, okk, _, why)
 					if s.job == j and j.phase == "seat" then
@@ -1163,7 +1203,7 @@ function S:_step(m)
 	self:_sleep(m)
 end
 
--- What the last read before the sleep showed, for the view and the start (7.4 step 7).
+-- What the last read before the sleep showed, for the view and the start (7.4 step 5.5).
 local function snapshot(m)
 	return {
 		syncing = m.syncing == true, mode = sync_mode_of(m), intensity = m.intensity, brightness = m.brightness,
@@ -1171,6 +1211,7 @@ local function snapshot(m)
 	}
 end
 
+-- One try per sequence, counted at its first write (7.4 step 8).
 function S:_count_try(j)
 	if j.counted then
 		return
@@ -1178,18 +1219,19 @@ function S:_count_try(j)
 	j.counted = true
 	self.budget[#self.budget + 1] = self.now()
 	local ep = self.episode
-	if ep and (j.how == "verdict" or j.how == "click") then
+	if ep and (j.how == "verdict" or j.how == "manual") then
 		ep.tries = ep.tries + 1
 	end
 end
 
--- 7.4 steps 4 and 5: the window opens with the sleep.
+-- 7.4 steps 5.2 and 5.3: the cure's window opens with the sleep.
 function S:_sleep(m)
 	local j = self.job
 	local now = self.now()
 	j.pre = snapshot(m)
 	j.phase = "sleep"
 	j.t_sleep = now
+	j.t_first = j.t_first or now
 	j.window = true
 	j.until_ms = now + self.c.CURE_WINDOW_MS
 	self:_count_try(j)
@@ -1230,7 +1272,7 @@ function S:_r5_hold(j)
 		and (self:_watching() == "off" or self:_watching() == "rest")
 end
 
--- 7.4 step 6.
+-- 7.4 step 5.4.
 function S:_wake(why)
 	local j = self.job
 	if not j or j.t_wake then
@@ -1260,7 +1302,7 @@ function S:_wake(why)
 	end
 end
 
--- 7.4 step 7: the start's fields.
+-- 7.4 step 5.5: the start's fields.
 function S._start_fields(_, j, m)
 	if j.how == "sr3" and type(j.plan_fields) == "table" then
 		local f = shallow(j.plan_fields)
@@ -1286,7 +1328,7 @@ function S._start_fields(_, j, m)
 	end
 	local f = { mode = mode, syncActive = true }
 	-- Control4's folded levels always; the box's own from before the sleep only where the read after
-	-- the wake differs (usually nothing: a sleep keeps the levels [assumed], 7.4 step 7). An
+	-- the wake differs (usually nothing: a sleep keeps the levels [assumed], 7.4 step 5.5). An
 	-- intensity belongs to its mode, so the box's own goes only with the mode it had.
 	if folded.intensity ~= nil then
 		f.intensity = folded.intensity
@@ -1328,6 +1370,7 @@ function S:_start(m)
 	end
 	self:_arm("cure_wait", self.c.CURE_WAIT_MS, function(s)
 		if s.job == j then
+			j.nopic = true
 			s:_end_job("failed", "no picture within " .. secs(s.c.CURE_WAIT_MS) .. " s of the start")
 		end
 	end)
@@ -1414,6 +1457,7 @@ function S:_job_read(m, awake)
 	if not j then
 		return
 	end
+	self:_job_reads(j, m, self.prev_at)
 	if j.phase == "pending" or j.phase == "seated" then
 		return self:_step(m)
 	end
@@ -1439,7 +1483,7 @@ function S:_job_read(m, awake)
 			j.phase, j.t_asleep = "asleep", now
 			self:_cancel("cure_step")
 			if j.abort then
-				-- Aborted before this read (7.4 step 10): the wake now, alone, unless R5 holds it
+				-- Aborted before this read (7.4 step 5.7): the wake now, alone, unless R5 holds it
 				-- (then the try ends "held" at once).
 				return self:_wake("abort")
 			end
@@ -1457,16 +1501,15 @@ function S:_job_read(m, awake)
 		end
 		if not j.t_woke then
 			j.t_woke = now
-			self:_arm_watch(j, now)
 		end
 		if j.abort then
-			-- Control4 acted during the cure (7.4 step 10): its own write follows the wake, its input
+			-- Control4 acted during the cure (7.4 step 5.7): its own write follows the wake, its input
 			-- included, and nothing of the cure's goes after it (AR4, AR7: never back to B over
 			-- Control4's selection).
 			return self:_end_job("aborted", j.abort)
 		end
 		if m.input ~= j.input then
-			-- An input switching setting back on moved it (7.4 step 7): Control4's input again,
+			-- An input switching setting back on moved it (7.4 step 5.5): Control4's input again,
 			-- unless a Control4 input write is on its way (that write is Control4's input).
 			if not self:_pending_input() then
 				self:_send({ hdmiSource = "input" .. j.input }, { kind = "cure", step = "seat" })
@@ -1494,47 +1537,6 @@ function S:_job_read(m, awake)
 	end
 end
 
--- The cure watch (7.2): in the display wirings, the output linked again within CURE_SINK_MS
--- of the wake, else the cure becomes offered only for this box.
-function S:_arm_watch(j, now)
-	if seat.REMEDY ~= "cure" or not DISPLAY[self:_wiring()] or not j.pre or j.pre.output ~= "linked" then
-		return
-	end
-	self.watch = { since = now, input = j.input, seen = false }
-	self:_arm("watch", self.c.CURE_SINK_MS, function(s)
-		local w = s.watch
-		s.watch = nil
-		if not w or w.seen or not DISPLAY[s:_wiring()] then
-			return
-		end
-		if s:_watching() == "off" or s:_watching() == "rest" then
-			return -- Control4 turned the room off meanwhile: no harm of ours to see
-		end
-		local o = output_status(s.prev)
-		if o == nil or o == "linked" or o == "unknown" then
-			return
-		end
-		s.rec.cure_watch = true
-		local names = s:_names()
-		s:_say(string.format("Waking %s again seemed to turn the TV or receiver off; the driver no longer does it "
-			.. "by itself", names.box), s:_watch_attention(w.input), true)
-	end)
-end
-
-function S:_watch_attention(n)
-	return string.format("Waking %s again seemed to turn the TV or receiver off; the driver no longer does it by "
-		.. "itself (%s, in Sync Box Settings)", self:_names().box, string.format(seat.TEXT.offer_cure, hdmi(n)))
-end
-
-function S:_watch_read(m)
-	local w = self.watch
-	if w and output_status(m) == "linked" then
-		w.seen = true
-		self:_cancel("watch")
-		self.watch = nil
-	end
-end
-
 -- The end of a try: success, failed, aborted, held (R5), cancelled.
 function S:_end_job(outcome, detail)
 	local j = self.job
@@ -1552,26 +1554,43 @@ function S:_end_job(outcome, detail)
 		self:_resend_folds(j)
 	end
 	local now = self.now()
-	self.log.info("seat: %s on %s ended: %s%s", j.kind, hdmi(j.input), outcome, detail and (" (" .. detail .. ")") or "")
+	self.log.info("seat: %s on %s ended: %s%s", j.seq and "the sequence" or j.kind, hdmi(j.input), outcome,
+		detail and (" (" .. detail .. ")") or "")
 	local text
 	if outcome == "success" then
 		text = self:_success_text(j, now)
 		if j.how ~= "sr4" then
 			self:_end_episode("picture")
 		end
-		self:_say(text)
-	elseif outcome == "failed" and j.counted then
-		local ep = self.episode
-		if ep and (j.how == "verdict" or j.how == "click") then
-			ep.last_fail_at = now
-			if j.how == "click" then
-				ep.gave_up = nil
+		if j.how == "manual" and type(j.done) == "function" then
+			self.log.info("seat: %s", text) -- said by the run's caller (7.7)
+		else
+			self:_say(text)
+		end
+	else
+		if j.how == "manual" then
+			text = self:_manual_end_text(j, detail or outcome, now)
+			if type(j.done) ~= "function" then
+				self:_say(text)
 			end
-			if ep.tries >= self.c.REMEDY_TRIES or self:_budget_left() <= 0 then
-				if j.how == "verdict" then
-					self:_give_up(ep)
-				else
-					ep.gave_up = true
+		end
+		local ep = self.episode
+		-- A counted try that ends without the picture is a failed one (7.4 step 8: it "ended without a
+		-- picture or did not run to its end"), an abort included (the box dropping the sync during the
+		-- wait, a Control4 input write of the same input): else the episode would keep its try with no
+		-- second one and no give-up. Not where Control4 changed the plan: its episode ends at the next read.
+		if j.counted and (outcome == "failed" or (ep and ep.sig == self:_plan_sig())) then
+			if ep and (j.how == "verdict" or j.how == "manual") then
+				ep.last_fail_at = now
+				if j.how == "manual" then
+					ep.gave_up = nil
+				end
+				if ep.tries >= self.c.REMEDY_TRIES or self:_budget_left() <= 0 then
+					if j.how == "verdict" then
+						self:_give_up(ep)
+					else
+						ep.gave_up = true
+					end
 				end
 			end
 		end
@@ -1601,69 +1620,119 @@ function S:_end_job(outcome, detail)
 	end
 end
 
-function S._success_text(_, j, now)
+-- The sequence's steps as Last Action says them (6.4).
+function S:_steps_text(j, now)
 	local n = hdmi(j.input)
-	if j.kind == "reseat" then
-		local back = secs(now - (j.t_back or now))
-		local via = hdmi(j.away)
-		if j.how == "click" then
-			return string.format("Re-seated %s (via %s), as asked in Sync Box Settings; picture back after %d s", n,
-				via, back)
-		elseif j.risk and j.woke_on and j.woke_on ~= j.input then
-			return string.format("%s was selected right after the box woke on %s: re-seated it (via %s); picture "
-				.. "back after %d s", n, hdmi(j.woke_on), via, back)
-		end
-		return string.format("No picture on %s for %d s while syncing: re-seated the input (via %s); picture back "
-			.. "after %d s", n, secs(j.dark_ms), via, back)
+	local reseat
+	if j.skip_away then
+		reseat = string.format("switched the box from %s back to %s", hdmi(j.away), n)
+	elseif j.away and j.t_back then
+		reseat = string.format("re-seated the input (via %s)", hdmi(j.away))
 	end
+	if j.kind == "reseat" or not j.t_sleep then
+		-- The picture before the cure's sleep (AC131): the text says what was sent.
+		if j.reseat == "failed" then
+			return "could not re-seat the input"
+		end
+		return reseat or string.format("put the box back on %s", n) -- the cure's input step alone (7.4 step 5.1)
+	end
+	local slept = secs((j.t_wake or now) - (j.t_sleep or now))
+	local cure = string.format("put the box in power save for %d s and woke it on %s", slept, n)
+	if j.reseat == "done" and reseat then
+		return string.format("%s, still no picture %d s later, so %s", reseat, secs(self.c.RESEAT_WAIT_MS), cure)
+	elseif j.reseat == "failed" then
+		return "could not re-seat the input, so " .. cure
+	elseif j.reseat == "skipped" then
+		return cure .. " (no free input to re-seat it through)"
+	end
+	return cure
+end
+
+function S:_success_text(j, now)
+	local n = hdmi(j.input)
 	if j.how == "sr4" then
 		return string.format("Woke the box again on %s so it is ready (it had woken on %s)", n, hdmi(j.woke_on))
 	end
-	local slept = secs((j.t_wake or now) - (j.t_sleep or now))
-	local back = secs(now - (j.t_sleep or now))
-	local cure = string.format("put the box in power save for %d s and woke it on %s", slept, n)
-	if not j.t_start then
-		return string.format("Woke the box again on %s, as asked in Sync Box Settings: %s", n, cure)
+	if j.nothing then
+		-- Fix Sync Picture with no free input on a box that shows a picture: no cure on a picture (7.4
+		-- step 4), and the person learns the box sees one (7.7).
+		return string.format("%s on %s: the box shows a picture there, so nothing was sent (no free input to re-seat "
+			.. "it through)", seat.TEXT.fix, n)
 	end
-	if j.how == "click" then
-		return string.format("Woke the box again on %s, as asked in Sync Box Settings: %s; picture back after %d s",
-			n, cure, back)
-	elseif j.how == "sr3" or (j.risk and j.woke_on and j.woke_on ~= j.input) then
-		if j.how == "sr3" then
-			return string.format("%s was selected after the box woke on %s: %s; picture back after %d s", n,
-				hdmi(j.woke_on), cure, back)
-		end
-		return string.format("%s was selected after the box woke on %s and had no picture for %d s: %s; picture "
-			.. "back after %d s", n, hdmi(j.woke_on), secs(j.dark_ms), cure, back)
+	local back = secs(now - (j.t_first or now))
+	local steps = self:_steps_text(j, now)
+	if j.how == "sr3" then
+		return string.format("%s was selected after the box woke on %s: %s; picture back after %d s", n,
+			hdmi(j.woke_on), steps, back)
 	end
-	return string.format("No picture on %s for %d s while syncing: %s; picture back after %d s", n, secs(j.dark_ms),
-		cure, back)
+	local tail
+	if j.t_sleep and not j.t_start then
+		tail = "" -- a cure with no start (a box that did not sync): its wake ends it, no picture is asked
+	elseif j.pictured0 then
+		tail = string.format("; picture there after %d s (it was there before too)", back)
+	else
+		tail = string.format("; picture back after %d s", back)
+	end
+	if j.how == "manual" then
+		return string.format("%s on %s: %s%s", seat.TEXT.fix, n, steps, tail)
+	elseif j.risk and j.woke_on and j.woke_on ~= j.input then
+		return string.format("%s was selected after the box woke on %s and had no picture for %d s: %s%s", n,
+			hdmi(j.woke_on), secs(j.dark_ms), steps, tail)
+	end
+	return string.format("No picture on %s for %d s while syncing: %s%s", n, secs(j.dark_ms), steps, tail)
 end
 
--- The re-seat (7.4, the alternative) ------------------------------------------------------------
+-- Fix Sync Picture's line when its run ends without the picture (7.7).
+function S:_manual_end_text(j, detail, now)
+	local n = hdmi(j.input)
+	if j.nopic then
+		return string.format("%s on %s: still no picture after %s; is the source on?", seat.TEXT.fix, n,
+			self:_steps_text(j, now))
+	end
+	return string.format("%s on %s ended: %s", seat.TEXT.fix, n, tostring(detail))
+end
+
+-- The re-seat (7.4 step 3) and the escalation (step 4) ---------------------------------------------
 
 function S:_reseat_away(m)
 	local j = self.job
-	local away = j.away or self:_away(m, j.how == "click")
-	if not away or self:_bound()[away] then
-		return self:_end_job("failed", "no input to re-seat through")
+	local now = self.now()
+	if m.input ~= j.input then
+		-- Fix Sync Picture on a box another input holds: it comes back to B from there, which is
+		-- what a re-seat does; no away write (7.4 step 3).
+		j.away, j.skip_away = m.input, true
+		j.pre = snapshot(m)
+		j.t_away = now
+		j.t_first = j.t_first or now
+		j.window = true
+		j.until_ms = now + self.c.RESEAT_WAIT_MS
+		self:_count_try(j)
+		return self:_reseat_back()
+	end
+	local away = self:_away(m, j.how == "manual", j.input)
+	if not away then
+		j.reseat = "skipped"
+		return self:_escalate("no free input to re-seat it through")
 	end
 	j.away = away
 	j.pre = snapshot(m)
 	j.phase = "away"
-	j.t_away = self.now()
+	j.t_away = now
+	j.t_first = j.t_first or now
 	j.window = true
-	j.until_ms = j.t_away + self.c.RESEAT_WAIT_MS
+	j.until_ms = now + self.c.RESEAT_WAIT_MS
 	self:_count_try(j)
 	self:_hurry("job", true)
 	local ok = self:_send({ hdmiSource = "input" .. away }, { kind = "reseat", step = "away" },
 		function(s, _, okk, _, why)
-			if s.job == j and not okk and j.phase == "away" and why ~= "superseded" then
-				s:_end_job("failed", "the away input did not land (" .. tostring(why) .. ")")
+			if s.job == j and j.kind == "reseat" and not okk and j.phase == "away" and why ~= "superseded" then
+				j.reseat = "failed"
+				s:_escalate("the box did not take " .. hdmi(away) .. " (" .. tostring(why) .. ")")
 			end
 		end)
 	if not ok then
-		return self:_end_job("failed", "the away write was not taken")
+		j.reseat = "failed"
+		return self:_escalate("the away write was not taken")
 	end
 	self:_arm("cure_window", self.c.RESEAT_WAIT_MS, function(s)
 		if s.job == j then
@@ -1685,7 +1754,7 @@ function S:_reseat_back()
 	j.phase = "back"
 	local ok = self:_send({ hdmiSource = "input" .. j.input }, { kind = "reseat", step = "back" },
 		function(s, _, okk, _, why)
-			if s.job ~= j then
+			if s.job ~= j or j.kind ~= "reseat" then
 				return
 			end
 			if okk then
@@ -1693,22 +1762,35 @@ function S:_reseat_back()
 				if j.abort then
 					return s:_end_job("aborted", j.abort)
 				end
-				j.phase = "wait"
-			elseif why ~= "superseded" then
-				s:_end_job("failed", "the back write did not land (" .. tostring(why) .. ")")
-			else
+				if j.phase == "back" then
+					-- Back on B (a read showed it): the cure follows RESEAT_WAIT_MS from now unless a
+					-- read shows the picture first (7.4 step 4).
+					j.phase, j.t_landed = "wait", s.now()
+					s:_arm("reseat_wait", s.c.RESEAT_WAIT_MS, function(ss)
+						if ss.job == j and j.kind == "reseat" then
+							ss:_escalate("no picture " .. secs(ss.c.RESEAT_WAIT_MS) .. " s after the re-seat")
+						end
+					end)
+				end
+			elseif why == "superseded" then
 				s:_end_job("aborted", "a Control4 write named another input")
+			elseif j.abort then
+				s:_end_job("aborted", j.abort)
+			else
+				j.reseat = "failed"
+				s:_escalate("the box did not take " .. hdmi(j.input) .. " back (" .. tostring(why) .. ")")
 			end
 		end)
 	if not ok then
-		return self:_end_job("failed", "the back write was not taken")
+		j.reseat = "failed"
+		return self:_escalate("the back write was not taken")
 	end
-	self:_arm("job_cap", self.c.RESEAT_WAIT_MS, function(s)
-		s:_hurry("job", false)
-	end)
-	self:_arm("reseat_wait", self.c.RESEAT_WAIT_MS, function(s)
-		if s.job == j then
-			s:_end_job("failed", "no picture within " .. secs(s.c.RESEAT_WAIT_MS) .. " s of the back write")
+	self:_hurry("job", true)
+	-- The landing's own answer arms the wait; this only bounds a back write the queue never answers.
+	self:_arm("reseat_wait", self.c.RESEAT_WAIT_MS + self.c.CURE_WAIT_MS, function(s)
+		if s.job == j and j.kind == "reseat" then
+			j.reseat = "failed"
+			s:_escalate("the box did not show " .. hdmi(j.input) .. " again")
 		end
 	end)
 end
@@ -1718,14 +1800,14 @@ function S:_reseat_read(m)
 	if not j.abort and self:_aborted_by_plan(j) then
 		j.abort = "Control4 changed the plan" -- the back write still goes (7.6)
 	end
-	if j.phase == "away" then
-		if m.syncing ~= true and not j.abort then
-			j.abort = "the sync stopped" -- a person's stop also aborts a re-seat (7.6)
+	if j.phase == "away" or j.phase == "away_seen" then
+		if j.synced0 and m.syncing ~= true and not j.abort then
+			j.abort = "the sync stopped" -- a person's stop also ends the sequence (7.4 step 6)
 		end
 		if self:_pending_input() then
 			j.no_back = true
 		end
-		if m.input == j.away then
+		if j.phase == "away" and m.input == j.away then
 			j.phase = "away_seen"
 			self:_arm("reseat_back", self.c.RESEAT_AWAY_MS, function(s)
 				if s.job == j then
@@ -1735,16 +1817,51 @@ function S:_reseat_read(m)
 		end
 		return
 	end
-	if j.phase == "away_seen" then
-		if self:_pending_input() then
-			j.no_back = true
-		end
-		return
-	end
-	if j.phase == "wait" or j.phase == "back" then
-		if m.syncing == true and m.input == j.input and picture_of(m) == true then
+	if j.phase == "back" or j.phase == "wait" then
+		if self:_pictured(j, m) then
 			return self:_end_job("success")
 		end
+		if j.phase == "wait" then
+			-- Nothing to undo now: a stop, Room Off or a Control4 input ends the sequence (7.4 step 6).
+			if j.abort then
+				return self:_end_job("aborted", j.abort)
+			end
+			if j.synced0 and m.syncing ~= true then
+				return self:_end_job("aborted", "the sync stopped")
+			end
+			if self:_pending_input() then
+				return self:_end_job("aborted", "Control4 selected an input")
+			end
+		end
+	end
+end
+
+-- The escalation (7.4 steps 4 and 5): the cure follows the re-seat, or stands for it where the
+-- re-seat could not run. One try already counted; the cure's gates at its first write.
+function S:_escalate(why)
+	local j = self.job
+	if not j or j.kind ~= "reseat" then
+		return
+	end
+	for _, name in ipairs({ "reseat_back", "reseat_wait", "cure_window" }) do
+		self:_cancel(name)
+	end
+	self:_close_window(j)
+	if j.abort then
+		return self:_end_job("aborted", j.abort)
+	end
+	j.reseat = j.reseat or "done"
+	j.kind, j.phase, j.escalated = "cure", "pending", why
+	self.log.info("seat: %s; the cure follows on %s", why, hdmi(j.input))
+	self:_hurry("job", true)
+	self:_arm("job_cap", self.c.CURE_WINDOW_MS + self.c.CURE_WAIT_MS, function(s)
+		if s.job == j and (j.phase == "pending" or j.phase == "seat" or j.phase == "seated") then
+			return s:_end_job("failed", "the cure could not start (a gate held it)")
+		end
+		s:_hurry("job", false)
+	end)
+	if self.prev then
+		self:_step(self.prev)
 	end
 end
 
@@ -1816,8 +1933,8 @@ end
 -- does, and its input_changed line is left out only when this module will say the pair.
 function S:puts_back(m)
 	local ok, v = pcall(function()
-		if type(m) ~= "table" or (self.job and self.job.window) or (self.fix and self.fix.out) then
-			return false
+		if type(m) ~= "table" or self.job or (self.fix and self.fix.out) then
+			return false -- _fix_read's own first test: nothing is put back while a remedy runs
 		end
 		self:_load()
 		local w, sess = self:_wiring(), self:_watching()
@@ -1880,7 +1997,7 @@ function S:_put_back(m, target, now)
 			s.fix = nil
 		end
 	end)
-	if seat.SEAT_AT_REST and seat.REMEDY == "cure" and self:_wiring() == "second_output" and not self:_in_session()
+	if seat.SEAT_AT_REST and self:_wiring() == "second_output" and not self:_in_session()
 		and self:_risk(target, m) then
 		self.sr4_want = target -- Ready waits for SR4's close (5.5)
 	end
@@ -2044,7 +2161,7 @@ end
 -- SR4 (5.3, behind seat.SEAT_AT_REST) ---------------------------------------------------------------
 
 function S:_sr4_read(m, awake)
-	if not seat.SEAT_AT_REST or seat.REMEDY ~= "cure" or self.job or self.fix then
+	if not seat.SEAT_AT_REST or self.job or self.fix then
 		return
 	end
 	if self:_wiring() ~= "second_output" or self:_in_session() or self:_plan() == "unknown" then
@@ -2131,7 +2248,6 @@ function S:_observe(m)
 		self.plink = nil -- 8.4: Control4 started the box since: a later sync is a new one, stopped once again
 	end
 	self:_link_read(m)
-	self:_watch_read(m)
 	self.prev, self.prev_at = m, now
 	if self.job then
 		self:_job_read(m, awake)
@@ -2202,7 +2318,7 @@ function S:_start_plan(fields, model, tag, cb)
 		self.log.info("seat: a music start into %s, at risk (offered only)", hdmi(B))
 		return out, nil
 	end
-	if seat.RECIPE == "SR3" and seat.REMEDY == "cure" and self:_wiring() == "second_output" and not self.job then
+	if seat.RECIPE == "SR3" and self:_wiring() == "second_output" and not self.job then
 		local shrunk = {}
 		if awake == false then
 			shrunk.hdmiActive = true
@@ -2244,53 +2360,83 @@ function S:selected(n)
 	end)
 end
 
--- The offered click (7.2) ------------------------------------------------------------------------
+-- Fix Sync Picture (7.7) ------------------------------------------------------------------------
+-- One run of the sequence on a person's word: the Composer action or the programming command,
+-- one handler in the driver. Refused at once, with why, where a gate or another repair stands in
+-- its way; otherwise it waits for the box (asleep, a Control4 write waiting) within the job's cap.
 
 function S:remedy_now(n, done)
-	return self:_run(self._remedy_now, n, done)
+	local ok, text = self:_run(self._remedy_now, n, done)
+	return ok == true, text
+end
+
+-- Why no wired input is known, per wiring (8.1).
+function S:_no_input_text()
+	local w = self:_wiring()
+	if w == "second_output" then
+		return "the driver does not know the box's wired input: connect the receiver's second output to the box's "
+			.. "HDMI input in Composer"
+	elseif w == "behind_receiver" then
+		return "the driver does not know the box's wired input: connect the receiver to the box's HDMI input in "
+			.. "Composer"
+	end
+	return "nothing is routed through the box"
 end
 
 function S:_remedy_now(n, done)
 	self:_load()
-	local function refuse(text)
-		self.log.info("seat: the click: %s", text)
-		if type(done) == "function" then
-			pcall(done, false, text)
-		end
-		return false
+	local m = self.prev
+	if type(m) ~= "table" then
+		return false, "the driver has not read the box yet"
 	end
-	local B = input_number(n) or self:_target() or (self.prev and self.prev.input)
+	local j = self.job
+	if j then
+		return false, string.format("the box is being repaired already (%s %s)", j.kind == "reseat" and "re-seating"
+			or "waking the box again on", hdmi(j.input))
+	end
+	if self.fix and self.fix.out then
+		return false, "the driver is putting the box back on " .. hdmi(self.fix.input)
+	end
+	local B = input_number(n) or self:_target() or (m.syncing == true and self.sync_on) or nil
 	if not B then
-		return refuse("no input known")
+		return false, self:_no_input_text()
 	end
-	if self.job then
-		return refuse("a repair already runs")
+	if self:_action_busy(m) then
+		return false, "the box is busy with a firmware action"
 	end
+	if m.overheating == true then
+		return false, "the box reports overheating"
+	elseif m.undervolt == true then
+		return false, "the box reports undervolt"
+	end
+	if self:_guard() == "HOLDING" then
+		return false, "the sync is being started again after an HDMI change; try again in a few seconds"
+	end
+	-- A Control4 start-type intent (the driver tells keep-awake and the last word): a fight hold
+	-- ends, and the episode starts afresh (its tries and a give-up), as the click of 2026-12-04 did.
 	self.fight = { count = 0, at = nil, held = false }
-	local m = self.prev or {}
 	local ep = self.episode
-	if ep then
-		ep.tries, ep.gave_up, ep.last_fail_at = 0, nil, nil
+	if ep and ep.input == B then
+		ep.tries, ep.gave_up, ep.last_fail_at, ep.offered = 0, nil, nil, nil
 	else
 		self.episode = { input = B, tries = 0, since = self.now(), sig = self:_plan_sig() }
 	end
-	local away
-	if seat.REMEDY == "reseat" then
-		if input_count(m) < 2 or m.model == "HSB3" then
-			return refuse("the box has one input")
-		end
-		local probe = shallow(m)
-		probe.input = B
-		away = self:_away(probe, true)
-		if not away then
-			return refuse("no free input to re-seat through")
-		end
+	local probe = shallow(m)
+	probe.input = B
+	local first
+	if m.input ~= B or self:_away(probe, true, B) then
+		first = string.format("%s on %s: re-seating the input, then a short power save and wake if there is still no "
+			.. "picture", seat.TEXT.fix, hdmi(B))
+	else
+		first = string.format("%s on %s: a short power save and wake if there is no picture (no free input to re-seat "
+			.. "it through)", seat.TEXT.fix, hdmi(B))
 	end
-	self:_begin("click", B, { done = done, away = away })
-	return true
+	self.log.info("seat: %s", first)
+	self:_begin("manual", B, { done = done })
+	return true, first
 end
 
--- fold (7.4 step 10) --------------------------------------------------------------------------------
+-- fold (7.4 step 5.7) -------------------------------------------------------------------------------
 
 function S:fold(fields, tag, cb)
 	if self.sending then
@@ -2325,7 +2471,7 @@ function S:_fold(fields, tag, cb)
 	return false
 end
 
--- 7.4 step 10's aborts: a Control4 write that cannot be folded, or Control4's plan changed (Room
+-- 7.4 step 5.7's aborts: a Control4 write that cannot be folded, or Control4's plan changed (Room
 -- Off, a source that leaves the box, a Follow Room change).
 function S:_abort(j, fields, why)
 	j.abort = j.abort or why or ("a Control4 write: " .. fields_text(fields or {}))
@@ -2347,7 +2493,7 @@ function S:_abort(j, fields, why)
 		-- would sleep the box with the stop, an input with it select while asleep, AF17).
 		self:_dep("drop", "cure")
 		if self:_r5_hold(j) then
-			return -- R5 (display wirings): no wake; the try ends "held" at its step (7.4 step 10)
+			return -- R5 (display wirings): no wake; the try ends "held" at its step (7.4 step 5.7)
 		end
 		-- The wake goes first, alone, in every wiring; the Control4 write waits for the first read
 		-- after its answer (the queue's alone, AR2), so it never reaches the sleeping box first.
@@ -2414,7 +2560,10 @@ end
 function S:_note()
 	local T = seat.TEXT
 	local j = self.job
-	if j and (j.how == "verdict" or (j.how == "click" and j.phase ~= "pending")) then
+	if j and (j.how == "verdict" or (j.how == "manual" and (j.phase ~= "pending" or j.escalated))) then
+		if j.how == "manual" then
+			return string.format(j.kind == "reseat" and T.fix_reseating or T.fix_curing, hdmi(j.input))
+		end
 		return string.format(j.kind == "reseat" and T.reseating or T.curing, hdmi(j.input))
 	end
 	local r = self.run
@@ -2422,8 +2571,9 @@ function S:_note()
 		if r.kind == "dark" then
 			local ep = self.episode
 			if ep and ep.gave_up then
-				return string.format(seat.REMEDY == "reseat" and T.gave_up_reseat or T.gave_up, hdmi(r.input),
-					times(ep.tries))
+				return string.format(T.gave_up, hdmi(r.input), times(ep.tries))
+			elseif ep and ep.offered then
+				return string.format(T.dark_manual, hdmi(r.input)) -- not repaired by itself (7.2)
 			end
 			return string.format(T.dark, hdmi(r.input))
 		elseif r.kind == "unplugged" then
@@ -2440,18 +2590,12 @@ function S:_note()
 	return nil
 end
 
-function S:_music_text()
-	local mu = self.music
-	local offer = string.format(seat.REMEDY == "reseat" and seat.TEXT.offer_reseat or seat.TEXT.offer_cure,
-		hdmi(mu.input))
-	return string.format(seat.TEXT.music, hdmi(mu.input), hdmi(mu.woke_on or "?"), offer)
+function S._music_text(s)
+	local mu = s.music
+	return string.format(seat.TEXT.music, hdmi(mu.input), hdmi(mu.woke_on or "?"))
 end
 
 function S:_attention()
-	if self.rec and self.rec.cure_watch and DISPLAY[self:_wiring()] and seat.REMEDY == "cure" then
-		local n = (self.run and self.run.input) or (self.prev and self.prev.input) or (self:_target())
-		return self:_watch_attention(n)
-	end
 	if self.fight.held then
 		return string.format("Something keeps moving %s off %s (%d times in a minute): the driver stopped switching "
 			.. "it back until Control4 next selects a source", self:_names().box, hdmi(self.fight.input),
@@ -2474,31 +2618,6 @@ function S:_attention()
 	return nil
 end
 
-function S:_offers()
-	local out = {}
-	local n
-	local r = self.run
-	if not self.job then
-		if r and r.verdict and r.kind == "dark" then
-			local ep = self.episode
-			local auto = ep and not ep.gave_up and not ep.offered
-			if not auto then
-				n = r.input
-			end
-		elseif self.music then
-			n = self.music.input
-		end
-	end
-	if n then
-		out[#out + 1] = { id = "remedy", input = n,
-			label = string.format(seat.REMEDY == "reseat" and seat.TEXT.offer_reseat or seat.TEXT.offer_cure, hdmi(n)) }
-	end
-	if self.rec and self.rec.cure_watch then
-		out[#out + 1] = { id = "cure_watch", label = seat.TEXT.offer_watch }
-	end
-	return out
-end
-
 function S:_status()
 	local j = self.job
 	local r = self.run
@@ -2508,19 +2627,17 @@ function S:_status()
 	return {
 		dark = dark,
 		dark_since = dark and r.since or nil,
-		remedy = seat.REMEDY,
 		curing = j ~= nil and j.kind == "cure" and j.phase ~= "pending",
 		reseating = j ~= nil and j.kind == "reseat" and j.phase ~= "pending",
+		manual = j ~= nil and j.how == "manual",
 		tries = ep and ep.tries or 0,
 		at_risk = m ~= nil and m.input ~= nil and self:_risk(m.input, m) or false,
 		note = self:_note(),
 		attention = self:_attention(),
-		offers = self:_offers(),
 		fixes = self.fixes,
 		fight_held = self.fight.held == true,
 		plan_stopped = self.plink and not self.plink.left and not self.plink.failed
 			and { input = self.plink.input, at = self.plink.at } or nil,
-		cure_watch = self.rec ~= nil and self.rec.cure_watch == true,
 		seat_pending = self.sr4_want ~= nil or (j ~= nil and j.how == "sr4"),
 		gave_up = ep ~= nil and ep.gave_up == true,
 		held = self.held,
@@ -2538,8 +2655,8 @@ function S:status()
 		return st
 	end
 	self.log.warn("seat: status failed: %s", tostring(st))
-	return { dark = false, remedy = seat.REMEDY, curing = false, reseating = false, tries = 0, at_risk = false,
-		offers = {}, fixes = 0, fight_held = false, cure_watch = false, seat_pending = false }
+	return { dark = false, curing = false, reseating = false, manual = false, tries = 0, at_risk = false, fixes = 0,
+		fight_held = false, seat_pending = false }
 end
 
 function S:_status_sig()
@@ -2547,24 +2664,9 @@ function S:_status_sig()
 		return ""
 	end
 	local st = self:_status()
-	local labels = {}
-	for _, o in ipairs(st.offers) do
-		labels[#labels + 1] = o.label
-	end
-	return table.concat({ tostring(st.dark), tostring(st.curing), tostring(st.reseating), tostring(st.tries),
-		st.note or "", st.attention or "", table.concat(labels, ";"), tostring(st.fight_held),
-		tostring(st.cure_watch), tostring(st.seat_pending), tostring(st.held) }, "|")
-end
-
--- The cure watch's Sync Box Settings choice (7.2).
-function S:clear_cure_watch()
-	return self:_run(function(s)
-		s:_load()
-		if s.rec.cure_watch then
-			s.rec.cure_watch = false
-			s:_say("Repairing a sync with no picture by itself again")
-		end
-	end)
+	return table.concat({ tostring(st.dark), tostring(st.curing), tostring(st.reseating), tostring(st.manual),
+		tostring(st.tries), st.note or "", st.attention or "", tostring(st.fight_held), tostring(st.seat_pending),
+		tostring(st.held) }, "|")
 end
 
 function S:reset(why)
@@ -2575,7 +2677,7 @@ function S:reset(why)
 		s:_clear()
 		s.since = since
 		if why == "wiring" and s.rec then
-			s.rec.known, s.rec.slept_on, s.rec.awake_on, s.rec.cure_watch = false, nil, nil, false
+			s.rec.known, s.rec.slept_on, s.rec.awake_on = false, nil, nil
 		end
 		s.log.info("seat: reset (%s)", tostring(why))
 	end)

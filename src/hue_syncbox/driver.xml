@@ -450,13 +450,30 @@
 					</param>
 				</params>
 			</action>
+			<!-- #602 (docs/syncbox-awake-design.md 7.7, the owner's decision AD13 of
+			     2026-12-05): Fix Sync Picture runs the repair of a sync with no
+			     picture once, now: the input re-seat, then a short power save and
+			     wake on the wired input if there is still no picture. Composer sends
+			     it as LUA_ACTION with this <command> in ACTION [verified: FUND
+			     12.3_custom_select_implementation/_1-Overview.md], which the driver's
+			     dispatch unwraps to Fix_Sync_Picture, the key of the programming
+			     command of the same name below: one handler, one set of texts. An
+			     action's sort_order only orders Composer's Actions list (all or
+			     none, no two alike) [verified: FUND
+			     15_composerpro_interface_into_the_sdk/_6-ACTIONS.md], so the actions
+			     after it move down one. -->
+			<action>
+				<name>Fix Sync Picture</name>
+				<command>Fix Sync Picture</command>
+				<sort_order>3</sort_order>
+			</action>
 			<!-- Research §7.2: the sync mode of one source behind a receiver or on a
 			     second output; the sources are those found upstream of the box and
 			     those seen in the followed room. -->
 			<action>
 				<name>Set Source Sync Mode</name>
 				<command>Set Source Sync Mode</command>
-				<sort_order>3</sort_order>
+				<sort_order>4</sort_order>
 				<params>
 					<param>
 						<name>Source</name>
@@ -479,7 +496,7 @@
 			<action>
 				<name>Diagnostics</name>
 				<command>Diagnostics</command>
-				<sort_order>4</sort_order>
+				<sort_order>5</sort_order>
 				<params>
 					<param>
 						<name>What</name>
@@ -496,7 +513,7 @@
 			<action>
 				<name>Forget Pairing</name>
 				<command>Forget Pairing</command>
-				<sort_order>5</sort_order>
+				<sort_order>6</sort_order>
 				<params>
 					<param>
 						<name>Confirm</name>
@@ -718,6 +735,17 @@
 				<name>Get Ready</name>
 				<description>Get NAME ready for video: wake it and put it on Control4's input (no sync starts)</description>
 				<sort_order>13</sort_order>
+			</command>
+			<!-- #602 (docs/syncbox-awake-design.md 7.7, AD13 of 2026-12-05):
+			     appended, so no command moves [verified: FUND
+			     14_updating_released_drivers/_2-DRIVERUPDATECONSIDERATIONS.md]; the
+			     same handler as the Fix Sync Picture action above (Director sends a
+			     command to ExecuteCommand by its <name>, FUND 9_commands/_1-COMMANDS.md),
+			     for a Navigator custom button or a remote's programming. -->
+			<command>
+				<name>Fix Sync Picture</name>
+				<description>Fix the sync picture of NAME now: re-seat its input, then a short power save and wake if there is still no picture</description>
+				<sort_order>14</sort_order>
 			</command>
 		</commands>
 	</config>

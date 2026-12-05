@@ -943,8 +943,9 @@ describe("syncbox/programming.lua (#568)", function()
 			assert.same({ name = "SYNC_READY", type = "BOOL", default = "0", volatile = true },
 				programming.VARIABLES[11])
 			assert.equal(11, #programming.VARIABLES)
-			assert.equal("Get Ready", programming.COMMANDS[#programming.COMMANDS])
-			assert.equal(14, #programming.COMMANDS)
+			assert.equal("Get Ready", programming.COMMANDS[14])
+			assert.equal("Fix Sync Picture", programming.COMMANDS[#programming.COMMANDS], "appended (design 7.7)")
+			assert.equal(15, #programming.COMMANDS)
 			assert.equal("Power Save", programming.COMMANDS[11], "kept in its place")
 			assert.equal("Wake", programming.COMMANDS[12])
 		end)
@@ -1025,6 +1026,75 @@ describe("syncbox/programming.lua (#568)", function()
 			p = new_p({ get_ready = function() return true end })
 			p:command("Get Ready")
 			assert.equal("Getting the sync box ready", actions[4])
+		end)
+
+		-- #602 (design 7.7, AD13 of 2026-12-05): Fix Sync Picture, the command and the Composer action of
+		-- the same name (one dispatch key): the driver's run of the seat module's sequence.
+		describe("Fix Sync Picture (design 7.7)", function()
+			local runs
+
+			local function with_fix(fix)
+				runs = {}
+				p = new_p({
+					started = function(origin) started[#started + 1] = origin end,
+					fix_picture = function(done)
+						runs[#runs + 1] = done
+						return fix(done)
+					end,
+				})
+			end
+
+			it("asks the driver, says the run's first line at once and its end later, sends nothing itself and is a "
+				.. "start-type intent", function()
+				with_fix(function()
+					return true, "Fix Sync Picture on HDMI 1: re-seating the input, then a short power save and wake "
+						.. "if there is still no picture"
+				end)
+				assert.is_true(p:command("Fix Sync Picture"))
+				assert.equal(1, #runs)
+				assert.same({}, sq.sets, "the seat module's writes: none from here")
+				assert.same({ "Fix Sync Picture on HDMI 1: re-seating the input, then a short power save and wake if "
+					.. "there is still no picture" }, actions)
+				assert.same({ "fix_sync_picture" }, started)
+				runs[1](true, "Fix Sync Picture on HDMI 1: re-seated the input (via HDMI 3); picture back after 7 s")
+				runs[1](false, "twice")
+				assert.equal(2, #actions, "its end once")
+				assert.equal("Fix Sync Picture on HDMI 1: re-seated the input (via HDMI 3); picture back after 7 s",
+					actions[2])
+				assert.same({ true }, { p:command("FIX_SYNC_PICTURE") }, "by any spelling of its name")
+			end)
+
+			it("says the driver's refusal with its reason, and is no start-type intent then", function()
+				with_fix(function() return false, "the box is being repaired already (re-seating HDMI 1)" end)
+				assert.same({ false, "not done" }, { p:command("Fix Sync Picture") })
+				assert.same({ "Fix Sync Picture not done: the box is being repaired already (re-seating HDMI 1)" },
+					actions)
+				assert.same({}, started)
+				assert.same({}, sq.sets)
+			end)
+
+			it("says an end that came before the first answer, and only it", function()
+				with_fix(function(done)
+					done(false, "Fix Sync Picture on HDMI 1 ended: Control4 selected an input")
+					return true, "Fix Sync Picture on HDMI 1: re-seating the input"
+				end)
+				assert.is_true(p:command("Fix Sync Picture"))
+				assert.same({ "Fix Sync Picture on HDMI 1 ended: Control4 selected an input" }, actions)
+			end)
+
+			it("an error, an end with no words, no driver yet", function()
+				with_fix(function() error("boom") end)
+				assert.is_false(p:command("Fix Sync Picture"))
+				assert.equal("Fix Sync Picture not done: an error; see the Lua output", actions[1])
+				with_fix(function() return true end)
+				p:command("Fix Sync Picture")
+				assert.equal("Fix Sync Picture: running", actions[2])
+				runs[1](false)
+				assert.equal("Fix Sync Picture ended", actions[3])
+				p = new_p()
+				assert.is_false(p:command("Fix Sync Picture"))
+				assert.equal("Fix Sync Picture not done: the driver is still starting", actions[4])
+			end)
 		end)
 
 		it("Toggle Sync during a cure reads the view, not the cure's sleep in the queue (design 7.5)", function()

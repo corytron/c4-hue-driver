@@ -181,13 +181,21 @@ follows it.
   the receiver or the TV, so programming gets a Sync Ready variable, Sync
   Ready and Sync Not Ready events, a Sync Ready conditional and a Get Ready
   command for scenes that want to wait. A sync with no picture now shows on
-  Status, and the driver repairs it by putting the box in power save for a
-  few seconds on the wired input and waking it there, the one power save it
-  still sends, within limits: after 10 seconds without a picture when the
-  start followed a wake on another input, after 20 seconds otherwise. It
-  never leaves the box asleep, except in line or behind a receiver when the
-  room turns off or leaves the box during those seconds, where the box
-  wakes at the next start through it. A repair that brings the sync back
+  Status, and the driver repairs it by itself in two steps: first it
+  switches the box to a free input for a second and back, which nobody
+  saw on a receiver's second output; if there is still no picture 10
+  seconds later, it puts the box in power save for a few seconds on the
+  wired input and wakes it there, the one power save it still sends (on a
+  receiver's second output the TV shows
+  the receiver's "no signal" screen for those seconds). It repairs after 10
+  seconds without a picture when the start followed a wake on another
+  input, after 20 seconds otherwise, at most twice a sync and six times an
+  hour. The new action Fix Sync Picture, and a programming command of the
+  same name for a Navigator button or a remote, run the same repair once,
+  at once. The power save never leaves the box asleep, except in line or
+  behind a receiver when the room turns off or leaves the box during those
+  seconds, where the box wakes at the next start through it. A repair that
+  brings the sync back
   raises none of the sync box's Sync Interrupted, Power Save, Powered On or
   Sync Ready events, and the Hue Bridge puts no light back during it (the
   bridge's own Sync Stopped and Sync Started still fire, as for an HDMI

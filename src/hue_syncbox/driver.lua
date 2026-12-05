@@ -1179,7 +1179,7 @@ function route.set_wiring(wiring)
 		call(m.queue, "clear")
 		call(m.av, "reset")
 		-- #586 (R 3.7, S19): the new path starts clean; #602 (AC20): the seat
-		-- record, the cure watch and keep-awake's latch describe the cables.
+		-- record and keep-awake's latch describe the cables.
 		st.own_start, st.c4_word = nil, nil
 		route.guard_call("reset", "wiring")
 		try(m.seat, "reset", "wiring")
@@ -1578,6 +1578,9 @@ function prg.build()
 		-- target (8.2); Power Save's refusal names the device (3.4).
 		started = function(origin) try(m.awake, "started", origin) end,
 		get_ready = function(done) return route.get_ready(done) end,
+		-- AD13 (A 7.7): Fix Sync Picture, the programming command and the
+		-- Composer action alike (one dispatch key, Fix_Sync_Picture).
+		fix_picture = function(done) return route.fix_picture(done) end,
 		selected = function(n) route.selected(n) end,
 		name = function() return route.box_name() end,
 		now = now_ms,
@@ -2231,13 +2234,10 @@ function ofr.build(timer)
 		-- #586 (R 7.4, 8): Resume Sync Now while the guard offers it.
 		resume_offer = function() return st.paired and route.guard_status().offer or nil end,
 		resume = route.resume_click,
-		-- #602 (A 7.2, 4.6, 16.2): the cure's click (a Control4 start-type
-		-- intent, 8.4), the cure watch's and the sink watch's choices; no
-		-- wiring PUT while the box's own settings are on their way (4.9).
-		remedy_offer = ofr.remedy_offer,
-		remedy = ofr.remedy,
-		cure_watch_offer = function() return route.seat_status().cure_watch == true end,
-		cure_watch_clear = function() return try(m.seat, "clear_cure_watch") ~= false end,
+		-- #602 (A 4.6, 16.2): the sink watch's choice; no wiring PUT while
+		-- the box's own settings are on their way (4.9). The cure's click and
+		-- the cure watch's choice of 2026-12-04 are withdrawn (AD13): the Fix
+		-- Sync Picture action runs the repair (A 7.7).
 		sink_offer = function() return route.awake_status().offer ~= nil end,
 		sink_clear = function()
 			try(m.awake, "reset", "sink_latch")
@@ -2334,38 +2334,6 @@ function ofr.own_said(what, words)
 	end
 end
 
--- #602 (A 7.2, 16.2): the seat's offered remedy as offers.lua asks it.
-function ofr.remedy_offer()
-	for _, o in ipairs(route.seat_status().offers or {}) do
-		if type(o) == "table" and o.id == "remedy" and o.input then
-			return { input = o.input, remedy = mod.seat.REMEDY }
-		end
-	end
-	return nil
-end
-
--- The click "Wake the box again on HDMI n now" (A 7.2): a Control4
--- start-type intent (Control4's last word "start", 8.4; keep-awake wakes
--- through its holds, 4.6). The seat's later words go to Last Action; a
--- refusal it gives at once is offers.lua's answer.
-function ofr.remedy(n)
-	local now_said, said = true, nil
-	local ok = try(m.seat, "remedy_now", n, function(_, words)
-		if now_said then
-			said = words
-		elseif type(words) == "string" and words ~= "" then
-			last_action(words)
-		end
-	end)
-	now_said = false
-	if ok ~= true then
-		return false, type(said) == "string" and ("Not done: " .. said) or nil
-	end
-	st.c4_word = "start"
-	try(m.awake, "started", "click")
-	return true
-end
-
 -- What waits for a person (the box's own settings that something keeps
 -- turning on or the box refuses, the names' click, the guard's give-up,
 -- the seat's and keep-awake's): the box driver has no Attention row of its
@@ -2380,8 +2348,8 @@ function ofr.attention_parts(short)
 	end
 	-- #586 (R 7.4): the Resume Guard gave up on a sync that keeps dropping,
 	-- or the box refused its start, until the offer ends. #602: the seat's
-	-- (a give-up, a fight, a refused input, the cure watch) and keep-awake's
-	-- (the back-off, the sink watch).
+	-- (a give-up, a fight, a refused input, a music start at risk) and
+	-- keep-awake's (the back-off, the sink watch).
 	for _, t in ipairs({ m.names and call(m.names, "attention") or false, route.guard_status().attention or false,
 		route.seat_status().attention or false, route.awake_status().attention or false }) do
 		if t then
@@ -3081,6 +3049,36 @@ function route.get_ready(done)
 		end
 	end
 	return true, n and string.format("Getting the sync box ready on HDMI %d", n) or "Getting the sync box ready"
+end
+
+-- Fix Sync Picture (AD13, A 7.7; programming's deps.fix_picture): the
+-- Composer action and the programming command alike, one run of the seat
+-- module's sequence (the re-seat, then the cure if there is still no
+-- picture) now, with no verdict needed. What only the driver knows is
+-- refused here (not paired, the box not answering); the seat refuses the
+-- rest (a repair running, the guard holding, a firmware action, no wired
+-- input). A Control4 start-type intent: programming tells keep-awake after
+-- it (4.6), and on a syncing box Control4's last word becomes "start", so
+-- the plan stop leaves the sync it repairs alone (8.4).
+-- -> ok, text (said at once); done(ok, text) once when the run ends.
+function route.fix_picture(done)
+	if not st.paired then
+		return false, "the box is not paired; run Pair Sync Box first"
+	elseif not (m.seat and trusted()) or st.trouble or st.offline_since then
+		return false, "the box is not ready (" .. status_text() .. ")"
+	end
+	local view = route.view()
+	local ok, began, words = pcall(m.seat.remedy_now, m.seat, nil, done)
+	if not ok then
+		log.error("Fix Sync Picture failed: %s", tostring(began))
+		return false, "an error; see the Lua output"
+	elseif began ~= true then
+		return false, words
+	end
+	if type(view) == "table" and view.syncing == true then
+		st.c4_word = "start"
+	end
+	return true, words
 end
 
 -- The Sync row while the guard holds a classified resync: the raw state,

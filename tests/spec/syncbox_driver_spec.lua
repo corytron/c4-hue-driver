@@ -513,7 +513,8 @@ describe("Hue Sync Box driver (#534)", function()
 			end
 		end)
 
-		it("offers Pair Sync Box, Sync Box Settings, Set Source Sync Mode, Diagnostics and Forget Pairing", function()
+		it("offers Pair Sync Box, Sync Box Settings, Fix Sync Picture, Set Source Sync Mode, Diagnostics and Forget "
+			.. "Pairing", function()
 			local actions = {}
 			for _, body in ipairs(each(xml(), "action")) do
 				local params = {}
@@ -526,10 +527,12 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.same({
 				"1 Pair Sync Box (Box:CUSTOM_SELECT:SyncBoxList:, Address:STRING:)",
 				"2 Sync Box Settings (What:CUSTOM_SELECT:SyncBoxSettingsList:)",
-				"3 Set Source Sync Mode (Source:CUSTOM_SELECT:SourceList:, Mode:LIST:Automatic/Video/Game/Music/Do not sync)",
-				"4 Diagnostics (What:LIST:Check the box now/Read everything from the box now/"
+				-- #602 (design 7.7, AD13): the repair of a sync with no picture, once.
+				"3 Fix Sync Picture ()",
+				"4 Set Source Sync Mode (Source:CUSTOM_SELECT:SourceList:, Mode:LIST:Automatic/Video/Game/Music/Do not sync)",
+				"5 Diagnostics (What:LIST:Check the box now/Read everything from the box now/"
 					.. "Show the box's raw state in the Lua output)",
-				"5 Forget Pairing (Confirm:LIST:No/Yes)",
+				"6 Forget Pairing (Confirm:LIST:No/Yes)",
 			}, actions)
 		end)
 
@@ -566,6 +569,7 @@ describe("Hue Sync Box driver (#534)", function()
 				"11 Wake",
 				"12 Select HDMI Input (Input:LIST:HDMI 1/HDMI 2/HDMI 3/HDMI 4)",
 				"13 Get Ready",
+				"14 Fix Sync Picture",
 			}, commands)
 			-- #602 (design 3.4): kept in its place for old programming, refused.
 			assert.equal("Kept for old programming: does nothing, the box stays awake",
@@ -3250,14 +3254,18 @@ describe("Hue Sync Box driver (#534)", function()
 		end
 
 		-- A box awake on HDMI 1, its Apple TV playing, and the HDMI 2 source
-		-- playing too; with `stuck`, the fake's SB132 stuck input (AF18). The
-		-- Hue Sync app puts it in power save and keep-awake wakes it (on HDMI 1,
-		-- where it slept), so HDMI 2 is at risk (A 5.3).
+		-- playing too; with `stuck`, the fake's SB132 stuck input (AF18), which
+		-- a re-seat does not heal (SB133's 4 times in 12), so the sequence goes
+		-- on to the cure (A 7.4, AD13); with `stuck` = "heals", one a re-seat
+		-- heals (8 times in 12). The Hue Sync app puts it in power save and
+		-- keep-awake wakes it (on HDMI 1, where it slept), so HDMI 2 is at risk
+		-- (A 5.3).
 		local function woke_on_1(stuck, extra)
 			local opts = { bind = true }
 			for k, v in pairs(extra or {}) do opts[k] = v end
 			local env, c4, box = paired(nil, opts)
 			if stuck then box:event("option", { name = "stuck_input", value = true }) end
+			if stuck == true then box:event("option", { name = "reseat_heals", value = false }) end
 			box:event("signal", { input = 2, status = "linked" })
 			c4.advance(15000)
 			box:event("app_power", { state = "off" })
@@ -3552,9 +3560,10 @@ describe("Hue Sync Box driver (#534)", function()
 			for i = kept_from + 1, #keepings(c4) do
 				assert.equal("true", keepings(c4)[i], "keeping through the cure (7.6)")
 			end
+			-- The sequence (AD13): the re-seat, which this box's stuck input does not heal, then the cure.
 			assert.truthy(fake.last_action(env):find("^HDMI 2 was selected after the box woke on HDMI 1 and had no "
-				.. "picture for 10 s: put the box in power save for %d s and woke it on HDMI 2; picture back after %d+ s$"),
-				fake.last_action(env))
+				.. "picture for 10 s: re%-seated the input %(via HDMI 3%), still no picture 10 s later, so put the box in "
+				.. "power save for %d s and woke it on HDMI 2; picture back after %d+ s$"), fake.last_action(env))
 			assert.same({ "game", true, "input2" }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiSource })
 			assert.is_nil(env.Properties["Status"]:find("no picture", 1, true), env.Properties["Status"])
 			only_cure_sleeps(box)
@@ -3720,35 +3729,104 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.equal("input1", ex(box).hdmiSource, "put back again: Control4's selection ended the hold")
 		end)
 
-		it("offers the cure where it does not run by itself; the click is Control4's start, kept by the plan stop, "
-			.. "and the bridge keeps the area through it with no guard intent (7.2, 7.6, 8.4)", function()
+		it("heals a stuck start by the re-seat alone when it can: no power save, no event (7.4 step 4, AD13)",
+			function()
+				local env, c4, box = woke_on_1("heals")
+				env.ReceivedFromProxy(5001, "ON", {})
+				env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2_)
+				c4.advance(3000)
+				assert.same({ 1, 3, 6 }, c4.events_fired, "the route's own events")
+				local reseating = false
+				for _ = 1, 30 do
+					c4.advance(1000)
+					reseating = reseating or env.Properties["Status"] == "Game, high, brightness 100 % on Living Room TV; "
+						.. "no picture on HDMI 2: re-seating the input"
+				end
+				assert.is_true(reseating, "Status while the re-seat runs (6.4)")
+				assert.truthy(fake.last_action(env):find("^HDMI 2 was selected after the box woke on HDMI 1 and had no "
+					.. "picture for 10 s: re%-seated the input %(via HDMI 3%); picture back after %d+ s$"),
+					fake.last_action(env))
+				assert.same({ 1, 3, 6 }, c4.events_fired, "the input held for programming through the re-seat (7.5)")
+				assert.same({ "game", true, "input2" }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiSource })
+				for _, r in ipairs(puts(box)) do
+					assert.is_not.equal("powersave", r.json.mode, "no power save")
+				end
+			end)
+
+		it("Fix Sync Picture, the action and the programming command, runs the sequence once where it does not run "
+			.. "by itself: Control4's start, kept by the plan stop, and the bridge keeps the area through the cure with "
+			.. "no guard intent (7.6, 7.7, 8.4)", function()
 			local env, c4, box = woke_on_1(true)
 			set_property(env, "When Sync Ends By Itself", "Leave it")
 			env.ReceivedFromProxy(5001, "ON", {})
 			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2_)
 			c4.advance(40000)
-			local offer
+			assert.truthy(env.Properties["Status"]:find("no picture on HDMI 2 (no signal while syncing; Fix Sync Picture "
+				.. "repairs it)", 1, true), env.Properties["Status"])
 			for _, item in ipairs(env.SyncBoxSettingsList()) do
-				if item.value == "remedy:2" then offer = item end
+				assert.is_nil(item.value:find("^remedy:"), "no Sync Box Settings click for it any more")
 			end
-			assert.truthy(offer, "Wake the box again on HDMI 2 now")
-			assert.truthy(offer.text:find("^Wake the box again on HDMI 2 now"), offer.text)
 			local before = #puts(box)
 			local kept_from = #keepings(c4)
-			action(env, "Sync Box Settings", { What = "remedy:2" })
-			for _ = 1, 30 do c4.advance(1000) end
-			local slept = false
+			action(env, "Fix Sync Picture", {})
+			assert.equal("Fix Sync Picture on HDMI 2: re-seating the input, then a short power save and wake if there is "
+				.. "still no picture", fake.last_action(env))
+			for _ = 1, 40 do c4.advance(1000) end
+			local away, slept = false, false
 			for i = before + 1, #puts(box) do
+				if puts(box)[i].json.hdmiSource == "input3" then away = true end
 				if puts(box)[i].json.mode == "powersave" then slept = true end
 			end
-			assert.is_true(slept)
+			assert.is_true(away, "the re-seat first")
+			assert.is_true(slept, "then the cure")
 			local trues = 0
 			for i = kept_from + 1, #keepings(c4) do
 				if keepings(c4)[i] == "true" then trues = trues + 1 end
 			end
-			assert.truthy(trues >= 1, "keeping true for the window, with no guard intent")
+			assert.truthy(trues >= 1, "keeping true for the cure's window, with no guard intent")
 			assert.same({ "game", true, "input2" }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiSource })
+			assert.truthy(fake.last_action(env):find("^Fix Sync Picture on HDMI 2: re%-seated the input %(via HDMI 3%), "
+				.. "still no picture 10 s later, so put the box in power save for %d s and woke it on HDMI 2; picture "
+				.. "back after %d+ s$"), fake.last_action(env))
 			only_cure_sleeps(box)
+			-- The programming command reaches the same handler: the box has its picture now, so the re-seat
+			-- alone, and Last Action says the picture was there before too.
+			before = #puts(box)
+			env.ExecuteCommand("Fix Sync Picture", {})
+			for _ = 1, 20 do c4.advance(1000) end
+			assert.truthy(fake.last_action(env):find("^Fix Sync Picture on HDMI 2: re%-seated the input %(via HDMI 3%); "
+				.. "picture there after %d+ s %(it was there before too%)$"), fake.last_action(env))
+			for i = before + 1, #puts(box) do
+				assert.is_not.equal("powersave", puts(box)[i].json.mode, "no cure when the re-seat finds the picture")
+			end
+			assert.same({ "game", true, "input2" }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiSource })
+		end)
+
+		it("Fix Sync Picture says why it does not run, and runs one at a time (7.7)", function()
+			local env = load_box()
+			action(env, "Fix Sync Picture", {})
+			assert.equal("Fix Sync Picture not done: the box is not paired; run Pair Sync Box first",
+				fake.last_action(env))
+			env.ExecuteCommand("Fix Sync Picture", {})
+			assert.equal("Fix Sync Picture not done: the box is not paired; run Pair Sync Box first",
+				fake.last_action(env))
+			local env2, c4, box = woke_on_1(true)
+			env2.ReceivedFromProxy(5001, "ON", {})
+			env2.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2_)
+			local away
+			for _ = 1, 30 do
+				c4.advance(1000)
+				for _, r in ipairs(puts(box)) do
+					if r.json.hdmiSource == "input3" then away = true end
+				end
+				if away then break end
+			end
+			assert.is_true(away, "the driver's own sequence runs")
+			local n = #puts(box)
+			action(env2, "Fix Sync Picture", {})
+			assert.equal("Fix Sync Picture not done: the box is being repaired already (re-seating HDMI 2)",
+				fake.last_action(env2))
+			assert.equal(n, #puts(box), "nothing sent for it")
 		end)
 	end)
 

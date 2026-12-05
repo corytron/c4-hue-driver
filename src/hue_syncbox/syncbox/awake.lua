@@ -15,7 +15,7 @@
 --                      silence is counted from these only, never from the gap
 --                      between two good reads (4.4 `contact`)
 --   a:started(origin)  any Control4 start-type intent (Watch, a sync start, Wake,
---                      Get Ready, the offered click; 4.6): resets the back-off,
+--                      Get Ready, Fix Sync Picture; 4.6): resets the back-off,
 --                      ends the holds of R5 (the sink-watch latch itself stays),
 --                      and wakes a box the last read showed asleep at once,
 --                      through gates 4 to 6
