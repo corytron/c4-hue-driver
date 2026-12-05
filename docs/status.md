@@ -7,10 +7,21 @@ keep their history too; where they and this page disagree about the
 present, this page and the code win. Brought up to date on 2026-11-13
 (#478).
 
-## Now (2026-12-04)
+## Now (2026-12-05)
 
-- **#602, the sync box rests awake: built on branch
-  `design/syncbox-rest-awake-602`, not yet released** (2026-12-04; contract
+- **#603, full sync levels once per room session: built on branch
+  `design/syncbox-levels-603` (PR #607), not yet released** (2026-12-05;
+  contract [`syncbox-levels-design.md`](syncbox-levels-design.md), the
+  owner's answers in #606). The time-of-day periods are gone (the Periods
+  row and the nine Day, Evening and Night properties, the sunset look-up
+  and the boundaries); each time a room turns on and Control4's sync start
+  lands, the box gets brightness 200 and Intense in video, game and music
+  once (`syncbox/levels.lua`), and a change from the Hue app, the box or
+  programming stays until the room turns off. Next Intensity and the Sync
+  Intensity button step down (LQ1). It ends #601. Next: `v2.0-beta.8`, then
+  LM4 and LM5 on the house (the contract's section 7).
+- **#602, the sync box rests awake: merged (PR #605) and released as
+  `v2.0-beta.7`, build 755, which the house runs** (2026-12-05; contract
   [`syncbox-awake-design.md`](syncbox-awake-design.md), the owner's answers
   in #606). The box rests awake in every wiring: Room Off stops syncing and
   keeps the picture (the At Room Off and When The Source Leaves The Box
@@ -28,10 +39,9 @@ present, this page and the code win. Brought up to date on 2026-11-13
   given in the sync's last 10 s merged (R8, for the owner's eye); commands
   to a syncing lamp are refused as before. The modules, their integration
   into the drivers, the end-to-end runs and the manuals are in (PR #605);
-  next are the measurements the contract lists before the house install
-  (AM10, AM14), then
-  `v2.0-beta.7`. The older 2.0 documents carry dated notes where the
-  contract changed them (its 2.6).
+  the measurements and the install are in the beta 7 entry below. The older
+  2.0 documents carry dated notes where the contract changed them (its
+  2.6).
 - **2.0 "Luthen" beta 7, build 755** (2026-12-05; #602, PR #605): the
   sync box rests awake (no power save; the box's own power-save and
   automations kept off), a sync with no picture is cured by the input

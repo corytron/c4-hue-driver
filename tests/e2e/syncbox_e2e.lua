@@ -25,8 +25,9 @@
 --                   (HSB2), receiver (HSB2_behind_receiver), second
 --                   (HSB2_second_output), onein (HSB3, in line) and faults
 --                   (HSB2, in line); and stage 4's (#568), programming,
---                   buttons, periods, offers, area and takeover (each HSB2,
---                   in line); and the Resume Guard's (#586): resync_inline,
+--                   buttons, offers, area and takeover (each HSB2, in
+--                   line); the levels' (#603): levels (HSB2, in line); and
+--                   the Resume Guard's (#586): resync_inline,
 --                   resync_stops, resync_av and resync_bridge (each HSB2, in
 --                   line), resync_receiver (HSB2_behind_receiver) and
 --                   resync_second (HSB2_second_output); and the rest-awake
@@ -42,11 +43,11 @@
 --                   order: pinning, flows, faults, devhooks, models,
 --                   routing-inline, routing-onein, routing-receiver,
 --                   routing-second, routing-faults, programming, buttons,
---                   periods, offers, area-name, takeover, resync-inline,
+--                   levels, offers, area-name, takeover, resync-inline,
 --                   resync-stops, resync-av, resync-receiver,
 --                   resync-second, resync-bridge, awake-inline,
 --                   awake-second, awake-bridge; "routing" names the five
---                   routing ones, "stage4" the six of stage 4, "resync" the
+--                   routing ones, "stage4" the five of stage 4, "resync" the
 --                   six of the Resume Guard, "awake" the three of #602).
 --                   tools/e2e_syncbox.sh runs the routing suites each in a
 --                   process of its own, beside the others: no two suites
@@ -622,8 +623,7 @@ local function suite(name, fn)
 end
 
 -- Stage 4's suites (#568), each with a box of its own.
-local S4_SUITES = { programming = true, buttons = true, periods = true, offers = true, ["area-name"] = true,
-	takeover = true }
+local S4_SUITES = { programming = true, buttons = true, offers = true, ["area-name"] = true, takeover = true }
 
 local function wanted(name)
 	if not CFG.only then
@@ -2057,8 +2057,8 @@ end)
 -- Each suite pairs a box of its own in the Python fake (E2E_ROUTING names it)
 -- and drives the driver as Director would: programming commands through
 -- ExecuteCommand under their <name>, the UI Buttons' SELECT on 5002 to 5005,
--- conditionals through TestCondition, the period rows and the Entertainment
--- Area through OnPropertyChanged, Sync Box Settings as a LUA_ACTION. What the
+-- conditionals through TestCondition, the Entertainment Area through
+-- OnPropertyChanged, Sync Box Settings as a LUA_ACTION. What the
 -- box ends up with is read back from the fake's control API; what Control4
 -- sees from the fake runtime (c4.variables, c4.events_fired, the calls).
 -- The Hue Bridge's side of C5 is played here (bridge_peer): no bridge driver
@@ -2187,6 +2187,28 @@ function S4.puts(T, n, path)
 	return out
 end
 
+-- The whole text of a Last Action that starts with `prefix` (plain), said
+-- after the m-th call of the runtime, from the driver's log after its k-th
+-- line (the row keeps only its first characters, said()), else nil.
+function S4.said_whole(c4, m, k, prefix)
+	if said(c4, m, "^" .. prefix:gsub("%p", "%%%0")) == nil then
+		return nil
+	end
+	local line = log_holds(prefix, k)
+	local at = line and line:find(prefix, 1, true)
+	return at and line:sub(at) or nil
+end
+
+-- The PUT /execution bodies after the n-th transfer as one line, "none" when
+-- there are none.
+function S4.put_text(T, n)
+	local out = {}
+	for _, p in ipairs(S4.puts(T, n, "/execution")) do
+		out[#out + 1] = tostring(p.data)
+	end
+	return #out > 0 and table.concat(out, " ") or "none"
+end
+
 -- Every write after the n-th transfer that is not on `allowed` paths.
 function S4.other_writes(T, n, allowed)
 	local out = {}
@@ -2199,18 +2221,15 @@ function S4.other_writes(T, n, allowed)
 end
 
 -- The project of a stage 4 suite, as Director has it at every start: the
--- clock at opts.clock, the project's location opts.location, an Apple TV in
--- the box's room bound to its HDMI 1 (in line: Control4 routes through the
--- box) unless opts.unbound, the box's AV proxy named opts.name (default the
--- fixture's box name, so the two-way name starts in agreement), the
--- properties in opts.properties, then opts.project.
+-- clock at opts.clock, an Apple TV in the box's room bound to its HDMI 1 (in
+-- line: Control4 routes through the box) unless opts.unbound, the box's AV
+-- proxy named opts.name (default the fixture's box name, so the two-way name
+-- starts in agreement), the properties in opts.properties, then
+-- opts.project.
 function S4.project(opts)
 	return function(c4_, denv_)
 		if opts.clock then
 			c4_.now_ms = opts.clock
-		end
-		for k, v in pairs(opts.location or {}) do
-			c4_.project_properties[k] = v
 		end
 		for k, v in pairs(opts.properties or {}) do
 			denv_.Properties[k] = v
@@ -2399,17 +2418,50 @@ suite("programming", function()
 	run("Stop Sync", "Stop Sync", {}, { { "execution.mode", "passthrough" }, { "execution.hdmiActive", true } },
 		{ { "SYNC_ACTIVE", "0" }, { "SYNC_MODE", "off" } }, { { "SYNC_ACTIVE", 2 }, { "SYNC_MODE", 3 } })
 	starts("Stop Sync: Last Action", "Sync stopped", fake.last_action(denv))
-	-- At noon the period is Day: High and 100 % (contracts C1.4's defaults).
-	run("Start Sync", "Start Sync", {}, { { "execution.mode", "video" }, { "execution.syncActive", true },
-		{ "execution.video.intensity", "high" }, { "execution.brightness", 100 } },
-		{ { "SYNC_ACTIVE", "1" }, { "SYNC_MODE", "video" } }, { { "SYNC_ACTIVE", 1 }, { "SYNC_MODE", 3 } })
-	starts("Start Sync: Last Action", "Syncing", fake.last_action(denv))
-	run("Set Sync Mode Game", "Set Sync Mode", { Mode = "Game" }, { { "execution.mode", "game" } },
+	-- The pairing's first reads showed the box syncing, so the session's
+	-- levels were spent there (docs/syncbox-levels-design.md 3.7). Room Off
+	-- (in line, Director's OFF: the off edge, 3.4) arms them again. Start Sync
+	-- with the room off (a keypad's Hue Sync, LC16) sends {"syncActive": true}
+	-- alone (4.2); the read that shows it land sends the levels in a PUT of
+	-- their own (3.2, 3.3): brightness 200 and Intense where the box is not at
+	-- Intense already (video and music; the fixture's game is Intense).
+	director(denv, "OFF")
+	c4.advance(5000)
+	local m0, k0 = #c4.calls, #log_lines
+	local n = run("Start Sync with the room off", "Start Sync", {}, { { "execution.mode", "video" },
+		{ "execution.syncActive", true }, { "execution.video.intensity", "intense" },
+		{ "execution.game.intensity", "intense" }, { "execution.music.intensity", "intense" },
+		{ "execution.brightness", 200 } }, { { "SYNC_ACTIVE", "1" }, { "SYNC_MODE", "video" }, { "INTENSITY", "intense" },
+		{ "BRIGHTNESS", "200" } }, { { "SYNC_ACTIVE", 1 }, { "SYNC_MODE", 3 }, { "INTENSITY", 4 }, { "BRIGHTNESS", 5 } })
+	c4.advance(2000)
+	check("Start Sync: Last Action said Syncing", said(c4, m0, "^Syncing") ~= nil, fake.last_action(denv))
+	local started = S4.puts(T, n, "/execution")
+	local start_put, levels_put = started[1] or { body = {} }, started[2] or { body = {} }
+	check("Start Sync: {\"syncActive\": true} alone (4.2)", start_put.body.syncActive == true
+		and #top_keys(start_put.data) == 1, S4.put_text(T, n))
+	local lv = levels_put.body
+	check("Start Sync: then the levels in a PUT of their own: video and music Intense, brightness 200 (3.3)",
+		#started == 2 and lv.brightness == 200 and type(lv.video) == "table" and lv.video.intensity == "intense"
+		and type(lv.music) == "table" and lv.music.intensity == "intense" and lv.game == nil and lv.syncActive == nil
+		and lv.mode == nil and #top_keys(levels_put.data) == 3, S4.put_text(T, n))
+	eq("Start Sync: Last Action says the levels (4.3)", "Sync set to full for this session: brightness 200 %, intensity "
+		.. "Intense (video, music)", S4.said_whole(c4, m0, k0, "Sync set to full") or fake.last_action(denv))
+	-- Another start of programming with the room off: nothing left to write
+	-- (every mode Intense, brightness 200, 3.3).
+	n = run("Set Sync Mode Game", "Set Sync Mode", { Mode = "Game" }, { { "execution.mode", "game" } },
 		{ { "SYNC_MODE", "game" } }, { { "SYNC_MODE", 3 } })
-	run("Set Intensity Intense", "Set Intensity", { Intensity = "Intense" }, { { "execution.game.intensity", "intense" } },
-		{ { "INTENSITY", "intense" } }, { { "INTENSITY", 4 } })
-	run("Next Intensity wraps to Subtle", "Next Intensity", {}, { { "execution.game.intensity", "subtle" } },
+	c4.advance(3000)
+	local moded = S4.puts(T, n, "/execution")
+	check("Set Sync Mode: {\"mode\": \"game\"} alone, and no levels (already full)", #moded == 1
+		and moded[1].body.mode == "game" and #top_keys(moded[1].data) == 1, S4.put_text(T, n))
+	-- Next Intensity steps down (LD5): Intense, High, Moderate, Subtle, then
+	-- Intense again.
+	run("Set Intensity Subtle", "Set Intensity", { Intensity = "Subtle" }, { { "execution.game.intensity", "subtle" } },
 		{ { "INTENSITY", "subtle" } }, { { "INTENSITY", 4 } })
+	run("Next Intensity wraps from Subtle to Intense", "Next Intensity", {}, { { "execution.game.intensity", "intense" } },
+		{ { "INTENSITY", "intense" } }, { { "INTENSITY", 4 } })
+	run("Next Intensity steps down to High", "Next Intensity", {}, { { "execution.game.intensity", "high" } },
+		{ { "INTENSITY", "high" } }, { { "INTENSITY", 4 } })
 	run("Set Brightness 150", "Set Brightness", { Brightness = "150" }, { { "execution.brightness", 150 } },
 		{ { "BRIGHTNESS", "150" } }, { { "BRIGHTNESS", 5 } })
 	run("Adjust Brightness -30", "Adjust Brightness", { Step = "-30" }, { { "execution.brightness", 120 } },
@@ -2429,14 +2481,17 @@ suite("programming", function()
 		end
 	end
 	check("Apply Sync Settings: its Area list offers the box's areas", office ~= nil, json.encode(list))
-	local n = run("Apply Sync Settings", "Apply Sync Settings", { Mode = "Video", Intensity = "Moderate",
+	-- A start of programming with the room off again: every level is
+	-- Control4's (claimed, 4.2) or full, so no levels PUT joins it.
+	n = run("Apply Sync Settings", "Apply Sync Settings", { Mode = "Video", Intensity = "Moderate",
 		Brightness = "80 %", Area = office or "Office", Start = "Start" }, { { "execution.mode", "video" },
 		{ "execution.video.intensity", "moderate" }, { "execution.brightness", 80 },
 		{ "execution.hueTarget", S4.AREA.office } }, { { "SYNC_MODE", "video" }, { "INTENSITY", "moderate" },
 		{ "BRIGHTNESS", "80" }, { "ENTERTAINMENT_AREA", "Office" } }, { { "SYNC_MODE", 3 }, { "INTENSITY", 4 },
 		{ "BRIGHTNESS", 5 }, { "ENTERTAINMENT_AREA", 7 } })
+	c4.advance(2000)
 	local puts = S4.puts(T, n, "/execution")
-	eq("Apply Sync Settings: one PUT", 1, #puts)
+	eq("Apply Sync Settings: one PUT (no levels: claimed or full)", 1, #puts)
 	local body = puts[1] and puts[1].body or {}
 	check("Apply Sync Settings: the PUT carries mode, the mode's intensity, brightness and area together",
 		body.mode == "video" and type(body.video) == "table" and body.video.intensity == "moderate"
@@ -2657,7 +2712,10 @@ suite("buttons", function()
 		check("Sync Intensity's state intensity_" .. level .. " is declared with its three icons", ok, why)
 	end
 
-	-- Hue Sync: off, then on again; the icon follows the reads.
+	-- Hue Sync: off, then on again; the icon follows the reads. In line Hue
+	-- Sync off and on is no off edge (docs/syncbox-levels-design.md 3.4), and
+	-- the session's levels were spent at the pairing's first reads, which
+	-- showed the box syncing (3.7): the box keeps High and 100 % (LC8).
 	local m = #c4.calls
 	S4.press(denv, S4.BUTTONS.hue_sync)
 	S4.until_read(c4, function() return S4.last_icon(c4, m, S4.BUTTONS.hue_sync) == "sync_off" end)
@@ -2667,24 +2725,56 @@ suite("buttons", function()
 	m = #c4.calls
 	S4.press(denv, S4.BUTTONS.hue_sync)
 	S4.until_read(c4, function() return S4.last_icon(c4, m, S4.BUTTONS.hue_sync) == "sync_on" end)
-	box_is("Hue Sync pressed again", box, { { "execution.mode", "video" }, { "execution.syncActive", true },
-		{ "execution.video.intensity", "high" }, { "execution.brightness", 100 } })
+	c4.advance(3000)
+	box_is("Hue Sync pressed again: the box keeps its own levels", box, { { "execution.mode", "video" },
+		{ "execution.syncActive", true }, { "execution.video.intensity", "high" }, { "execution.brightness", 100 } })
 	eq("Hue Sync pressed again: icon sync_on", "sync_on", S4.last_icon(c4, m, S4.BUTTONS.hue_sync))
 
-	-- Sync Brighter and Sync Dimmer: 10 points a press.
-	S4.press(denv, S4.BUTTONS.brighter)
-	S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.brightness") == 110 end)
-	box_is("Sync Brighter", box, { { "execution.brightness", 110 } })
-	S4.press(denv, S4.BUTTONS.dimmer)
-	S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.brightness") == 100 end)
-	box_is("Sync Dimmer", box, { { "execution.brightness", 100 } })
-	-- Three quick presses add up, in few PUTs, never as the box's increment.
+	-- Room Off, then Room On to the Apple TV (in line: Director's OFF, then ON
+	-- and SET_INPUT): the session's levels, brightness 200 and Intense (3.2,
+	-- 3.3); Sync Intensity's icon follows the read.
+	director(denv, "OFF")
+	S4.until_read(c4, function() return S4.var(c4, "SYNC_ACTIVE") == "0" end)
+	m = #c4.calls
+	director(denv, "ON")
+	director(denv, "SET_INPUT", video_input(1))
+	S4.until_read(c4, function()
+		return S4.last_icon(c4, m, S4.BUTTONS.intensity) == "intensity_intense" and S4.var(c4, "BRIGHTNESS") == "200"
+	end)
+	box_is("Room On", box, { { "execution.syncActive", true }, { "execution.video.intensity", "intense" },
+		{ "execution.brightness", 200 } })
+	eq("Room On: Sync Intensity's icon", "intensity_intense", S4.last_icon(c4, m, S4.BUTTONS.intensity))
+	eq("Room On: Hue Sync's icon", "sync_on", S4.last_icon(c4, m, S4.BUTTONS.hue_sync))
+
+	-- Sync Brighter at the session's 200 stays at 200 (Adjust Brightness
+	-- clamps, 4.2, LC14).
 	local n = #T.history
 	S4.press(denv, S4.BUTTONS.brighter)
+	c4.advance(5000)
+	box_is("Sync Brighter at 200", box, { { "execution.brightness", 200 } })
+	eq("Sync Brighter at 200: BRIGHTNESS", "200", S4.var(c4, "BRIGHTNESS"))
+	local other = 0
+	for _, p in ipairs(S4.puts(T, n, "/execution")) do
+		if (p.body.brightness ~= nil and p.body.brightness ~= 200) or p.body.incrementBrightness ~= nil then
+			other = other + 1
+		end
+	end
+	eq("Sync Brighter at 200: no PUT asks for another brightness", 0, other)
+
+	-- Sync Dimmer and Sync Brighter: 10 points a press.
+	S4.press(denv, S4.BUTTONS.dimmer)
+	S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.brightness") == 190 end)
+	box_is("Sync Dimmer", box, { { "execution.brightness", 190 } })
 	S4.press(denv, S4.BUTTONS.brighter)
-	S4.press(denv, S4.BUTTONS.brighter)
-	S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.brightness") == 130 end)
-	box_is("three quick presses of Sync Brighter", box, { { "execution.brightness", 130 } })
+	S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.brightness") == 200 end)
+	box_is("Sync Brighter", box, { { "execution.brightness", 200 } })
+	-- Three quick presses add up, in few PUTs, never as the box's increment.
+	n = #T.history
+	S4.press(denv, S4.BUTTONS.dimmer)
+	S4.press(denv, S4.BUTTONS.dimmer)
+	S4.press(denv, S4.BUTTONS.dimmer)
+	S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.brightness") == 170 end)
+	box_is("three quick presses of Sync Dimmer", box, { { "execution.brightness", 170 } })
 	local puts = S4.puts(T, n, "/execution")
 	local increments = 0
 	for _, p in ipairs(puts) do
@@ -2699,9 +2789,10 @@ suite("buttons", function()
 	S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.brightness") == 200 end)
 	box_is("Sync Brighter at 195 stops at 200", box, { { "execution.brightness", 200 } })
 
-	-- Sync Intensity: High -> Intense -> Subtle; the icon follows.
-	for _, step_ in ipairs({ { "intense", "intensity_intense" }, { "subtle", "intensity_subtle" },
-		{ "moderate", "intensity_moderate" } }) do
+	-- Sync Intensity steps down (LD5) from the session's Intense: High,
+	-- Moderate, Subtle, then Intense again, and High; the icon follows.
+	for _, step_ in ipairs({ { "high", "intensity_high" }, { "moderate", "intensity_moderate" },
+		{ "subtle", "intensity_subtle" }, { "intense", "intensity_intense" }, { "high", "intensity_high" } }) do
 		m = #c4.calls
 		S4.press(denv, S4.BUTTONS.intensity)
 		S4.until_read(c4, function() return S4.last_icon(c4, m, S4.BUTTONS.intensity) == step_[2] end)
@@ -2710,17 +2801,21 @@ suite("buttons", function()
 	end
 
 	-- Pressed while the box does not sync: the change is what the next sync
-	-- starts with (the sync's stop ended the earlier holds, design 5.3).
-	m = #c4.calls
+	-- starts with; a start within the session sends no levels again (3.5).
 	S4.press(denv, S4.BUTTONS.hue_sync)
 	S4.until_read(c4, function() return S4.var(c4, "SYNC_ACTIVE") == "0" end)
 	S4.press(denv, S4.BUTTONS.dimmer)
 	S4.until_read(c4, function() return S4.var(c4, "BRIGHTNESS") == "190" end)
 	box_is("Sync Dimmer while not syncing", box, { { "execution.mode", "passthrough" }, { "execution.brightness", 190 } })
+	n = #T.history
 	S4.press(denv, S4.BUTTONS.hue_sync)
 	S4.until_read(c4, function() return S4.var(c4, "SYNC_ACTIVE") == "1" end)
-	box_is("then Hue Sync: the Day's intensity, the brightness set by hand", box, { { "execution.syncActive", true },
+	c4.advance(3000)
+	box_is("then Hue Sync: the levels the buttons set stay", box, { { "execution.syncActive", true },
 		{ "execution.video.intensity", "high" }, { "execution.brightness", 190 } })
+	local again = S4.puts(T, n, "/execution")
+	check("then Hue Sync: one PUT, the start alone", #again == 1 and again[1].body.syncActive == true
+		and #top_keys(again[1].data) == 1, S4.put_text(T, n))
 
 	-- A SELECT on a binding that is no button, and another proxy command on a
 	-- button, write nothing (#483 D-7).
@@ -2740,96 +2835,308 @@ suite("buttons", function()
 	T:close()
 end)
 
--- The periods (design 5.3; C1.4), on the driver's fake clock from 21:55 UTC
--- on 2026-11-17 with the project at a placeholder location on the prime
--- meridian (sunset about 16:00 UTC, Evening from about 15:00): the period's
--- values at a sync start, the Night's at 22:00, a hold by hand that outlives
--- the next boundaries until the sync stops, a setting changed in Composer,
--- and a boundary passed while the driver was down that is not applied.
-suite("periods", function()
-	local box = CFG.routing.periods
-	if not box then
-		return skip("periods", "E2E_ROUTING has no periods box")
+-- The levels (#603, docs/syncbox-levels-design.md), in line: when the room
+-- turns on and Control4's start lands, the box gets full brightness (200)
+-- and the most intense setting in video, game and music, once, in a PUT of
+-- its own after the start (3.2, 3.3; LC1); a change made on the box (the Hue
+-- app) then holds for the session, through a source change, a mode change,
+-- an HDMI resync the Resume Guard resumes and a Director restart (3.5; LC5
+-- to LC7, LC10, LC21); Room Off and on writes full again, leaving out what
+-- the box already has at full (3.4, LC17, LC27); a brightness Control4
+-- programming set with the room off is kept, across a restart too (3.1, 4.2,
+-- LC12). tools/e2e_syncbox.sh runs this group's fake at
+-- RESYNC_FAKE_TIME_SCALE: the box's clock moves only by LV.tick's "advance"
+-- events, so the resync's 3 s are 3 s of the driver's clock.
+
+local LV = {}
+
+-- What the session's write leaves on the box (3.3).
+LV.FULL = { { "execution.brightness", 200 }, { "execution.video.intensity", "intense" },
+	{ "execution.game.intensity", "intense" }, { "execution.music.intensity", "intense" } }
+
+-- The box's clock and the driver's on by `ms`, in steps (1 s): the box
+-- first, then the driver, whose reads and timers then see it (RG.tick's
+-- way, further down).
+function LV.tick(c4, box, ms, every)
+	every = every or 1000
+	local left = ms
+	while left > 0 do
+		local d = math.min(every, left)
+		fb.event(box, "advance", { ms = d })
+		c4.advance(d)
+		left = left - d
 	end
-	local T, denv, c4 = S4.start(box, "periods", { clock = S4.at(21, 55),
-		location = { Latitude = "51.48", Longitude = "0.0" } })
+end
+
+-- Tick until pred() holds (true) or max_ms has passed (false).
+function LV.until_(c4, box, pred, max_ms, every)
+	every = every or 1000
+	local waited = 0
+	while not pred() do
+		if waited >= max_ms then
+			return false
+		end
+		LV.tick(c4, box, every, every)
+		waited = waited + every
+	end
+	return true
+end
+
+-- Whether a state document shows every { dotted path, value } of `want`.
+function LV.shows(doc, want)
+	for _, w in ipairs(want) do
+		if lookup_path(doc, w[1]) ~= w[2] then
+			return false
+		end
+	end
+	return true
+end
+
+-- Whether a PUT body carries a level: brightness, a bare intensity or a
+-- mode object.
+function LV.is_levels(b)
+	return b.brightness ~= nil or b.intensity ~= nil or type(b.video) == "table" or type(b.game) == "table"
+		or type(b.music) == "table"
+end
+
+-- The PUT /execution after the n-th transfer that carry a level.
+function LV.puts(T, n)
+	local out = {}
+	for _, p in ipairs(S4.puts(T, n, "/execution")) do
+		if LV.is_levels(p.body) then
+			out[#out + 1] = p
+		end
+	end
+	return out
+end
+
+-- Why a levels PUT is not the session's write of exactly the mode objects
+-- `modes` (a list), each {"intensity": "intense"} alone, and, with
+-- `brightness`, brightness 200, else nil (3.3: no mode, no syncActive,
+-- nothing else).
+function LV.wrong_body(p, modes, brightness)
+	local want = {}
+	for _, mode in ipairs(modes) do
+		want[mode] = true
+	end
+	want.brightness = brightness or nil
+	for _, k in ipairs(top_keys(p.data)) do
+		if not want[k] then
+			return "the field " .. k
+		end
+		want[k] = nil
+	end
+	local missing = next(want)
+	if missing then
+		return "no " .. missing
+	end
+	for _, mode in ipairs(modes) do
+		local o, count = p.body[mode], 0
+		for _ in pairs(type(o) == "table" and o or {}) do
+			count = count + 1
+		end
+		if type(o) ~= "table" or o.intensity ~= "intense" or count ~= 1 then
+			return mode .. " is not {\"intensity\": \"intense\"} alone"
+		end
+	end
+	if brightness and p.body.brightness ~= 200 then
+		return "brightness " .. tostring(p.body.brightness)
+	end
+	return nil
+end
+
+-- Room Off in line (Director's OFF: the off edge, 3.4), ticked until the box
+-- has stopped syncing and a little more.
+function LV.room_off(c4, box, denv)
+	director(denv, "OFF")
+	LV.until_(c4, box, function() return lookup_path(fb.state(box), "execution.syncActive") == false end, 15000)
+	LV.tick(c4, box, 3000)
+end
+
+-- Room On to the Apple TV on HDMI 1, as Director sends it in line (ON, then
+-- SET_INPUT), ticked until the box shows `want` (default LV.FULL), then a
+-- little more; whether it did.
+function LV.room_on(c4, box, denv, want)
+	director(denv, "ON")
+	director(denv, "SET_INPUT", video_input(1))
+	local ok = LV.until_(c4, box, function() return LV.shows(fb.state(box), want or LV.FULL) end, 30000)
+	LV.tick(c4, box, 3000)
+	return ok
+end
+
+-- A Director restart, ticked until the box answers and the first reads are
+-- done (3.7: nothing of the levels is written then).
+function LV.restart(T, denv, c4, box)
+	denv, c4 = S4.restart(T, denv, c4)
+	LV.until_(c4, box, function() return P(denv, "Online") == "Online" end, 30000)
+	LV.tick(c4, box, 15000)
+	return denv, c4
+end
+
+suite("levels", function()
+	local box = CFG.routing.levels
+	if not box then
+		return skip("levels", "E2E_ROUTING has no levels box")
+	end
+	local T, denv, c4 = S4.start(box, "levels", { clock = S4.at(12, 0) })
 	if not T then
 		return
 	end
-	starts("Periods row: Evening until 22:00", "Evening until 22:00", P(denv, "Periods"))
-	check("Periods row: the sunset from the project's location", tostring(P(denv, "Periods"))
-		:find("from the project's location", 1, true) ~= nil, P(denv, "Periods"))
-	-- A sync start in the Evening: Moderate and 100 %.
-	S4.command(denv, "Stop Sync", {})
-	S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.mode") == "passthrough" end)
-	S4.command(denv, "Start Sync", {})
-	S4.until_read(c4, function()
-		return S4.var(c4, "SYNC_ACTIVE") == "1" and S4.var(c4, "INTENSITY") == "moderate"
-	end)
-	box_is("Start Sync in the Evening", box, { { "execution.video.intensity", "moderate" },
-		{ "execution.brightness", 100 } })
-	-- 22:00: the Night's Subtle and 70 % while it syncs, one write.
-	local n, e = #T.history, #c4.events_fired
-	until_(c4, function() return lookup_path(fb.state(box), "execution.brightness") == 70 end, 8 * MINUTE, 5000)
-	box_is("at 22:00", box, { { "execution.video.intensity", "subtle" }, { "execution.brightness", 70 } })
-	starts("at 22:00: Last Action", "Night: intensity subtle, brightness 70 %", fake.last_action(denv))
-	starts("at 22:00: Periods row", "Night until 07:00", P(denv, "Periods"))
-	check("at 22:00: Intensity Changed and Brightness Changed fired", S4.fired(c4, e, S4.EVENTS.intensity) == 1
-		and S4.fired(c4, e, S4.EVENTS.brightness) == 1, S4.events_text(c4, e))
-	local puts = S4.puts(T, n, "/execution")
-	eq("at 22:00: one PUT", 1, #puts)
-	-- A hold by hand: Sync Brighter, then a setting that makes it Evening
-	-- again (Night Starts 22:30) and the boundary at 22:30 keep 80 %.
-	S4.press(denv, S4.BUTTONS.brighter)
-	S4.until_read(c4, function() return S4.var(c4, "BRIGHTNESS") == "80" end)
-	S4.until_read(c4, function() return tostring(P(denv, "Periods")):find("set by hand", 1, true) ~= nil end, 10000)
-	check("Sync Brighter: the Periods row says the brightness is held", tostring(P(denv, "Periods"))
-		:find("brightness set by hand", 1, true) ~= nil, P(denv, "Periods"))
-	set_property(denv, "Night Starts", "22:30")
-	S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.video.intensity") == "moderate" end)
-	box_is("Night Starts 22:30 at about 22:05: Evening again, the brightness held", box,
-		{ { "execution.video.intensity", "moderate" }, { "execution.brightness", 80 } })
-	until_(c4, function() return lookup_path(fb.state(box), "execution.video.intensity") == "subtle" end, 30 * MINUTE,
-		10000)
-	box_is("at 22:30: the Night's intensity, the brightness still held", box,
-		{ { "execution.video.intensity", "subtle" }, { "execution.brightness", 80 } })
-	-- A bad setting is refused, the default used, and Last Action says so.
-	set_property(denv, "Day Starts", "7 o'clock")
-	c4.advance(1000)
-	check("Day Starts \"7 o'clock\": Last Action says why", tostring(fake.last_action(denv))
-		:find("Day Starts", 1, true) ~= nil, fake.last_action(denv))
-	set_property(denv, "Day Starts", "07:00")
-	-- The sync stops (a read shows it): the hold ends; the next start takes the
-	-- Night's 70 %.
-	S4.command(denv, "Stop Sync", {})
-	S4.until_read(c4, function() return S4.var(c4, "SYNC_ACTIVE") == "0" end)
-	check("the sync stopped: the Periods row holds nothing", tostring(P(denv, "Periods")):find("set by hand", 1, true)
-		== nil, P(denv, "Periods"))
-	S4.command(denv, "Start Sync", {})
-	S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.brightness") == 70 end)
-	box_is("after a stop, a start takes the Night's values again", box, { { "execution.video.intensity", "subtle" },
-		{ "execution.brightness", 70 } })
-	-- A hold, then the source changes (Control4 routes HDMI 2): released.
-	S4.press(denv, S4.BUTTONS.dimmer)
-	S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.brightness") == 60 end)
-	director(denv, "SET_INPUT", video_input(2))
-	S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.hdmiSource") == "input2" end)
-	S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.brightness") == 70 end)
-	box_is("a new source ends the hold: the Night's brightness", box, { { "execution.brightness", 70 } })
-	-- Down across a boundary: Night Starts back to 22:00 is no change now, so
-	-- make the next boundary 23:10; the driver is down from 23:05 to 23:20 and
-	-- sends nothing for it at start.
-	set_property(denv, "Night Starts", "23:10")
-	S4.until_read(c4, function() return S4.intensity(fb.state(box)) == "moderate" end)
-	eq("Night Starts 23:10: Evening again, Moderate", "moderate", S4.intensity(fb.state(box)))
-	-- 23:05 now; down until 23:20.
-	until_(c4, function() return c4.now_ms >= S4.at(23, 5) end, HOUR, 30000)
+	local first = #T.history
+
+	-- The pairing's first reads show the box syncing: a session may run, so
+	-- the record is spent and nothing is written (3.7, LC21, LC23).
+	LV.tick(c4, box, 15000)
+	eq("at pairing, the box syncing: no level written (3.7)", 0, #LV.puts(T, 0))
+	box_is("at pairing: the box keeps its own levels", box, { { "execution.brightness", 100 },
+		{ "execution.video.intensity", "high" } })
+
+	-- Room Off writes no level (the off edge only arms the record, 3.4). With
+	-- the room off the Hue app sets its own: brightness 50, video Subtle, game
+	-- Moderate, music Subtle (LM5 step 1).
+	local n = #T.history
+	LV.room_off(c4, box, denv)
+	eq("Room Off: no level written", 0, #LV.puts(T, n))
+	for _, set in ipairs({ { "execution.brightness", "50" }, { "execution.video.intensity", '"subtle"' },
+		{ "execution.game.intensity", '"moderate"' }, { "execution.music.intensity", '"subtle"' } }) do
+		fb.run(box, "set", set[1] .. " " .. q(set[2]))
+	end
+	local seen = LV.until_(c4, box, function() return S4.var(c4, "BRIGHTNESS") == "50" end, 70000, 5000)
+	check("the Hue app's levels with the room off: read (BRIGHTNESS 50)", seen, S4.var(c4, "BRIGHTNESS"))
+
+	-- Room On to the Apple TV: the start alone, then, at the read that shows it
+	-- land, one PUT with the three mode objects and brightness 200 (3.2, 3.3,
+	-- LC1); the variables and their events follow the read (4.3).
 	n = #T.history
-	denv, c4 = S4.restart(T, denv, c4, { clock = S4.at(23, 20), location = { Latitude = "51.48", Longitude = "0.0" } })
-	c4.advance(20000)
-	local _, other = writes(T, n)
-	eq("down across 23:10: nothing written at start (no catch-up)", 0, #writes(T, n) + #other)
-	starts("after the restart: Periods row", "Night until 07:00", P(denv, "Periods"))
+	local m, e, k = #c4.calls, #c4.events_fired, #log_lines
+	local full = LV.room_on(c4, box, denv)
+	check("Room On: brightness 200 and Intense in video, game and music", full, S4.put_text(T, n))
+	box_is("Room On", box, { { "execution.mode", "video" }, { "execution.syncActive", true },
+		{ "execution.brightness", 200 }, { "execution.video.intensity", "intense" },
+		{ "execution.game.intensity", "intense" }, { "execution.music.intensity", "intense" } })
+	local levels = LV.puts(T, n)
+	eq("Room On: one levels PUT", 1, #levels)
+	local wrong = levels[1] and LV.wrong_body(levels[1], { "video", "game", "music" }, true)
+	check("Room On: it carries the three mode objects at Intense and brightness 200, nothing else (3.3)",
+		levels[1] ~= nil and wrong == nil, tostring(wrong) .. ": " .. S4.put_text(T, n))
+	local start_at, levels_at
+	for i, p in ipairs(S4.puts(T, n, "/execution")) do
+		if p.body.syncActive == true or SYNC_MODES[p.body.mode] then
+			start_at = start_at or i
+		end
+		if LV.is_levels(p.body) then
+			levels_at = levels_at or i
+		end
+	end
+	check("Room On: the start goes first, with no level in it, then the levels (3.2)", start_at ~= nil
+		and levels_at ~= nil and start_at < levels_at, S4.put_text(T, n))
+	eq("Room On: INTENSITY", "intense", S4.var(c4, "INTENSITY"))
+	eq("Room On: BRIGHTNESS", "200", S4.var(c4, "BRIGHTNESS"))
+	eq("Room On: Intensity Changed fired once", 1, S4.fired(c4, e, S4.EVENTS.intensity))
+	eq("Room On: Brightness Changed fired once", 1, S4.fired(c4, e, S4.EVENTS.brightness))
+	local fine, why = S4.set_before(c4, m, "INTENSITY", S4.EVENTS.intensity)
+	check("Room On: INTENSITY set before Intensity Changed (C1.9)", fine, why)
+	fine, why = S4.set_before(c4, m, "BRIGHTNESS", S4.EVENTS.brightness)
+	check("Room On: BRIGHTNESS set before Brightness Changed (C1.9)", fine, why)
+	eq("Room On: Last Action (4.3)", "Sync set to full for this session: brightness 200 %, intensity Intense (video, "
+		.. "game, music)", S4.said_whole(c4, m, k, "Sync set to full") or fake.last_action(denv))
+	starts("Room On: the Sync row", "Video, intense, brightness 200 %", P(denv, "Sync"))
+
+	-- The Hue app in the session: brightness 150 and video High. Nothing is
+	-- written back (3.5, LC10).
+	fb.run(box, "set", "execution.brightness 150")
+	fb.run(box, "set", "execution.video.intensity " .. q('"high"'))
+	seen = LV.until_(c4, box, function()
+		return S4.var(c4, "BRIGHTNESS") == "150" and S4.var(c4, "INTENSITY") == "high"
+	end, 20000)
+	check("the Hue app's change in the session: read", seen, tostring(S4.var(c4, "BRIGHTNESS")) .. ", "
+		.. tostring(S4.var(c4, "INTENSITY")))
+	n = #T.history
+
+	-- A source change (the PlayStation on HDMI 2: a game sync) and back to the
+	-- Apple TV: the box keeps the Hue app's brightness and video intensity,
+	-- and the session's Intense for game (LC5, LC6).
+	m = #c4.calls
+	director(denv, "SET_INPUT", video_input(2))
+	LV.until_(c4, box, function() return notified(c4, m, "INPUT_OUTPUT_CHANGED", 1001) > 0 end, 20000)
+	LV.tick(c4, box, 5000)
+	box_is("HDMI 2", box, { { "execution.hdmiSource", "input2" }, { "execution.mode", "game" },
+		{ "execution.brightness", 150 }, { "execution.game.intensity", "intense" },
+		{ "execution.video.intensity", "high" } })
+	eq("HDMI 2: INTENSITY, game's", "intense", S4.var(c4, "INTENSITY"))
+	m = #c4.calls
+	director(denv, "SET_INPUT", video_input(1))
+	LV.until_(c4, box, function() return notified(c4, m, "INPUT_OUTPUT_CHANGED", 1000) > 0 end, 20000)
+	LV.tick(c4, box, 5000)
+	box_is("back on HDMI 1", box, { { "execution.hdmiSource", "input1" }, { "execution.mode", "video" },
+		{ "execution.brightness", 150 }, { "execution.video.intensity", "high" } })
+	eq("source and mode changes: no level written", 0, #LV.puts(T, n))
+
+	-- An HDMI resync (SDR to Dolby Vision, 3 s): the Resume Guard resumes the
+	-- sync with its own {mode, syncActive}, which is no trigger; the box keeps
+	-- the Hue app's levels (LC7).
+	n, e = #T.history, #c4.events_fired
+	fb.event(box, "resync", { input = 1, down_ms = 3000, specs = "3840 x 2160 @ 24000 - Dolby Vision" })
+	local resumed = LV.until_(c4, box, function() return S4.fired(c4, e, S4.EVENTS.resumed) > 0 end, 30000)
+	LV.tick(c4, box, 5000)
+	check("a resync: the Resume Guard resumes the sync (Sync Resumed fired)", resumed, S4.events_text(c4, e))
+	box_is("a resync", box, { { "execution.syncActive", true }, { "execution.mode", "video" },
+		{ "execution.brightness", 150 }, { "execution.video.intensity", "high" } })
+	local after = S4.puts(T, n, "/execution")
+	check("a resync: one PUT, the guard's resume, with no level", #after == 1 and after[1].body.syncActive == true
+		and not LV.is_levels(after[1].body), S4.put_text(T, n))
+
+	-- A Director restart in the session: nothing written at start; the record
+	-- stays spent (3.7, LC21).
+	n = #T.history
+	denv, c4 = LV.restart(T, denv, c4, box)
+	eq("a restart in the session: no level written", 0, #LV.puts(T, n))
+	box_is("a restart in the session", box, { { "execution.brightness", 150 }, { "execution.video.intensity", "high" } })
+
+	-- Room Off, then Room On: full again, leaving out what the box already has
+	-- at full (game and music Intense since the first session, 3.3).
+	LV.room_off(c4, box, denv)
+	n, m, k = #T.history, #c4.calls, #log_lines
+	full = LV.room_on(c4, box, denv)
+	check("Room Off, then On: full again", full, S4.put_text(T, n))
+	levels = LV.puts(T, n)
+	eq("Room Off, then On: one levels PUT", 1, #levels)
+	wrong = levels[1] and LV.wrong_body(levels[1], { "video" }, true)
+	check("Room Off, then On: video Intense and brightness 200 only (game and music already Intense, 3.3)",
+		levels[1] ~= nil and wrong == nil, tostring(wrong) .. ": " .. S4.put_text(T, n))
+	eq("Room Off, then On: Last Action", "Sync set to full for this session: brightness 200 %, intensity Intense "
+		.. "(video)", S4.said_whole(c4, m, k, "Sync set to full") or fake.last_action(denv))
+
+	-- With the room off, the Hue app sets video Moderate and programming sets
+	-- the brightness (a dealer's schedule, LC12), and Director restarts. At
+	-- Room On Control4's brightness is kept (its claim persists with the
+	-- record, 3.1, 4.2) and only video goes to Intense.
+	LV.room_off(c4, box, denv)
+	fb.run(box, "set", "execution.video.intensity " .. q('"moderate"'))
+	S4.command(denv, "Set Brightness", { Brightness = "120" })
+	seen = LV.until_(c4, box, function()
+		return S4.var(c4, "BRIGHTNESS") == "120" and S4.var(c4, "INTENSITY") == "moderate"
+	end, 70000)
+	check("with the room off, Set Brightness 120 and the Hue app's Moderate: read", seen,
+		tostring(S4.var(c4, "BRIGHTNESS")) .. ", " .. tostring(S4.var(c4, "INTENSITY")))
+	denv, c4 = LV.restart(T, denv, c4, box)
+	n, m, k = #T.history, #c4.calls, #log_lines
+	full = LV.room_on(c4, box, denv, { { "execution.brightness", 120 }, { "execution.video.intensity", "intense" } })
+	check("a claim, a restart, then Room On: video Intense, the brightness kept", full, S4.put_text(T, n))
+	box_is("a claim, a restart, then Room On", box, { { "execution.syncActive", true }, { "execution.brightness", 120 },
+		{ "execution.video.intensity", "intense" }, { "execution.game.intensity", "intense" },
+		{ "execution.music.intensity", "intense" } })
+	levels = LV.puts(T, n)
+	eq("a claim, a restart, then Room On: one levels PUT", 1, #levels)
+	wrong = levels[1] and LV.wrong_body(levels[1], { "video" }, false)
+	check("a claim, a restart, then Room On: video Intense only, no brightness (4.2)", levels[1] ~= nil
+		and wrong == nil, tostring(wrong) .. ": " .. S4.put_text(T, n))
+	eq("a claim, a restart, then Room On: Last Action says Control4's brightness was kept (4.3)", "Sync set to full "
+		.. "for this session: intensity Intense (video); kept Control4's brightness",
+		S4.said_whole(c4, m, k, "Sync set to full") or fake.last_action(denv))
+
+	only_execution("levels", T, first)
+	token_kept(denv, c4, "levels")
 	T:close()
 end)
 
@@ -3738,7 +4045,7 @@ suite("resync-receiver", function()
 	local through = { SRC.receiver.proxy, nil, SRC.tv.proxy }
 	local receiver_project = routing_project(2000)
 	local T, denv, c4 = routing_start(box, function(c4_)
-		c4_.now_ms = S4.at(12, 0) -- clear of the Night period (1.4 periods)
+		c4_.now_ms = S4.at(12, 0) -- the stage 4 suites' noon
 		receiver_project(c4_)
 	end, "behind_receiver", "resync behind a receiver")
 	if not T then
@@ -3815,7 +4122,7 @@ suite("resync-second", function()
 		return selection("watch", src, { src.proxy, via[1], via[2] })
 	end
 	local T, denv, c4 = routing_start(box, function(c4_)
-		c4_.now_ms = S4.at(12, 0) -- clear of the Night period
+		c4_.now_ms = S4.at(12, 0) -- the stage 4 suites' noon
 		project(c4_)
 		room_set(watch(SRC.appletv))
 	end, "second_output", "resync second output")
@@ -4712,6 +5019,16 @@ suite("awake-inline", function()
 	RG.tick(c4, box, 70000, 5000)
 	box_is("Room Off: the box rests awake", box, { { "execution.mode", "passthrough" }, { "execution.hdmiActive", true } })
 	eq("Room Off: no power save asked", 0, #AW.puts_where(T, n, function(b) return b.mode == "powersave" end))
+
+	-- #603 (docs/syncbox-levels-design.md 4.2, LC12): a brightness Control4
+	-- sets with the room off is kept at the next Room On, so the session's
+	-- levels leave it out and the press below adds its 10 points to it.
+	S4.command(denv, "Set Brightness", { Brightness = "90" })
+	local dimmed = RG.until_(c4, box, function() return lookup_path(fb.state(box), "execution.brightness") == 90 end,
+		10000)
+	check("Set Brightness 90 with the room off: the box shows it", dimmed, lookup_path(fb.state(box),
+		"execution.brightness"))
+	RG.tick(c4, box, 3000)
 
 	-- A start into an input at risk, cured at 10 s; a Sync Brighter press
 	-- during the cure is folded into its start (AC112).

@@ -10,7 +10,9 @@
 -- proxy sends them (docs/syncbox-control4-research.md §1.3). #602
 -- (docs/syncbox-awake-design.md 3.1, 5.2, 8.1, 8.2, 8.4, 16.3 B): the box
 -- rests awake (no power save from here), the pre-flight, the start's plan,
--- keep-awake's started, the session and its target. Placeholders only: box
+-- keep-awake's started, the session and its target. #603
+-- (docs/syncbox-levels-design.md 2.1, 9.4 D): no periods; a sync start is
+-- { mode, syncActive = true } only, in every wiring. Placeholders only: box
 -- 10.0.2.150, id 0A1B2C3D4E5F, token TEST-TOKEN-NOT-REAL.
 
 if not package.path:find("src/hue_syncbox/?.lua", 1, true) then
@@ -292,14 +294,10 @@ describe("syncbox/av.lua (#557)", function()
 			assert.same({ "Not syncing: the box did not start syncing" }, actions)
 		end)
 
-		it("hands the period's intensity and brightness to the sync start when there is one (stage 4)", function()
-			a = new_av({ period = function(n, mode)
-				assert.equal(2, n)
-				assert.equal("game", mode)
-				return { intensity = "moderate", brightness = 70 }
-			end })
+		it("starts the sync with the mode and syncActive only: the levels are syncbox/levels.lua's (#603)", function()
 			a:received("SET_INPUT", set_input(1001, true, false))
-			assert.same({ mode = "game", syncActive = true, intensity = "moderate", brightness = 70 }, sq.sets[2].fields)
+			assert.same({ mode = "game", syncActive = true }, sq.sets[2].fields)
+			assert.same({ kind = "sync", input = 2, mode = "game" }, sq.sets[2].tag)
 		end)
 	end)
 
@@ -786,14 +784,13 @@ describe("syncbox/av.lua (#557)", function()
 		end)
 
 		describe("resume_now()", function()
-			it("starts the route's mode again with the period's settings, and no input write when the box is on it",
+			it("starts the route's mode again with { mode, syncActive } only, and no input write when the box is on it",
 				function()
-					a = new_av({ period = function() return { intensity = "subtle", brightness = 80 } end })
 					a:received("SET_INPUT", set_input(1000, true, false))
 					sq.sets = {}
 					assert.same({ true }, { a:resume_now() })
 					assert.same({ "sync" }, sq:kinds())
-					assert.same({ mode = "video", syncActive = true, intensity = "subtle", brightness = 80 }, sq.sets[1].fields)
+					assert.same({ mode = "video", syncActive = true }, sq.sets[1].fields, "no levels (#603 3.5)")
 					assert.same({ kind = "sync", input = 1, mode = "video" }, sq.sets[1].tag, "an ordinary start")
 				end)
 
@@ -1527,6 +1524,153 @@ describe("syncbox/av.lua (#557)", function()
 		end)
 	end)
 
+	-- #603 (docs/syncbox-levels-design.md 2.1, 3.2, 3.5, 9.2, 9.4 D): the periods are gone. Every
+	-- sync start this module queues is { mode, syncActive = true } and nothing else, in every
+	-- wiring; the session's brightness and intensity are syncbox/levels.lua's, written after the
+	-- start lands, never inside its PUT. A start the queue refuses is not sent again.
+	describe("#603: a start carries no levels", function()
+		local LEVEL_FIELDS = { "intensity", "brightness", "video", "game", "music", "cycleIntensity",
+			"incrementBrightness", "backgroundLighting" }
+
+		-- The modes of the sync starts the recording queue holds, in order; each start is exactly
+		-- { mode, syncActive = true }, and no write names a level field.
+		local function start_modes(what)
+			local modes = {}
+			for i, e in ipairs(sq.sets) do
+				for _, k in ipairs(LEVEL_FIELDS) do
+					assert.is_nil(e.fields[k], string.format("%s: write %d names %s", what, i, k))
+				end
+				if e.fields.syncActive == true or e.fields.mode ~= nil then
+					assert.same({ mode = e.fields.mode, syncActive = true }, e.fields, what)
+					modes[#modes + 1] = e.fields.mode
+				end
+			end
+			return modes
+		end
+
+		-- A dependency the driver no longer passes (2.1, 9.3 item 11); av must not ask it.
+		local asked
+		local function stale_period()
+			return function()
+				asked = asked + 1
+				return { intensity = "subtle", brightness = 80 }
+			end
+		end
+
+		before_each(function()
+			asked = 0
+		end)
+
+		it("in line: SET_INPUT in each mode and Resume Sync Now queue { mode, syncActive } only", function()
+			a = new_av({ period = stale_period() })
+			props["HDMI 3 Sync Mode"] = "Music"
+			a:received("SET_INPUT", set_input(1000, true, false))  -- an Apple TV: video
+			a:received("SET_INPUT", set_input(1001, true, false))  -- a PlayStation: game
+			a:received("SET_INPUT", set_input(1002, true, false))  -- the dealer's setting: music
+			a:received("SET_INPUT", set_input(3003, false, true))  -- an audio-only route: music
+			assert.is_true(a:resume_now())
+			assert.same({ "video", "game", "music", "music", "music" }, start_modes("in line"))
+			assert.equal(0, asked, "no period is asked")
+		end)
+
+		it("behind a receiver: SET_INPUT, the followed room's source, Listen, OFF while it listens and Resume Sync Now",
+			function()
+				current = model_of("HSB2_behind_receiver")
+				a = new_av({ period = stale_period() })
+				sources.modes[102] = "Game"
+				local watch = room
+				a:received("SET_INPUT", set_input(1000, true, false))
+				local other = { power = "on", selected = 102, kind = "watch" }
+				room = other
+				a:room_changed(other, watch)
+				local listen = { power = "on", selected = 201, kind = "listen" }
+				room = listen
+				a:room_changed(listen, other)
+				a:received("OFF", {})
+				assert.is_true(a:resume_now())
+				assert.same({ "video", "game", "music", "music", "music" }, start_modes("behind a receiver"))
+				assert.equal(0, asked, "no period is asked")
+			end)
+
+		it("on a receiver's second output queues nothing at all: Follow Room's start is follow.lua's", function()
+			current = model_of("HSB2_second_output")
+			a = new_av({ period = stale_period() })
+			a:received("ON", {})
+			a:received("SET_INPUT", set_input(1000, true, false))
+			a:resume_now()
+			assert.equal(0, #sq.sets)
+			assert.equal(0, asked)
+		end)
+
+		it("Room On from rest through the pre-flight and the start's plan: one start, planned and sent without levels",
+			function()
+				local gos, planned = {}, {}
+				current = model_of("HSB2", function(raw)
+					raw.execution.mode, raw.execution.syncActive = "passthrough", false
+				end)
+				a = new_av({
+					period = stale_period(),
+					preflight = function(g) gos[#gos + 1] = g end,
+					start_plan = function(fields)
+						planned[#planned + 1] = fields
+						return fields
+					end,
+				})
+				a:received("ON", {})
+				a:received("SET_INPUT", set_input(1000, true, false))
+				a:received("SET_INPUT", set_input(3000, false, true))
+				assert.equal(1, #gos)
+				gos[1](current)
+				assert.equal(1, #planned)
+				assert.same({ hdmiActive = true, hdmiSource = "input1", mode = "video", syncActive = true }, planned[1])
+				assert.same({ "video", "video" }, start_modes("Room On"), "the video and the audio half")
+				assert.equal(0, asked)
+			end)
+
+		it("sends a start the queue refuses once: no retry without its level fields (the stage 4 fallback is gone)",
+			function()
+				local calls = {}
+				function sq:set(fields, tag)
+					calls[#calls + 1] = { fields = fields, tag = tag }
+					return false, "queue full"
+				end
+				-- A plan that adds a level field (as the seat module may): it goes with the start, once.
+				a = new_av({ start_plan = function(fields)
+					local out = {}
+					for k, v in pairs(fields) do out[k] = v end
+					out.brightness = 120
+					return out
+				end })
+				current = model_of("HSB2", function(raw) raw.execution.hdmiSource = "input2" end)
+				a:received("SET_INPUT", set_input(1000, true, false))
+				local function syncs()
+					local out = {}
+					for _, call in ipairs(calls) do
+						if call.tag.kind == "sync" then out[#out + 1] = call.fields end
+					end
+					return out
+				end
+				assert.same({ { mode = "video", syncActive = true, brightness = 120 } }, syncs())
+				assert.is_nil(table.concat(lines, "\n"):find("refused; syncing with the box's own", 1, true))
+				calls = {}
+				assert.same({ false, "the box's queue did not take the start" }, { a:resume_now() })
+				assert.equal(1, #syncs(), "Resume Sync Now's start, once")
+			end)
+
+		it("names no period, intensity or brightness in the code of av.lua", function()
+			local fh = assert(io.open("src/hue_syncbox/syncbox/av.lua", "r"))
+			local code = {}
+			for line in fh:lines() do
+				code[#code + 1] = (line:gsub("%-%-.*$", ""))
+			end
+			fh:close()
+			local text = table.concat(code, "\n")
+			for _, word in ipairs({ "period", "intensity", "brightness" }) do
+				assert.is_nil(text:find(word, 1, true), word)
+			end
+		end)
+	end)
+
 	describe("end to end against the Lua fake box (queue, client and poller)", function()
 		local clientmod, pollermod, h, c, p, q
 
@@ -1574,6 +1718,30 @@ describe("syncbox/av.lua (#557)", function()
 				assert.same({ INPUT = 3001, OUTPUT = 4000, AUDIO = "True", VIDEO = "False" }, notified[3][2])
 				assert.same({}, actions)
 			end)
+
+		it("starts the sync on the box's own levels: no level in the start's PUT, none changed (#603)", function()
+			rig()
+			box_put({ syncActive = false })
+			c4.advance(5000)
+			local levels = { "execution.brightness", "execution.video.intensity", "execution.game.intensity",
+				"execution.music.intensity" }
+			local was = {}
+			for i, path in ipairs(levels) do was[i] = h:value(path) end
+			assert.is_not_nil(was[1])
+			local before = #puts()
+			a:received("SET_INPUT", set_input(1001, true, false))
+			c4.advance(queue.COALESCE_MS + 1000)
+			assert.equal(before + 1, #puts())
+			assert.same({ hdmiActive = true, hdmiSource = "input2", mode = "game", syncActive = true },
+				puts()[before + 1].json)
+			assert.equal("game", h:value("execution.mode"))
+			assert.is_true(p:last_model().syncing)
+			for i, path in ipairs(levels) do
+				assert.equal(was[i], h:value(path), path)
+			end
+			c4.advance(10000)
+			assert.equal(before + 1, #puts(), "nothing after the start: the levels are not av's")
+		end)
 
 		it("Room Off with DISCONNECT_OUTPUT then OFF: the sync stops, the box stays awake, OFF after the read (#602)",
 			function()

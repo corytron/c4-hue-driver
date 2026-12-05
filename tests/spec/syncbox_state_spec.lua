@@ -2,7 +2,8 @@
 -- C2): the model of one GET /api/v1, its changes, and the row texts. The
 -- signal fields of #586 (docs/syncbox-resync-design.md 6.1: the output's
 -- status, contentSpecs parsed, the two support flags; case K27) are read
--- with the same rules. The
+-- with the same rules, and so is each sync mode's own intensity of #603
+-- (docs/syncbox-levels-design.md 3.3, 9.2: model.intensities). The
 -- states below are written by hand here from the field names of
 -- docs/syncbox-api-research.md §2 (never copied from Signify's or a
 -- library's examples), so this spec needs no fixture file. Placeholders
@@ -112,6 +113,7 @@ describe("syncbox/state.lua (#534)", function()
 			assert.is_true(m.syncing)
 			assert.equal(1, m.input)
 			assert.equal("high", m.intensity)
+			assert.same({ video = "high", game = "intense", music = "moderate" }, m.intensities)
 			assert.equal(100, m.brightness)
 			assert.equal(AREA, m.area)
 			assert.equal("Living Room TV", m.area_name)
@@ -677,6 +679,103 @@ describe("syncbox/state.lua (#534)", function()
 				for k in pairs(m.output) do keys[#keys + 1] = k end
 				return keys
 			end)())
+		end)
+	end)
+
+	-- #603 (docs/syncbox-levels-design.md 3.3, 4.2, 9.2): each sync mode's own intensity, current or
+	-- not (SB47), which the session's levels write and programming's effective() read.
+	describe("model.intensities (#603)", function()
+		it("reads all three modes' intensity whatever the current mode, model.intensity unchanged", function()
+			local raw = hsb2()
+			local cases = {
+				-- mode, syncActive, hdmiActive, lastSyncMode, model.intensity
+				{ "video", true, true, "video", "high" }, { "game", true, true, "game", "intense" },
+				{ "music", true, true, "music", "moderate" }, { "passthrough", false, true, "game", "intense" },
+				{ "powersave", false, false, "music", "moderate" }, { "ambient", true, true, "video", "high" },
+			}
+			for _, c in ipairs(cases) do
+				raw.execution.mode, raw.execution.syncActive, raw.execution.hdmiActive = c[1], c[2], c[3]
+				raw.execution.lastSyncMode = c[4]
+				local m = state.from_api(raw)
+				assert.same({ video = "high", game = "intense", music = "moderate" }, m.intensities, c[1])
+				assert.equal(c[5], m.intensity, c[1])
+			end
+		end)
+
+		it("leaves out a mode whose object or intensity the read lacks, and is absent when all three lack it",
+			function()
+				local raw = hsb2()
+				raw.execution.game = nil
+				assert.same({ video = "high", music = "moderate" }, state.from_api(raw).intensities)
+				raw.execution.music = { palette = "neutral" }
+				assert.same({ video = "high" }, state.from_api(raw).intensities)
+				raw.execution.music = "intense"
+				assert.same({ video = "high" }, state.from_api(raw).intensities, "an object, or nothing")
+				raw.execution.video = { backgroundLighting = true }
+				local m = state.from_api(raw)
+				assert.is_nil(m.intensities)
+				assert.is_nil(m.intensity)
+				m = state.from_api({ device = {}, execution = {} })
+				assert.is_nil(m.intensities)
+			end)
+
+		it("reads a level it does not know as unknown, and keeps none of the box's text", function()
+			local raw = hsb2()
+			raw.execution.video.intensity = "blinding"
+			raw.execution.game.intensity = 3
+			raw.execution.music.intensity = ""
+			local m = state.from_api(raw)
+			assert.same({ video = "unknown", game = "unknown", music = "unknown" }, m.intensities)
+			assert.equal("unknown", m.intensity)
+			raw.execution.game.intensity = { "intense" }
+			raw.execution.music.intensity = "Intense"
+			assert.same({ video = "unknown", game = "unknown", music = "unknown" }, state.from_api(raw).intensities)
+			for _, level in ipairs({ "subtle", "moderate", "high", "intense" }) do
+				raw.execution.video.intensity = level
+				assert.equal(level, state.from_api(raw).intensities.video, level)
+			end
+		end)
+
+		it("reads only the three sync modes and only their intensity", function()
+			local raw = hsb2()
+			raw.execution.ambient = { intensity = "high" }
+			raw.execution.passthrough = { intensity = "subtle" }
+			raw.execution.powersave = { intensity = "subtle" }
+			raw.execution.video.palette, raw.execution.video.extra = "neutral", { deep = true }
+			local m = state.from_api(raw)
+			assert.same({ video = "high", game = "intense", music = "moderate" }, m.intensities)
+			assert.same(state.from_api(hsb2()), m, "the rest reads as without them")
+		end)
+
+		it("stands in state.FIELDS right after intensity and is reported when one mode's level changes", function()
+			local at = {}
+			for i, name in ipairs(state.FIELDS) do at[name] = i end
+			assert.equal(at.intensity + 1, at.intensities)
+			assert.equal(at.intensities + 1, at.brightness)
+			local before = state.from_api(hsb2())
+			local raw = hsb2()
+			raw.execution.game.intensity = "subtle"
+			local _, changes = state.from_api(raw, before)
+			assert.same({ "intensities" }, changes, "a mode that is not current: model.intensity unchanged")
+			raw = hsb2()
+			raw.execution.video.intensity = "intense"
+			raw.execution.brightness = 200
+			_, changes = state.from_api(raw, before)
+			assert.same({ "intensity", "intensities", "brightness" }, changes)
+			raw = hsb2()
+			raw.execution.music = nil
+			_, changes = state.from_api(raw, before)
+			assert.same({ "intensities" }, changes)
+			local _, none = state.from_api(hsb2(), before)
+			assert.same({}, none, "the same levels: no change")
+		end)
+
+		it("leaves every row as it was", function()
+			local raw = hsb2()
+			local t = state.describe(state.from_api(raw))
+			raw.execution.game.intensity, raw.execution.music.intensity = "subtle", "subtle"
+			assert.same(t, state.describe(state.from_api(raw)))
+			assert.equal("Video, high, brightness 100 % on Living Room TV", t.sync)
 		end)
 	end)
 

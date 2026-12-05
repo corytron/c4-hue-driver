@@ -127,6 +127,13 @@
 --   last_sync_mode  "video" | "music" | "game"
 --   intensity    "subtle" | "moderate" | "high" | "intense" | "unknown":
 --                the current sync mode's, else the last sync mode's
+--   intensities  { video, game, music } (#603, docs/syncbox-levels-design.md
+--                3.3, 9.2): each sync mode's own intensity, whatever the
+--                current mode (the box keeps one per mode, SB47), as
+--                model.intensity reads it ("unknown" for a level it does not
+--                know); a mode is nil when the read lacks its object or the
+--                object's intensity, and the table is absent when all three
+--                are. Only the intensity of the three objects is read
 --   brightness   0 to 200 (100 leaves the picture as it is)
 --   area, area_name  execution.hueTarget (else hue.groupId) and its name
 --                in hue.groups
@@ -163,8 +170,8 @@ state.FIELDS = {
 	"id", "name", "model", "device_type", "firmware", "api_level", "build", "overheating", "undervolt",
 	"action", "update", "update_available",
 	"inputs", "output", "specs", "video_supported", "audio_supported", "picture",
-	"power", "mode", "mode_raw", "syncing", "awake", "input", "last_sync_mode", "intensity", "brightness",
-	"area", "area_name", "areas", "bridge", "standalone", "behavior", "wiring",
+	"power", "mode", "mode_raw", "syncing", "awake", "input", "last_sync_mode", "intensity", "intensities",
+	"brightness", "area", "area_name", "areas", "bridge", "standalone", "behavior", "wiring",
 }
 
 -- The modes in which a box with hdmiActive true is awake (#602 4.1).
@@ -181,6 +188,7 @@ end
 local MODELS = set({ "HSB1", "HSB2", "HSB3", "HSC001" })
 local MODES = set({ "video", "music", "game", "passthrough", "powersave" })
 local SYNC_MODES = { video = "Video", music = "Music", game = "Game" }
+local SYNC_ORDER = { "video", "game", "music" } -- model.intensities' modes (#603)
 local INTENSITIES = set({ "subtle", "moderate", "high", "intense" })
 local INPUT_STATUSES = set({ "unplugged", "plugged", "linked", "unknown" })
 -- R1 §2.7, the 26 input types.
@@ -519,6 +527,15 @@ local function read_execution(m, e)
 	if per_mode then
 		m.intensity = (enum(per_mode.intensity, INTENSITIES))
 	end
+	-- #603: every sync mode's own intensity, current or not (SB47).
+	local levels, any = {}, false
+	for _, mode in ipairs(SYNC_ORDER) do
+		local o = obj(e[mode])
+		if o and o.intensity ~= nil then
+			levels[mode], any = (enum(o.intensity, INTENSITIES)), true
+		end
+	end
+	m.intensities = any and levels or nil
 	m.brightness = num.int(e.brightness, 0, 200)
 	m.area = area_id(e.hueTarget)
 end

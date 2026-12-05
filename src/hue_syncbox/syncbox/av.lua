@@ -7,10 +7,14 @@
 -- the write done. The box rests awake (#602 AD1): no command here puts it
 -- in power save, and no write of this module carries mode powersave,
 -- hdmiActive false or toggleHdmiActive (the one power save of the driver is
--- the seat module's cure, syncbox/seat.lua, 7.4).
+-- the seat module's cure, syncbox/seat.lua, 7.4). No write of this module
+-- names a brightness or an intensity (#603, docs/syncbox-levels-design.md
+-- 2.1 and 3.2): a sync start is { mode, syncActive = true }, with the wake
+-- and the input when it needs them, and the room session's levels are
+-- syncbox/levels.lua's, written once after the start lands.
 --
 --   local a = av.new{ queue, state_now, wiring_now, sources, room, notify,
---                     last_action, properties, period, timer, now, log,
+--                     last_action, properties, timer, now, log,
 --                     preflight, start_plan, started }
 --   a:received(command, params)  a command from the proxy (ReceivedFromProxy
 --                    on 5001): true when it is the AV switch's (acted on,
@@ -107,8 +111,6 @@
 --   properties   a function(name) or the Properties table: HDMI n Sync Mode
 --                (contracts C1.4; At Room Off and When The Source Leaves
 --                The Box are gone, #602 3.2)
---   period(n, mode)  optional (stage 4): { intensity, brightness } for a sync
---                start; stage 3 leaves both as the box has them (§1)
 --   preflight(go)    optional, the driver's (#602 5.2; av.waiter below):
 --                go(model) once, with a read no older than FRESH_MS, or the
 --                last read after PREFLIGHT_MAX_MS. Without it a start goes at
@@ -413,7 +415,6 @@ function av.new(deps)
 	a.notify = deps.notify
 	a.last_action = deps.last_action
 	a.properties = deps.properties
-	a.period = deps.period
 	a.preflight = deps.preflight
 	a.start_plan = deps.start_plan
 	a.started = deps.started
@@ -628,17 +629,10 @@ function A:_stage(fields, tag, cb)
 	end
 end
 
--- One write to the queue; a period's settings the queue refuses are dropped
--- and the start goes with the box's own (stage 4).
+-- One write to the queue -> true, or false when the queue refused it. A
+-- refused write is not sent again in another shape (#603 2.1).
 function A:_send(fields, tag, cb)
-	local queued = self.queue:set(fields, tag, cb)
-	if not queued and (fields.intensity ~= nil or fields.brightness ~= nil) then
-		self.log.warn("av: the period's settings were refused; syncing with the box's own")
-		fields = copy(fields)
-		fields.intensity, fields.brightness = nil, nil
-		queued = self.queue:set(fields, tag, cb)
-	end
-	return queued
+	return self.queue:set(fields, tag, cb)
 end
 
 -- The staged writes go now or after the pre-flight's read. -> true, or
@@ -835,8 +829,8 @@ function A:_cancel_leave()
 	end
 end
 
--- The sync for input n in `mode` ("none": Do not sync). on_end(ok, why) once
--- when the write ends.
+-- The sync for input n in `mode` ("none": Do not sync): { mode, syncActive =
+-- true } and nothing else (#603). on_end(ok, why) once when the write ends.
 function A:_queue_mode(n, mode, on_end)
 	local function ended(ok, why)
 		if type(on_end) == "function" then
@@ -855,14 +849,8 @@ function A:_queue_mode(n, mode, on_end)
 			ended(false, why)
 		end)
 	end
-	local fields = { mode = mode, syncActive = true }
-	if type(self.period) == "function" then
-		local ok, p = pcall(self.period, n, mode)
-		if ok and type(p) == "table" then
-			fields.intensity, fields.brightness = p.intensity, p.brightness
-		end
-	end
-	self:_stage(fields, { kind = "sync", input = n, mode = mode }, function(_, ok, _, why, detail)
+	local tag = { kind = "sync", input = n, mode = mode }
+	self:_stage({ mode = mode, syncActive = true }, tag, function(_, ok, _, why, detail)
 		if ok then
 			self.log.info("av: syncing %s on HDMI %d", mode, n)
 			return ended(true)

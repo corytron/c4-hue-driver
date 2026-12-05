@@ -35,6 +35,10 @@ periods and the offers are stage 4. A proxy command that arrives now
 (`ON`, `SET_INPUT`, a UI Button press) is logged at debug and answered
 with Last Action `Not done: routing through the box comes in a later 2.0
 beta`; nothing is sent to the box and no proxy notify is sent.
+**Superseded 2026-12-04** in its periods (#603,
+[`syncbox-levels-design.md`](syncbox-levels-design.md) LD1, LD2): stage 4's
+periods are removed; each room session gets full brightness and intensity
+once instead.
 
 ## 2. Facts (cite these in comments)
 

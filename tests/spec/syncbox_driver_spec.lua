@@ -62,17 +62,17 @@ local function logged(text)
 	return nil
 end
 
--- Stage 4's periods follow the controller's local clock (syncbox/periods.lua,
--- os.date and os.time): every start is at local noon on 2026-11-17 (Day, from
--- 07:00 to an hour before the 19:00 that stands in for a sunset when the
--- project has no location), so the period is the same in every time zone.
-local NOON = os.time({ year = 2026, month = 11, day = 17, hour = 12, min = 0, sec = 0 }) * 1000
-
--- The epoch ms of local hh:mm on the day of `ms` (a spec's boundary).
-local function local_at(ms, hh, mm)
-	local t = os.date("*t", math.floor(ms / 1000))
-	return os.time({ year = t.year, month = t.month, day = t.day, hour = hh, min = mm, sec = 0 }) * 1000
+-- The index of the first log line holding `text`, or nil.
+local function logged_at(text)
+	for i, line in ipairs(lines) do
+		if line:find(text, 1, true) then return i end
+	end
+	return nil
 end
+
+-- Every start is at local noon on 2026-11-17 (the rows' times read 12:00).
+-- #603 removed stage 4's time-of-day periods, which this clock served.
+local NOON = os.time({ year = 2026, month = 11, day = 17, hour = 12, min = 0, sec = 0 }) * 1000
 
 -- The box device's Composer name, and its proxies' (the AV switch's is the
 -- one Composer shows and renames).
@@ -187,6 +187,42 @@ end
 
 local function ex(box)
 	return box.state.execution
+end
+
+-- #603 (docs/syncbox-levels-design.md 3.3): the session's levels write is a
+-- PUT of brightness 200 and mode objects only (a programming Set Brightness
+-- to another value is not one). HSB2 syncs video at High, game at Intense,
+-- music at Moderate, brightness 100: its levels write sends video, music and
+-- 200, and Last Action says so.
+local LEVEL_KEYS = { brightness = true, video = true, game = true, music = true }
+local FULL_BODY = { video = { intensity = "intense" }, music = { intensity = "intense" }, brightness = 200 }
+local FULL_SAID = "Sync set to full for this session: brightness 200 %, intensity Intense (video, music)"
+
+local function is_levels(body)
+	if type(body) ~= "table" or next(body) == nil then return false end
+	for k in pairs(body) do
+		if not LEVEL_KEYS[k] then return false end
+	end
+	return body.brightness == nil or body.brightness == 200 or body.video ~= nil or body.game ~= nil
+		or body.music ~= nil
+end
+
+-- The bodies of the levels PUTs, in order.
+local function levels_puts(box)
+	local out = {}
+	for _, r in ipairs(box:requests_of("PUT", "/execution")) do
+		if is_levels(r.json) then out[#out + 1] = r.json end
+	end
+	return out
+end
+
+-- The PUTs but the levels', in order (the route's, the guard's, the seat's).
+local function route_puts(box)
+	local out = {}
+	for _, r in ipairs(box:requests_of("PUT", "/execution")) do
+		if not is_levels(r.json) then out[#out + 1] = r end
+	end
+	return out
 end
 
 -- Composer's Set on a property row.
@@ -454,7 +490,7 @@ describe("Hue Sync Box driver (#534)", function()
 			end
 		end)
 
-		it("declares the stage 2 rows in S2 §5's order, then stage 3's and stage 4's settings, all read-only but "
+		it("declares the stage 2 rows in S2 §5's order, then stage 3's and the guard's settings, all read-only but "
 			.. "the settings", function()
 			local names, writable = {}, {}
 			for _, body in ipairs(each(xml(), "property")) do
@@ -465,14 +501,10 @@ describe("Hue Sync Box driver (#534)", function()
 				"Last Action (3)", "Last Action (4)", "Last Action (5)", "Last Action (6)", "Sync Box", "Model", "Firmware",
 				"Box ID", "Box Address", "Wiring", "Sync", "Inputs", "Bridge Link", "Entertainment Area", "Input Switching",
 				"Sync Interruptions", "HDMI 1 Sync Mode", "HDMI 2 Sync Mode", "HDMI 3 Sync Mode", "HDMI 4 Sync Mode",
-				"Follow Room", "Source Sync Modes", "Periods", "Day Starts", "Evening Starts", "Night Starts",
-				"Day Intensity", "Evening Intensity", "Night Intensity", "Day Brightness", "Evening Brightness",
-				"Night Brightness", "When Sync Ends By Itself" }, names, "#602 (design 3.2): At Room Off and When The "
-				.. "Source Leaves The Box are gone")
+				"Follow Room", "Source Sync Modes", "When Sync Ends By Itself" }, names, "#602 (design 3.2): At Room Off "
+				.. "and When The Source Leaves The Box are gone; #603 (levels 2.1): the ten period rows are gone")
 			assert.same({ "Debug Mode", "Entertainment Area", "HDMI 1 Sync Mode", "HDMI 2 Sync Mode", "HDMI 3 Sync Mode",
-				"HDMI 4 Sync Mode", "Follow Room", "Day Starts", "Evening Starts", "Night Starts", "Day Intensity",
-				"Evening Intensity", "Night Intensity", "Day Brightness", "Evening Brightness", "Night Brightness",
-				"When Sync Ends By Itself" }, writable)
+				"HDMI 4 Sync Mode", "Follow Room", "When Sync Ends By Itself" }, writable)
 		end)
 
 		it("declares the settings of contracts C1.4 and research §7.2 with their items and defaults (S3 §5; stage 4)",
@@ -498,18 +530,16 @@ describe("Hue Sync Box driver (#534)", function()
 			local policy = xml():match("<name>When Sync Ends By Itself</name>.-<tooltip>(.-)</tooltip>")
 			assert.truthy(policy:find("Leave it: such a change ends the sync and nothing starts it again", 1, true), policy)
 			assert.equal("STRING", props["Sync Interruptions"].type)
-			-- Contracts C1.4: the periods, and the box's areas.
+			-- Contracts C1.4: the box's areas.
 			assert.same({ type = "DYNAMIC_LIST", items = "" }, props["Entertainment Area"])
-			assert.same({ type = "STRING", items = "", default = "07:00" }, props["Day Starts"])
-			assert.same({ type = "STRING", items = "", default = "-60" }, props["Evening Starts"])
-			assert.same({ type = "STRING", items = "", default = "22:00" }, props["Night Starts"])
-			for period, default in pairs({ Day = "High", Evening = "Moderate", Night = "Subtle" }) do
-				assert.same({ type = "LIST", items = "Subtle/Moderate/High/Intense", default = default },
-					props[period .. " Intensity"])
+			-- #603 (docs/syncbox-levels-design.md 2.1): no period row is left, and no
+			-- level property takes their place.
+			for _, name in ipairs({ "Periods", "Day Starts", "Evening Starts", "Night Starts", "Day Intensity",
+				"Evening Intensity", "Night Intensity", "Day Brightness", "Evening Brightness", "Night Brightness" }) do
+				assert.is_nil(props[name], name)
 			end
-			for period, default in pairs({ Day = "100", Evening = "100", Night = "70" }) do
-				assert.same({ type = "RANGED_INTEGER", items = "", default = default, range = "0..200" },
-					props[period .. " Brightness"])
+			for name in pairs(props) do
+				assert.falsy(name:find("Intensity", 1, true) or name:find("Brightness", 1, true), name)
 			end
 		end)
 
@@ -576,6 +606,11 @@ describe("Hue Sync Box driver (#534)", function()
 				xml():match("<name>Power Save</name>%s*<description>(.-)</description>"))
 			local select_input = xml():match("<name>Select HDMI Input</name>%s*<description>(.-)</description>")
 			assert.truthy(select_input:find("room does not follow", 1, true), "its description warns (C1.6)")
+			-- #603 (docs/syncbox-levels-design.md 2.2, LD5): Start Sync carries no
+			-- levels, and Next Intensity steps down; the names stay.
+			assert.equal("Start syncing NAME", xml():match("<name>Start Sync</name>%s*<description>(.-)</description>"))
+			assert.equal("Step the sync intensity of NAME down to the next one (Intense, High, Moderate, Subtle, "
+				.. "Intense)", xml():match("<name>Next Intensity</name>%s*<description>(.-)</description>"))
 		end)
 
 		it("declares the events of contracts C1.7 with their fixed ids", function()
@@ -1131,11 +1166,17 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.equal(1, #notifies(c4, "ON"))
 			assert.same({ "input2", "game", true, true },
 				{ ex(box).hdmiSource, ex(box).mode, ex(box).syncActive, ex(box).hdmiActive })
-			-- The period's intensity and brightness come with the sync start (stage 4:
-			-- Day, High and 100 %, at the spec's noon).
-			assert.equal("Game, high, brightness 100 % on Living Room TV", env.Properties["Status"])
+			-- #603 (levels 3.2, 3.3): the start carries no level; the session's levels
+			-- follow in a PUT of their own at the read that shows the start landed.
+			assert.is_nil(body.brightness)
+			assert.is_nil(body.intensity)
+			assert.is_nil(body.video)
+			c4.advance(3000)
+			assert.same({ FULL_BODY }, levels_puts(box))
+			assert.equal("Game, intense, brightness 200 % on Living Room TV", env.Properties["Status"])
+			assert.equal(FULL_SAID, fake.last_action(env))
 			c4.advance(30000)
-			assert.equal(before + 1, #puts(box), "nothing more once confirmed")
+			assert.equal(before + 2, #puts(box), "nothing more once confirmed")
 		end)
 
 		-- Probes P1 to P4 (docs/syncbox-control4-research.md §6) have not run:
@@ -1176,9 +1217,12 @@ describe("Hue Sync Box driver (#534)", function()
 				local want = { unpack(case[3]) }
 				table.sort(want)
 				assert.same(want, inputs, "each SET_INPUT confirmed once")
-				assert.equal("", fake.last_action(env), "nothing went wrong")
+				-- Nothing went wrong: the session's levels said once (#603).
+				assert.equal(FULL_SAID, fake.last_action(env))
+				assert.equal(1, #levels_puts(box))
 				c4.advance(30000)
-				assert.equal("", fake.last_action(env))
+				assert.equal(FULL_SAID, fake.last_action(env))
+				assert.equal(1, #levels_puts(box), "once per session")
 			end)
 		end
 
@@ -1191,7 +1235,7 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.same({ "input1", "video", true }, { ex(box).hdmiSource, ex(box).mode, ex(box).syncActive })
 			assert.same({ { INPUT = 1000, OUTPUT = 2000, AUDIO = "False", VIDEO = "True" } },
 				notifies(c4, "INPUT_OUTPUT_CHANGED"))
-			assert.equal("", fake.last_action(env), "a write a later one replaced says nothing")
+			assert.equal(FULL_SAID, fake.last_action(env), "a write a later one replaced says nothing")
 		end)
 
 		it("syncs in each input's own mode, and only switches an input set to Do not sync", function()
@@ -1210,7 +1254,8 @@ describe("Hue Sync Box driver (#534)", function()
 			c4.advance(3000)
 			assert.same({ "input1", "passthrough", false }, { ex(box).hdmiSource, ex(box).mode, ex(box).syncActive })
 			assert.equal(3, #notifies(c4, "INPUT_OUTPUT_CHANGED"))
-			assert.equal("", fake.last_action(env))
+			assert.equal(FULL_SAID, fake.last_action(env))
+			assert.equal(1, #levels_puts(box), "a source or mode change writes no level (#603 3.5)")
 		end)
 
 		it("refuses an input the box lacks, sending nothing (HSB3)", function()
@@ -1327,7 +1372,9 @@ describe("Hue Sync Box driver (#534)", function()
 			c4.advance(3000)
 			assert.same({ "passthrough", false, true }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiActive })
 			assert.equal(2, #notifies(c4, "OFF"))
-			assert.equal("", fake.last_action(env))
+			-- #603: the second session found the box full and sent nothing (3.3).
+			assert.equal(FULL_SAID, fake.last_action(env))
+			assert.equal(1, #levels_puts(box))
 		end)
 
 		it("stops syncing and keeps the picture when the source leaves the box", function()
@@ -1734,12 +1781,14 @@ describe("Hue Sync Box driver (#534)", function()
 			c4.advance(2 * 60000)
 			assert.equal("Online", env.Properties["Online"])
 			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
-			assert.equal(before + 1, #puts(box), "one write: the room's state now, not the sequence")
-			assert.equal("When the box answered again: Living Room on Apple TV: syncing video", fake.last_action(env))
+			assert.equal(before + 1, #route_puts(box), "one write: the room's state now, not the sequence")
+			assert.truthy(logged("When the box answered again: Living Room on Apple TV: syncing video"))
+			-- #603 (LC24): the start that landed writes the session's levels.
+			assert.same({ FULL_BODY }, levels_puts(box))
 		end)
 
 		it("takes the last of quick source changes, and a write it replaced is no failure (W19)", function()
-			local env, c4, box = asleep(F.state.HSB2_second_output)
+			local _, c4, box = asleep(F.state.HSB2_second_output)
 			local src = add_sources()
 			c4.advance(2000)
 			box:fault("latency", { ms = 3000, method = "PUT", path = "/execution" })
@@ -1750,7 +1799,8 @@ describe("Hue Sync Box driver (#534)", function()
 			c4.advance(8000)
 			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
 			assert.is_nil(logged("No sound"), "the music write was replaced, not refused")
-			assert.equal("Living Room on Apple TV: syncing video", fake.last_action(env))
+			assert.truthy(logged("Living Room on Apple TV: syncing video"))
+			assert.equal(1, #levels_puts(box), "the session's levels once (#603)")
 		end)
 
 		it("changes nothing on the box at a restart: the room's first state is a baseline (W15)", function()
@@ -1996,8 +2046,9 @@ describe("Hue Sync Box driver (#534)", function()
 	-- which serves HTTPS on 8443 and announces that port by mDNS.
 	-- Stage 4 (#568, docs/hdmi-sync-stage4-design.md, "S4"; contracts C1.4 to
 	-- C1.9; design 5.3 to 5.6, 7.3, 8): programming, the UI Buttons, the
-	-- periods, the offers, the area, the name and the take-over, through the
-	-- driver against the Lua fake box. The modules each have their own spec.
+	-- offers, the area, the name and the take-over (the periods went in
+	-- #603; the session's levels follow), through the driver against the Lua
+	-- fake box. The modules each have their own spec.
 
 	-- A driver variable's value now (C1.9).
 	local function var(c4, name)
@@ -2172,13 +2223,16 @@ describe("Hue Sync Box driver (#534)", function()
 			c4.advance(3000)
 			assert.is_true(ex(box).syncActive)
 			assert.same({ "sync_off", "sync_on" }, icons(c4, 5002))
+			-- #603 (LD5): Sync Intensity steps down. The box synced at the first read
+			-- with no room followed, so no session's levels came (3.7).
 			env.ReceivedFromProxy(5005, "SELECT", {})
 			c4.advance(3000)
-			assert.equal("intense", ex(box).video.intensity)
+			assert.equal("moderate", ex(box).video.intensity, "High to Moderate")
 			env.ReceivedFromProxy(5005, "SELECT", {})
 			c4.advance(3000)
-			assert.equal("subtle", ex(box).video.intensity, "Intense to Subtle")
-			assert.same({ "intensity_intense", "intensity_subtle" }, icons(c4, 5005))
+			assert.equal("subtle", ex(box).video.intensity, "Moderate to Subtle")
+			assert.same({ "intensity_moderate", "intensity_subtle" }, icons(c4, 5005))
+			assert.same({}, levels_puts(box))
 			env.ReceivedFromProxy(5004, "SELECT", {})
 			env.ReceivedFromProxy(5004, "SELECT", {})
 			c4.advance(3000)
@@ -2196,73 +2250,369 @@ describe("Hue Sync Box driver (#534)", function()
 		end)
 	end)
 
-	describe("the periods (S4 §1.3, §4; design 5.3; C1.4)", function()
-		it("applies the period at sync start and at each boundary while syncing; a manual change holds until the "
-			.. "source changes", function()
-			local start = local_at(NOON, 17, 58)
-			local env, c4, box = asleep(nil, { now = start })
-			assert.equal("Day until 18:00. No location is set in the project: 19:00 stands in for sunset",
-				env.Properties["Periods"])
+	-- #603 (docs/syncbox-levels-design.md, "L"): stage 4's periods are gone;
+	-- once per room session, when Control4's sync start lands, the box gets
+	-- brightness 200 and Intense in video, game and music (syncbox/levels.lua,
+	-- its own spec has the module). The driver's half: the read, the landings,
+	-- the off edges per wiring, the baselines, the resets, the gates (9.3, 9.4).
+	describe("#603: full levels once per room session (L)", function()
+		local function fired(c4, id)
+			local n = 0
+			for _, e in ipairs(c4.events_fired) do
+				if e == id then n = n + 1 end
+			end
+			return n
+		end
+
+		-- The box awake in passthrough, not syncing, its first reads done (the
+		-- record armed: no record, and no sync at the first read, 3.7).
+		local function at_rest(state, extra)
+			local s = quiet(state or F.state.HSB2)
+			s.execution.mode, s.execution.syncActive = "passthrough", false
+			local env, c4, box = paired(s, extra)
+			c4.advance(2000)
+			c4.calls, c4.events_fired = {}, {}
+			return env, c4, box
+		end
+
+		it("sets full brightness and intensity once per room session: after the start lands, never at a source, "
+			.. "a mode or Hue Sync off and on, again after Room Off (3.2 to 3.5, LC1, LC5, LC6, LC8, LC17)", function()
+			local env, c4, box = asleep()
+			box:event("signal", { input = 2, status = "linked" })
+			c4.advance(15000)
+			c4.events_fired, c4.calls = {}, {}
+			local before = #puts(box)
 			env.ReceivedFromProxy(5001, "ON", {})
 			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
+			c4.advance(4000)
+			local sent = puts(box)
+			assert.equal(before + 2, #sent, "the start, then the levels")
+			local start = sent[before + 1].json
+			assert.same({ "game", true }, { start.mode, start.syncActive })
+			assert.is_nil(start.brightness or start.intensity or start.video or start.game or start.music,
+				"no level rides the start (3.2)")
+			assert.same(FULL_BODY, sent[before + 2].json, "game is Intense already: left out (3.3)")
+			assert.same({ "game", "intense", "intense", "intense", 200 }, { ex(box).mode, ex(box).video.intensity,
+				ex(box).game.intensity, ex(box).music.intensity, ex(box).brightness })
+			assert.equal(FULL_SAID, fake.last_action(env))
+			assert.equal("200", var(c4, "BRIGHTNESS"))
+			assert.equal(1, fired(c4, 5), "Brightness Changed once, at the read that shows it (4.3)")
+			assert.truthy(call_at(c4, "SetVariable", "BRIGHTNESS") < call_at(c4, "FireEventByID", 5))
+			assert.equal("Game, intense, brightness 200 % on Living Room TV", env.Properties["Sync"])
+			-- The Hue app changes the session's levels: they stay (LC10).
+			box.state.execution.brightness, box.state.execution.game.intensity = 150, "high"
+			c4.advance(6000)
+			-- Another source and another mode (LC5, LC6), Hue Sync off and on (LC8).
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
+			c4.advance(4000)
+			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
+			env.ExecuteCommand("Set Sync Mode", { Mode = "Game" })
+			c4.advance(4000)
+			env.ReceivedFromProxy(5002, "SELECT", {})
+			c4.advance(4000)
+			env.ReceivedFromProxy(5002, "SELECT", {})
+			c4.advance(4000)
+			assert.is_true(ex(box).syncActive)
+			assert.same({ 150, "high" }, { ex(box).brightness, ex(box).game.intensity }, "kept for the session")
+			assert.equal(1, #levels_puts(box), "nothing written again in the session")
+			-- Room Off (LC17), then Room On: full again, only what is not full.
+			env.ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2000", VIDEO = "True" })
+			env.ReceivedFromProxy(5001, "OFF", {})
+			c4.advance(4000)
+			assert.is_false(ex(box).syncActive)
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
+			c4.advance(4000)
+			local all = levels_puts(box)
+			assert.equal(2, #all)
+			assert.same({ game = { intensity = "intense" }, brightness = 200 }, all[2])
+			assert.equal("Sync set to full for this session: brightness 200 %, intensity Intense (game)",
+				fake.last_action(env))
+			assert.same({ "video", 200, "intense" }, { ex(box).mode, ex(box).brightness, ex(box).game.intensity })
+		end)
+
+		it("leaves out a level Control4 set since the room went off, and says it kept it (4.2, LC12)", function()
+			local env, c4, box = at_rest()
+			env.ExecuteCommand("Set Brightness", { Brightness = "120" })
+			env.ExecuteCommand("Set Intensity", { Intensity = "Moderate" })
+			c4.advance(4000)
+			assert.same({ 120, "moderate" }, { ex(box).brightness, ex(box).video.intensity },
+				"a bare intensity outside sync sets lastSyncMode's, video (LF3)")
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
+			c4.advance(4000)
+			assert.same({ { music = { intensity = "intense" } } }, levels_puts(box))
+			assert.same({ 120, "moderate", "intense", "intense" }, { ex(box).brightness, ex(box).video.intensity,
+				ex(box).game.intensity, ex(box).music.intensity })
+			assert.equal("Sync set to full for this session: intensity Intense (music); kept Control4's brightness and "
+				.. "its video intensity", fake.last_action(env))
+			-- The claims end at the next off edge (3.4).
+			env.ReceivedFromProxy(5001, "OFF", {})
+			c4.advance(4000)
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
+			c4.advance(4000)
+			local all = levels_puts(box)
+			assert.same({ video = { intensity = "intense" }, brightness = 200 }, all[#all])
+		end)
+
+		it("steps the buttons from the session's levels: Sync Intensity gives High, Sync Brighter stays at 200 "
+			.. "(4.2, LC14)", function()
+			local env, c4, box = asleep()
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
+			c4.advance(4000)
+			assert.same({ "video", "intense", 200 }, { ex(box).mode, ex(box).video.intensity, ex(box).brightness })
+			env.ReceivedFromProxy(5005, "SELECT", {})
 			c4.advance(3000)
-			assert.same({ "game", "high", 100 }, { ex(box).mode, ex(box).game.intensity, ex(box).brightness },
-				"Day: High, 100 %")
+			assert.equal("high", ex(box).video.intensity, "one behind the session's Intense")
 			env.ReceivedFromProxy(5003, "SELECT", {})
 			c4.advance(3000)
-			assert.equal(110, ex(box).brightness)
-			-- 18:00: Evening (an hour before the stand-in sunset): Moderate; the
-			-- brightness set by hand holds.
-			c4.advance(local_at(start, 18, 0) - c4.now_ms + 5000)
-			assert.same({ "moderate", 110 }, { ex(box).game.intensity, ex(box).brightness })
-			assert.equal("Evening: intensity moderate", fake.last_action(env))
-			assert.truthy(env.Properties["Periods"]:find("^Evening until 22:00; brightness set by hand"),
-				env.Properties["Periods"])
-			-- Another source ends the hold: Evening's 100 %.
-			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
+			assert.equal(200, ex(box).brightness, "Sync Brighter at 200 changes nothing")
+			for _, r in ipairs(puts(box)) do
+				assert.is_true(r.json.brightness == nil or r.json.brightness == 200, "no other brightness asked")
+			end
+			env.ReceivedFromProxy(5004, "SELECT", {})
 			c4.advance(3000)
-			assert.same({ "input1", "video", "moderate", 100 },
-				{ ex(box).hdmiSource, ex(box).mode, ex(box).video.intensity, ex(box).brightness })
-			assert.truthy(env.Properties["Periods"]:find("^Evening until 22:00%."), env.Properties["Periods"])
+			assert.equal(190, ex(box).brightness)
 		end)
 
-		it("leaves a box that does not sync alone at a boundary, and says what it refused in a period row", function()
-			local start = local_at(NOON, 21, 59)
-			local env, c4, box = asleep(nil, { now = start })
-			local before = #puts(box)
-			c4.advance(3 * 60000)
-			-- #602 (design 4.7): keep-awake wakes it, alone; the period writes nothing.
-			local sent = puts(box)
-			assert.equal(before + 1, #sent, "nothing written at 22:00 to a box that does not sync")
-			assert.same({ hdmiActive = true }, sent[#sent].json)
-			assert.truthy(env.Properties["Periods"]:find("^Night until 07:00"), env.Properties["Periods"])
-			set_property(env, "Day Starts", "7 o'clock")
-			assert.equal("Day Starts: \"7 o'clock\" is not a 24-hour time like 07:00; 07:00 is used",
-				fake.last_action(env))
-			set_property(env, "Night Starts", "23:30")
-			assert.truthy(env.Properties["Periods"]:find("^Evening until 23:30"), env.Properties["Periods"])
-		end)
-
-		it("gives Follow Room's sync starts on a receiver's second output the period's settings too", function()
-			local env, c4, box = asleep(F.state.HSB2_second_output, { now = local_at(NOON, 23, 0) })
+		it("behind a receiver ends the session at the followed room's off, not at OFF while the room listens "
+			.. "(3.4, LC19)", function()
+			local env, c4, box = asleep(F.state.HSB2_behind_receiver)
 			local src = add_sources()
 			c4.advance(2000)
 			watch(src.ps5)
-			c4.advance(3000)
-			local body = puts(box)[1].json
-			assert.same({ "game", true, "subtle", 70 }, { body.mode, body.syncActive, body.game and body.game.intensity,
-				body.brightness })
-			assert.same({ "game", "subtle", 70 }, { ex(box).mode, ex(box).game.intensity, ex(box).brightness })
-			assert.truthy(env.Properties["Status"]:find("follows Living Room", 1, true))
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1000", OUTPUT = "2000", VIDEO = "True" })
+			c4.advance(4000)
+			assert.same({ "game", true, 200 }, { ex(box).mode, ex(box).syncActive, ex(box).brightness })
+			assert.equal(1, #levels_puts(box))
+			-- Listen: music sync goes on; Director's OFF while the room listens is not Room Off.
+			env.ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2000", VIDEO = "True" })
+			listen(src.radio)
+			c4.advance(4000)
+			assert.same({ "music", true }, { ex(box).mode, ex(box).syncActive })
+			box.state.execution.brightness = 150
+			env.ReceivedFromProxy(5001, "OFF", {})
+			c4.advance(4000)
+			watch(src.apple)
+			env.ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1000", OUTPUT = "2000", VIDEO = "True" })
+			c4.advance(4000)
+			assert.same({ "video", true, 150 }, { ex(box).mode, ex(box).syncActive, ex(box).brightness })
+			assert.equal(1, #levels_puts(box), "the session goes on")
+			-- The room's own off is the edge: the next room-on writes again.
+			room_off()
+			c4.advance(4000)
+			watch(src.ps5)
+			env.ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1000", OUTPUT = "2000", VIDEO = "True" })
+			c4.advance(4000)
+			local all = levels_puts(box)
+			assert.equal(2, #all)
+			assert.same({ brightness = 200 }, all[2])
 		end)
 
-		it("syncs at the Night settings a sync started at night", function()
-			local env, c4, box = asleep(nil, { now = local_at(NOON, 23, 0),
-				props = { ["Night Intensity"] = "Moderate", ["Night Brightness"] = "60" } })
+		it("on a second output follows the room: its off ends the session, Follow Room's start writes (3.4, LC1)",
+			function()
+			local env, c4, box = asleep(F.state.HSB2_second_output)
+			local src = add_sources()
+			c4.advance(2000)
+			watch(src.apple)
+			c4.advance(5000)
+			assert.same({ "video", true, 200, "intense" }, { ex(box).mode, ex(box).syncActive, ex(box).brightness,
+				ex(box).video.intensity })
+			assert.same({ FULL_BODY }, levels_puts(box))
+			assert.equal(FULL_SAID, fake.last_action(env))
+			box.state.execution.brightness = 150
+			watch(src.ps5)
+			c4.advance(5000)
+			assert.same({ "game", 150 }, { ex(box).mode, ex(box).brightness })
+			room_off()
+			c4.advance(5000)
+			watch(src.apple)
+			c4.advance(5000)
+			local all = levels_puts(box)
+			assert.equal(2, #all)
+			assert.same({ brightness = 200 }, all[2])
+		end)
+
+		it("on a second output with Follow Room None, a Control4 stop that lands ends the session (3.4, LC9, LC16)",
+			function()
+			local env, c4, box = asleep(F.state.HSB2_second_output)
+			set_property(env, "Follow Room", "None (the box decides)")
+			c4.advance(2000)
+			env.ExecuteCommand("Start Sync", {})
+			c4.advance(5000)
+			assert.same({ "video", true, 200 }, { ex(box).mode, ex(box).syncActive, ex(box).brightness })
+			assert.equal(1, #levels_puts(box))
+			box.state.execution.brightness = 150
+			env.ExecuteCommand("Stop Sync", {})
+			c4.advance(4000)
+			env.ExecuteCommand("Start Sync", {})
+			c4.advance(5000)
+			local all = levels_puts(box)
+			assert.equal(2, #all, "the stop was the session's end there (a departure, LC9)")
+			assert.same({ brightness = 200 }, all[2])
+		end)
+
+		it("goes after a take-over's start, and cancels no take-over and no keep-awake wake (3.8, LC28)", function()
+			local env, c4, box = asleep(nil, { bind = true })
+			box:event("bridge", { state = "busy" })
+			c4.advance(6000)
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
+			c4.advance(1000)
+			assert.is_false(ex(box).syncActive, "asked the bridge")
+			assert.same({}, levels_puts(box), "nothing before the start lands")
+			box:event("bridge", { state = "connected" })
+			env.ExecuteCommand("HUE_SYNCBOX_STOPPED", { area_id = F.AREA.tv, ok = "true", reason = "stopped" })
+			c4.advance(6000)
+			assert.same({ "video", true, 200 }, { ex(box).mode, ex(box).syncActive, ex(box).brightness })
+			assert.same({ FULL_BODY }, levels_puts(box))
+			assert.truthy(logged_at("Sync taken over: ") < logged_at(FULL_SAID))
+		end)
+
+		it("never puts the levels in a PUT with a remedy's write: the cure's sleep goes alone (3.8, LC37, LC39)",
+			function()
+			local env, c4, box = asleep(nil, { bind = true })
+			box:event("option", { name = "stuck_input", value = true })
+			box:event("option", { name = "reseat_heals", value = false })
+			box:event("signal", { input = 2, status = "linked" })
+			c4.advance(15000)
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
+			for _ = 1, 60 do c4.advance(1000) end
+			local sleeps = 0
+			for _, r in ipairs(puts(box)) do
+				local j = r.json or {}
+				if j.mode == "powersave" then
+					sleeps = sleeps + 1
+					assert.same({ mode = "powersave" }, j, "the cure's sleep alone")
+				end
+				if j.brightness == 200 or j.video or j.game or j.music then
+					assert.truthy(is_levels(j), "the levels alone")
+				end
+			end
+			assert.equal(1, sleeps, "the cure ran")
+			assert.equal(1, #levels_puts(box), "once: the cure's start is no trigger")
+			assert.same({ "game", true, 200 }, { ex(box).mode, ex(box).syncActive, ex(box).brightness })
+		end)
+
+		it("writes nothing at driver start, keeps the session across a restart, and deletes the periods' holds "
+			.. "once (2.2, 3.7, LC21, LC35)", function()
+			local persist = {}
+			for k, v in pairs(PAIRED) do persist[k] = v end
+			persist.syncbox_period_holds = { brightness = true }
+			local s = quiet(F.state.HSB2)
+			s.execution.mode, s.execution.syncActive, s.execution.hdmiActive = "powersave", false, false
+			local env, c4, box = load_box({ persist = persist, debug = true,
+				box = { state = s, registrations = { [F.REGISTRATION_ID] = F.TOKEN } } })
+			assert.is_nil(c4.persist.syncbox_period_holds, "deleted at late init")
+			assert.truthy(logged("levels: deleted the periods' holds (syncbox_period_holds)"))
+			c4.advance(15000)
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
+			c4.advance(4000)
+			assert.equal(1, #levels_puts(box))
+			assert.same({ id = F.BOX_ID, armed = false, claims = {}, off = false }, c4.persist.syncbox_levels)
+			box.state.execution.brightness = 150
+			local before = #puts(box)
+			reload(env)
+			c4.advance(30000)
+			assert.equal(before, #puts(box), "nothing at start (LC21)")
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
+			c4.advance(4000)
+			assert.equal(1, #levels_puts(box), "the session runs on")
+			assert.equal(150, ex(box).brightness)
+			-- Diagnostics: the session's line (4.3).
+			action(env, "Diagnostics", { What = "Show the box's raw state in the Lua output" })
+			c4.advance(1000)
+			assert.truthy(logged("levels: spent; not due; claims none; tries 0 of 2"))
+			-- Forget Pairing: the record goes (LC32).
+			action(env, "Forget Pairing", { Confirm = "Yes" })
+			c4.advance(35000)
+			assert.is_nil(c4.persist.syncbox_levels)
+		end)
+
+		it("spends the record of a box that syncs at the first read with no room followed (3.7, LC21, LC23)",
+			function()
+			local env, c4, box = paired()
+			c4.advance(2000)
+			assert.same({ id = F.BOX_ID, armed = false, claims = {}, off = false }, c4.persist.syncbox_levels)
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
+			c4.advance(4000)
+			assert.equal("game", ex(box).mode)
+			assert.same({}, levels_puts(box), "a session may run: nothing until the room next turns on")
+			env.ReceivedFromProxy(5001, "OFF", {})
+			c4.advance(4000)
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
+			c4.advance(4000)
+			assert.same({ FULL_BODY }, levels_puts(box))
+		end)
+
+		-- The review of 2026-12-05 (D1): Room Off's `off` stayed on the record
+		-- while the room was on without a start, so programming's start in that
+		-- session kept the record armed and the next start wrote over a change.
+		it("in line: the room on to a Do not sync source, then Start Sync, is the session's write; a source "
+			.. "through the box later keeps a change (3.2 step 3, LC4)", function()
+			local env, c4, box = at_rest()
+			env.ReceivedFromProxy(5001, "OFF", {})
+			c4.advance(4000)
+			set_property(env, "HDMI 1 Sync Mode", "Do not sync")
 			env.ReceivedFromProxy(5001, "ON", {})
 			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
-			c4.advance(3000)
-			assert.same({ "video", "moderate", 60 }, { ex(box).mode, ex(box).video.intensity, ex(box).brightness })
+			c4.advance(4000)
+			assert.is_false(ex(box).syncActive)
+			assert.same({}, levels_puts(box))
+			env.ExecuteCommand("Start Sync", {})
+			c4.advance(4000)
+			assert.is_true(ex(box).syncActive)
+			assert.same({ FULL_BODY }, levels_puts(box), "the session's first Control4 start")
+			box.state.execution.brightness = 120
+			c4.advance(6000)
+			set_property(env, "HDMI 1 Sync Mode", "Video")
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2)
+			c4.advance(4000)
+			assert.same({ "game", true, 120 }, { ex(box).mode, ex(box).syncActive, ex(box).brightness })
+			assert.equal(1, #levels_puts(box), "written once in the session")
+		end)
+
+		it("behind a receiver with Follow Room None: Director's ON is the room on, so Start Sync before any input "
+			.. "is the session's write and the input's start later keeps a change (3.1, 3.2 step 3)", function()
+			local env, c4, box = at_rest(F.state.HSB2_behind_receiver)
+			set_property(env, "Follow Room", "None (the box decides)")
+			c4.advance(2000)
+			env.ReceivedFromProxy(5001, "OFF", {})
+			c4.advance(4000)
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ExecuteCommand("Start Sync", {})
+			c4.advance(4000)
+			assert.is_true(ex(box).syncActive)
+			assert.same({ FULL_BODY }, levels_puts(box), "the session's first Control4 start")
+			box.state.execution.brightness = 120
+			c4.advance(6000)
+			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
+			c4.advance(4000)
+			assert.same({ true, 120 }, { ex(box).syncActive, ex(box).brightness })
+			assert.equal(1, #levels_puts(box), "written once in the session")
+		end)
+
+		-- The review of 2026-12-05 (D2): Pair Sync Box with the box already
+		-- paired armed the record again, and with a followed room no baseline
+		-- came to settle it.
+		it("Pair Sync Box again with the same box keeps the session's record: no second write over a change "
+			.. "(3.7, LC32)", function()
+			local env, c4, box = asleep(F.state.HSB2_second_output)
+			local src = add_sources()
+			c4.advance(2000)
+			watch(src.apple)
+			c4.advance(5000)
+			assert.same({ FULL_BODY }, levels_puts(box))
+			box.state.execution.brightness = 150
+			pair(env, c4, box)
+			assert.truthy(fake.last_action(env):find("^Paired with"), fake.last_action(env))
+			c4.advance(6000)
+			watch(src.ps5)
+			c4.advance(5000)
+			assert.same({ "game", true, 150 }, { ex(box).mode, ex(box).syncActive, ex(box).brightness })
+			assert.equal(1, #levels_puts(box), "the same box: the session goes on")
+			assert.same({ id = F.BOX_ID, armed = false, claims = {}, off = false }, c4.persist.syncbox_levels)
 		end)
 	end)
 
@@ -2437,8 +2787,14 @@ describe("Hue Sync Box driver (#534)", function()
 			env.ExecuteCommand("HUE_SYNCBOX_STOPPED", { area_id = F.AREA.tv, ok = "true", reason = "stopped" })
 			c4.advance(6000)
 			assert.same({ "game", true }, { ex(box).mode, ex(box).syncActive })
-			assert.equal("Sync taken over: Hue Sync Box (8K) #4E5F took Living Room TV over from another app's sync",
-				fake.last_action(env))
+			local taken = logged_at("Sync taken over: Hue Sync Box (8K) #4E5F took Living Room TV over from another "
+				.. "app's sync")
+			assert.truthy(taken)
+			-- #603 (9.4): the start that landed through the take-over writes the
+			-- session's levels, after it.
+			assert.equal(FULL_SAID, fake.last_action(env))
+			assert.truthy(logged_at(FULL_SAID) > taken)
+			assert.same({ FULL_BODY }, levels_puts(box))
 			local fired = table.concat(c4.events_fired, ",")
 			assert.truthy(fired:find("1,.*8"), fired)
 			assert.equal(1, #stop_areas(c4), "asked once")
@@ -2490,8 +2846,9 @@ describe("Hue Sync Box driver (#534)", function()
 	-- The Resume Guard (#586; docs/syncbox-resync-design.md, "R" below): a sync
 	-- Control4 started is held through an HDMI resync and started once again
 	-- when the picture is stable; a deliberate stop is never fought. The
-	-- driver's half of section 12's cases (K14's row, K15's per.fill, K20,
-	-- K21, K25, K28, K31, K32, K36, K40, K41, K48, K50) and the driver-level
+	-- driver's half of section 12's cases (K14's row, K15, K21, K25, K28,
+	-- K31, K32, K36, K40, K41, K48, K50; K20 withdrawn with the periods,
+	-- #603) and the driver-level
 	-- runs of the guard's own (K1, K3, K4, K9, K16), against the Lua fake box's
 	-- resync, app_stop and option events (SB123 to SB129). syncbox/guard.lua's
 	-- spec has the machine itself.
@@ -2500,7 +2857,8 @@ describe("Hue Sync Box driver (#534)", function()
 		local POLICY = "When Sync Ends By Itself"
 
 		-- The guard's resume writes since the PUT number `from`: { mode, syncActive
-		-- = true } and nothing else (R 3.6: no period field, no input, no wake).
+		-- = true } and nothing else (R 3.6: no level, no input, no wake). Since
+		-- #603 a route's start that retries only its sync looks the same.
 		local function guard_puts(box, from)
 			local out = {}
 			for i, r in ipairs(puts(box)) do
@@ -2755,14 +3113,16 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.same({}, starts(box, before), "never resumed by itself under the default")
 			assert.same({ text = "Resume Sync Now (sync ended with no sign of an HDMI change)", value = "resume:now" },
 				env.SyncBoxSettingsList()[1])
-			-- One click: the route's own start (with the period's settings), which the guard keeps again.
+			-- One click: the route's own start (no level since #603), which the guard keeps again.
 			action(env, "Sync Box Settings", { What = "resume:now" })
 			assert.equal("Resume Sync Now: starting sync again", fake.last_action(env))
 			c4.advance(3000)
 			local sent = starts(box, before)
 			assert.equal(1, #sent)
-			assert.same({ "video", true, "high", 100 }, { sent[1].mode, sent[1].syncActive, sent[1].video
-				and sent[1].video.intensity, sent[1].brightness })
+			assert.same({ "video", true }, { sent[1].mode, sent[1].syncActive })
+			assert.is_nil(sent[1].brightness)
+			assert.is_nil(sent[1].video)
+			assert.equal(1, #levels_puts(box), "routed()'s session wrote them; spent since (3.5)")
 			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
 			assert.equal("true", keepings(c4)[#keepings(c4)], "kept again")
 			assert.is_not.equal("resume:now", settings_list(env)[1], "the offer ended with the start")
@@ -2803,7 +3163,7 @@ describe("Hue Sync Box driver (#534)", function()
 			c4.advance(40000)
 			local mine = guard_puts(box, before)
 			assert.equal(2, #mine, "refused once (16), then again 10 s later")
-			assert.same({ mode = "video", syncActive = true }, mine[1], "no period field (per.fill leaves it alone)")
+			assert.same({ mode = "video", syncActive = true }, mine[1], "no level field (#603)")
 			for _, m in ipairs(to_bridge(c4)) do
 				assert.is_not.equal("HUE_SYNCBOX_STOP_AREA", m[1], "never STOP_AREA")
 			end
@@ -2822,7 +3182,7 @@ describe("Hue Sync Box driver (#534)", function()
 			env.ExecuteCommand("HUE_SYNCBOX_STOPPED", { area_id = F.AREA.tv, ok = "true", reason = "stopped" })
 			c4.advance(6000)
 			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
-			assert.truthy(fake.last_action(env):find("^Sync taken over"), fake.last_action(env))
+			assert.truthy(logged("Sync taken over: "))
 			assert.equal("true", keepings(c4)[#keepings(c4)], "the take-over's landing armed the guard")
 			local before = #puts(box)
 			c4.events_fired = {}
@@ -2993,47 +3353,33 @@ describe("Hue Sync Box driver (#534)", function()
 				.. "the last 24 h"), env.Properties["Sync Interruptions"])
 		end)
 
-		it("keeps a hand-set hold through a long dropout: Sync Stopped at HOLD_MS, the hold kept, resumed with no "
-			.. "period field (K15, R 7.6)", function()
+		-- #603 (levels 3.5, LC7; K15 amended, K20 withdrawn, K50 amended): no
+		-- period and no hold any more; a level set by hand in the session stays
+		-- through a resync and a same-input route, and neither writes a level.
+		it("keeps a level set by hand through a long dropout: Sync Stopped at HOLD_MS, resumed with no level field "
+			.. "(K15, R 7.6)", function()
 			local env, c4, box = routed()
-			env.ReceivedFromProxy(5003, "SELECT", {})
+			assert.equal(200, ex(box).brightness, "the session's levels landed")
+			env.ReceivedFromProxy(5004, "SELECT", {})
 			c4.advance(3000)
-			assert.equal(110, ex(box).brightness)
+			assert.equal(190, ex(box).brightness)
 			local before = #puts(box)
 			c4.events_fired = {}
 			box:event("resync", { input = 1, down_ms = 25000, specs = DV })
 			c4.advance(22000)
 			assert.equal("0", var(c4, "SYNC_ACTIVE"), "the hold ran out: the view is honest")
 			assert.equal("1", var(c4, "SYNC_INTERRUPTED"))
-			assert.truthy(env.Properties["Periods"]:find("brightness set by hand", 1, true), env.Properties["Periods"])
 			c4.advance(23000)
 			assert.same({ { mode = "video", syncActive = true } }, guard_puts(box, before))
-			assert.same({ "video", true, 110 }, { ex(box).mode, ex(box).syncActive, ex(box).brightness })
+			assert.equal(before + 1, #puts(box), "the resume alone: no level after it")
+			assert.same({ "video", true, 190 }, { ex(box).mode, ex(box).syncActive, ex(box).brightness })
 			assert.same({ 13, 2, 3, 1, 3, 14 }, c4.events_fired)
-			assert.truthy(env.Properties["Periods"]:find("brightness set by hand", 1, true), env.Properties["Periods"])
+			assert.equal(1, #levels_puts(box))
 		end)
 
-		it("applies a period boundary that passed during the pause once the resume is confirmed, unless held (K20, "
-			.. "R 7.6)", function()
-			local env, c4, box = routed(nil, { now = local_at(NOON, 17, 59) + 50000 })
-			env.ReceivedFromProxy(5003, "SELECT", {})
-			c4.advance(1000)
-			assert.same({ "high", 110 }, { ex(box).video.intensity, ex(box).brightness })
-			local before = #puts(box)
-			box:event("resync", { input = 1, down_ms = 10000, specs = DV })
-			c4.advance(local_at(NOON, 18, 0) - c4.now_ms + 1000)
-			assert.is_false(ex(box).syncActive, "18:00 passed in the pause")
-			assert.equal("high", ex(box).video.intensity, "nothing written to a box that does not sync")
-			c4.advance(20000)
-			assert.same({ { mode = "video", syncActive = true } }, guard_puts(box, before))
-			assert.same({ "moderate", 110 }, { ex(box).video.intensity, ex(box).brightness },
-				"Evening's intensity; the brightness set by hand holds")
-			assert.equal("Evening: intensity moderate", fake.last_action(env))
-		end)
-
-		it("keeps a hand-set hold when Director routes the same input again during a hold (K50, R 7.6)", function()
+		it("keeps a level set by hand when Director routes the same input again during a hold (K50, R 7.6)", function()
 			local env, c4, box = routed()
-			env.ReceivedFromProxy(5003, "SELECT", {})
+			env.ReceivedFromProxy(5004, "SELECT", {})
 			c4.advance(3000)
 			local before = #puts(box)
 			c4.events_fired = {}
@@ -3046,10 +3392,11 @@ describe("Hue Sync Box driver (#534)", function()
 			next_read(c4, box)
 			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
 			c4.advance(3000)
-			assert.same({ "video", true, 110 }, { ex(box).mode, ex(box).syncActive, ex(box).brightness })
+			assert.same({ "video", true, 190 }, { ex(box).mode, ex(box).syncActive, ex(box).brightness })
 			local sent = puts(box)[before + 1].json
-			assert.is_nil(sent.brightness, "the held brightness is left out of the route's start")
-			assert.truthy(env.Properties["Periods"]:find("brightness set by hand", 1, true), env.Properties["Periods"])
+			assert.is_nil(sent.brightness, "the route's start carries no level (#603)")
+			assert.is_nil(sent.video)
+			assert.equal(1, #levels_puts(box), "the session's levels are spent: nothing again")
 			assert.equal(0, count(c4.events_fired, 2), "no Sync Stopped between the hold and the route's start")
 			assert.equal("0", var(c4, "SYNC_INTERRUPTED"))
 			assert.equal("1", var(c4, "SYNC_ACTIVE"))
@@ -3102,7 +3449,6 @@ describe("Hue Sync Box driver (#534)", function()
 			-- The receiver changes input: HDMI 1 has no link for 25 s.
 			box:event("resync", { input = 1, down_ms = 25000, specs = DV })
 			c4.advance(1000)
-			local before = #puts(box)
 			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_1)
 			c4.advance(12000)
 			assert.is_false(ex(box).syncActive)
@@ -3110,6 +3456,9 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.equal("0", var(c4, "SYNC_INTERRUPTED"), "a start that never landed is no interruption")
 			assert.truthy(env.Properties["Status"]:find("; waiting for the signal on HDMI 1", 1, true),
 				env.Properties["Status"])
+			-- #603: the route's tries that sent only { mode, syncActive } look like
+			-- the guard's start; count from the moment the queue gave up.
+			local before = #puts(box)
 			c4.events_fired = {}
 			c4.advance(20000)
 			assert.same({ { mode = "video", syncActive = true } }, guard_puts(box, before))
@@ -3413,9 +3762,10 @@ describe("Hue Sync Box driver (#534)", function()
 			box:defer(false)
 			box:answer()
 			c4.advance(5000)
-			local sent = puts(box)
+			local sent = route_puts(box)
 			assert.equal(1, #sent, "the wake never went")
 			assert.is_true(sent[1].json.hdmiActive)
+			assert.equal(1, #levels_puts(box), "then the session's levels, which cancel nothing (#603)")
 			assert.is_nil(sent[1].json.hdmiSource, "the box slept on HDMI 1: no selection (5.2)")
 			assert.same({ "video", true }, { ex(box).mode, ex(box).syncActive })
 			assert.is_nil(fake.last_action(env):find("Woke the sync box", 1, true), fake.last_action(env))
@@ -3544,16 +3894,17 @@ describe("Hue Sync Box driver (#534)", function()
 			env.ReceivedFromProxy(5001, "ON", {})
 			env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2_)
 			c4.advance(3000)
-			assert.same({ 1, 3, 6 }, c4.events_fired, "the route's own events")
+			-- #603: game's own Intense (no period any more): Intensity Changed.
+			assert.same({ 1, 3, 4, 6 }, c4.events_fired, "the route's own events")
 			local kept_from = #keepings(c4)
 			local curing = false
 			for _ = 1, 30 do
 				c4.advance(1000)
-				curing = curing or env.Properties["Status"] == "Game, high, brightness 100 % on Living Room TV; no picture "
-					.. "on HDMI 2: waking the box again on it"
+				curing = curing or env.Properties["Status"] == "Game, intense, brightness 100 % on Living Room TV; no "
+					.. "picture on HDMI 2: waking the box again on it"
 			end
 			assert.is_true(curing, "Status while the cure runs (6.4)")
-			assert.same({ 1, 3, 6 }, c4.events_fired, "nothing fired for the cure (7.5)")
+			assert.same({ 1, 3, 4, 6 }, c4.events_fired, "nothing fired for the cure (7.5)")
 			assert.equal("1", var(c4, "SYNC_READY"), "Ready unmoved")
 			assert.equal("1", var(c4, "SYNC_ACTIVE"))
 			assert.equal("on", var(c4, "POWER"))
@@ -3735,18 +4086,20 @@ describe("Hue Sync Box driver (#534)", function()
 				env.ReceivedFromProxy(5001, "ON", {})
 				env.ReceivedFromProxy(5001, "SET_INPUT", VIDEO_2_)
 				c4.advance(3000)
-				assert.same({ 1, 3, 6 }, c4.events_fired, "the route's own events")
+				-- #603: no period sets game's intensity any more: the box's own Intense
+				-- (Intensity Changed); the record was spent at the first read (3.7).
+				assert.same({ 1, 3, 4, 6 }, c4.events_fired, "the route's own events")
 				local reseating = false
 				for _ = 1, 30 do
 					c4.advance(1000)
-					reseating = reseating or env.Properties["Status"] == "Game, high, brightness 100 % on Living Room TV; "
+					reseating = reseating or env.Properties["Status"] == "Game, intense, brightness 100 % on Living Room TV; "
 						.. "no picture on HDMI 2: re-seating the input"
 				end
 				assert.is_true(reseating, "Status while the re-seat runs (6.4)")
 				assert.truthy(fake.last_action(env):find("^HDMI 2 was selected after the box woke on HDMI 1 and had no "
 					.. "picture for 10 s: re%-seated the input %(via HDMI 3%); picture back after %d+ s$"),
 					fake.last_action(env))
-				assert.same({ 1, 3, 6 }, c4.events_fired, "the input held for programming through the re-seat (7.5)")
+				assert.same({ 1, 3, 4, 6 }, c4.events_fired, "the input held for programming through the re-seat (7.5)")
 				assert.same({ "game", true, "input2" }, { ex(box).mode, ex(box).syncActive, ex(box).hdmiSource })
 				for _, r in ipairs(puts(box)) do
 					assert.is_not.equal("powersave", r.json.mode, "no power save")

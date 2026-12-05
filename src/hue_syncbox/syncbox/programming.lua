@@ -1,12 +1,13 @@
 -- The box's programming surface (#568, docs/hdmi-sync-stage4-design.md §3,
 -- contracts C1.6 to C1.9 in docs/hdmi-sync-contracts.md, design
--- docs/hdmi-sync-design.md §5.3 and §5.5; #602, docs/syncbox-awake-design.md
--- 3.4, 5.4 and 7.7): the fifteen commands as writes for syncbox/queue.lua, the
--- eleven variables, the seventeen events (twelve from the box's state, three
--- from the Resume Guard, two from the driver's Ready), the eight
--- conditionals, and the manual hold the periods keep.
+-- docs/hdmi-sync-design.md §5.5; #602, docs/syncbox-awake-design.md 3.4, 5.4
+-- and 7.7; #603, docs/syncbox-levels-design.md 2.1 and 4.2): the fifteen
+-- commands as writes for syncbox/queue.lua, the eleven variables, the
+-- seventeen events (twelve from the box's state, three from the Resume
+-- Guard, two from the driver's Ready), the eight conditionals, and the
+-- level claims Control4's own commands make for the room session.
 --
---   local p = programming.new{ queue, model_now, periods, period, areas,
+--   local p = programming.new{ queue, model_now, claim, areas,
 --                              last_action, on_busy, changed, log,
 --                              set_variable, fire_event, add_variable,
 --                              persist_get, persist_set, started, get_ready,
@@ -34,10 +35,8 @@
 --                    SYNC_INTERRUPTED "1", then fires Sync Interrupted (13);
 --                    "resumed" sets "0", then Sync Resumed (14); "given_up"
 --                    sets "0", then Sync Resume Given Up (15) only while it
---                    was "1"; "released" sets "0" and fires nothing. A
---                    given_up or released that finds SYNC_ACTIVE at "0"
---                    releases the periods' holds (the stop that skipped it,
---                    below, is now final) -> true, or false and why
+--                    was "1"; "released" sets "0" and fires nothing
+--                    -> true, or false and why
 --   p:ready(flag)    the driver's settled Ready (#602, design 5.4, 5.5; from
 --                    the seat module's view inside a cure window, 7.5):
 --                    SYNC_READY set first, then Sync Ready (16) or Sync Not
@@ -52,34 +51,34 @@
 --                    driver may ask the poller for one READY_SETTLE_MS later,
 --                    design 4.8)
 --   p:test(name, params)  TestCondition for the conditionals of C1.8
---   p:manual(field)  "intensity" or "brightness" changed by hand: the
---                    periods hold it (design 5.3)
 --   p:param_list(command, param)  GetCommandParamList (the DYNAMIC_LIST
 --                    Area parameters)
 --   p:value(name)    a variable's text now; p:values() all of them
 --   p:icon_state(button)  "on"/"off" (Hue Sync) or the intensity (Sync
 --                    Intensity), for the buttons' icons; nil for the others
 --
--- deps (every one but queue and model_now optional; queue, periods and
--- areas may be the object or a function returning it, so the module can
--- be made in OnDriverInit and its parts built at late init):
+-- deps (every one but queue and model_now optional; queue and areas may be
+-- the object or a function returning it, so the module can be made in
+-- OnDriverInit and its parts built at late init):
 --   queue        syncbox/queue.lua's: q:set(fields, tag, cb) with
---                cb(tag, ok, model, why, detail); q:target() the pending
---                fields, when it has one
+--                cb(tag, ok, model, why, detail), `model` the read that
+--                showed the write; q:target() the pending fields, when it
+--                has one (the levels' mode objects, video, game and music
+--                as { intensity }, among them until their read, #603 3.6)
 --   model_now()  Control4's view of the box: the last good read's model
 --                (poller:last_model()), or, while the Resume Guard holds a
 --                sync through an HDMI resync, the guard's view of it
 --                (syncing true, the intent's mode; design 7.1). Every
 --                toggle, cycle and step starts from it, so a Toggle Sync
 --                (the Hue Sync button) during a hold reads "on" and stops
---   periods      syncbox/periods.lua's: p:hold(field) on a manual change,
---                p:release(reason) when sync stops or the input changes
---                (seen in a read, any cause), p:held(field) when it has
---                one; and, without `period`, p:current() and
---                p:settings_for(period, mode) -> { intensity, brightness }
---   period(mode) optional: the period's { intensity, brightness } for a
---                sync start in `mode` (the driver's own, shared with
---                av.lua's period), held fields left out
+--   claim(field, mode)  optional (#603, contract 4.2): told when a level
+--                write of Control4's lands (the queue's ok, or the cure's
+--                start a write was folded into, LF11): "brightness" (no
+--                mode); or "intensity" with the mode it landed on, the mode
+--                the write named, else that read's sync mode, else its
+--                lastSyncMode (SB44), nil when none is known (all three).
+--                The levels module (syncbox/levels.lua, l:claim) then leaves
+--                that field out of the room session's write
 --   areas        optional, syncbox/areas.lua's: a:resolve(value) -> id, name
 --                | nil, Last Action's text for an Area value the box's list
 --                does not name ("area:<id>" from its CUSTOM_SELECT list,
@@ -160,12 +159,14 @@
 --   - C4:PersistSetValue takes a table [verified: 26.5_persistence/
 --     _4-PersistSetValue.md].
 --
--- Rules (design 5.3, 5.5; C1.9):
+-- Rules (design 5.5; C1.9; #603, docs/syncbox-levels-design.md 4.2):
 --   - Every variable is set before the event that reports its change; no
 --     event fires for a value that did not change, and none for a value
 --     never known before (the first read after an install or after an
 --     update from a build without programming is a baseline): a Director
 --     restart during a film never runs "Sync Started" programming again.
+--     The levels module's own write is no exception: the read that shows it
+--     sets INTENSITY and BRIGHTNESS and fires events 4 and 5 (4.3).
 --   - The commands write only `execution` through the queue, one q:set per
 --     command, so Apply Sync Settings is one PUT, the mode before the
 --     intensity (queue.body_of puts the intensity inside the mode's object,
@@ -173,15 +174,33 @@
 --     from the pending write (q:target) or the last read, never sent as the
 --     box's toggles: a resend must change nothing more (SB57), and a burst
 --     of Sync Brighter presses steps from the last value asked for.
---   - A command that starts a sync (or changes the sync mode) carries the
---     period's intensity and brightness, the fields the periods hold for a
---     manual change left out (design 5.3); a mode change while the
---     intensity is held carries the held intensity to the new mode (the
---     box keeps one intensity per mode, SB47).
---   - Set Intensity, Next Intensity, Set Brightness, Adjust Brightness and
---     Apply Sync Settings's own intensity and brightness are manual: the
---     periods hold them until the source changes or sync stops, both seen
---     here in the reads (any cause).
+--   - No command adds a level (#603 2.1, 4.2): Start Sync sends
+--     {"syncActive": true} only, Set Sync Mode {"mode": m} only, Apply Sync
+--     Settings exactly its parameters. The time-of-day periods, their holds
+--     and their releases are gone; the levels module writes full brightness
+--     and intensity once per room session, after the start lands.
+--   - Set Intensity, Next Intensity, Set Brightness, Adjust Brightness,
+--     Apply Sync Settings's own intensity and brightness, and the buttons
+--     that run them claim their field when their write lands (deps.claim),
+--     never at the press and never for a write that ends otherwise; Start,
+--     Stop, Toggle, Set Sync Mode and the rest claim nothing. The claim
+--     lasts until the room's next off edge, which is the levels module's.
+--   - What the box will be (effective, 4.2 "The first second"): the
+--     intensity of the effective mode (the target's sync mode, else the
+--     read's, else lastSyncMode) is the read's for that mode, then a
+--     waiting or unconfirmed mode object of that mode in q:target(), then a
+--     bare intensity over it (SB55). For a mode the target changes to, the
+--     read's is model.intensities[mode] (unknown without it, never the old
+--     mode's). A bare start from passthrough is taken to sync in the box's
+--     lastSyncMode; the box uses the selected input's (SB32), which the
+--     model does not carry, and the two agree once a sync has run on that
+--     input (SB5, SB39) [assumed otherwise]. So Next Intensity and the
+--     buttons pressed just after Room On step from the session's Intense
+--     and 200, not from the read before it.
+--   - Next Intensity and the Sync Intensity button step down (LD5, the
+--     owner's LQ1 of 2026-12-04): Intense, High, Moderate, Subtle, then
+--     Intense again; a value not known (no read, an unknown text, no object
+--     for the mode) gives Intense.
 --   - The box rests awake (#602, design 3.4, AQ2 of 2026-12-04): Power Save
 --     keeps its name, its place and its sort order, because commands must not
 --     be removed from a released driver [verified: SDK
@@ -325,8 +344,9 @@ programming.TEXT = {
 }
 
 local SYNC = { video = true, music = true, game = true }
-local INTENSITIES = { "subtle", "moderate", "high", "intense" }
 local RANK = { subtle = 1, moderate = 2, high = 3, intense = 4 }
+-- Next Intensity's order (#603 LD5): down, and round from Subtle to Intense.
+local STEP_DOWN = { intense = "high", high = "moderate", moderate = "subtle", subtle = "intense" }
 local MODE_WORDS = { video = "video", music = "music", game = "game" }
 local POWER = { on = true, powersave = true }
 
@@ -426,11 +446,6 @@ end
 function P:_queue()
 	local q = resolve(self.deps.queue)
 	return type(q) == "table" and type(q.set) == "function" and q or nil
-end
-
-function P:_periods()
-	local p = resolve(self.deps.periods)
-	return type(p) == "table" and p or nil
 end
 
 function P:_model()
@@ -657,16 +672,6 @@ function P:_fire(list, cause)
 	end
 end
 
-function P:_release(reason)
-	local periods = self:_periods()
-	if periods and type(periods.release) == "function" then
-		local ok, err = pcall(periods.release, periods, reason)
-		if not ok then
-			self.log.warn("programming: the periods' release failed: %s", tostring(err))
-		end
-	end
-end
-
 function P:_changed(names)
 	local f = self.deps.changed
 	if #names > 0 and type(f) == "function" then
@@ -677,8 +682,8 @@ function P:_changed(names)
 	end
 end
 
--- After the variables of one observe or online call: the store, the holds
--- released, the events, the callback.
+-- After the variables of one observe or online call: the store, the events,
+-- the callback. A read releases and claims nothing (#603: no holds).
 function P:_after(changes, names, area_changed, cause)
 	local stored = #names > 0 or area_changed
 	for _, c in pairs(changes) do
@@ -688,17 +693,6 @@ function P:_after(changes, names, area_changed, cause)
 	end
 	if stored then
 		self:_save()
-	end
-	local sync, input = changes.SYNC_ACTIVE, changes.HDMI_INPUT
-	-- While the Resume Guard holds an interruption (SYNC_INTERRUPTED 1), a stop
-	-- seen here is the honest end of a hold that ran out, and the guard may
-	-- still resume it: the hand-set holds stay until it resumes or releases
-	-- (design 7.6; interruption("released") and ("given_up") release them).
-	local interrupted = self.vars.SYNC_INTERRUPTED == "1"
-	if sync and sync.known and not sync.same and sync.to == "0" and not interrupted then
-		self:_release("stop")
-	elseif input and input.known and not input.same then
-		self:_release("source")
 	end
 	self:_fire(events_of(changes, area_changed, cause == "takeover", self.vars.SYNC_ACTIVE == "1"), cause)
 	self:_changed(names)
@@ -736,8 +730,8 @@ end
 local INTERRUPTION = {
 	interrupted = { value = "1", event = E.SYNC_INTERRUPTED },
 	resumed = { value = "0", event = E.SYNC_RESUMED },
-	given_up = { value = "0", event = E.SYNC_RESUME_GIVEN_UP, only_if_interrupted = true, final = true },
-	released = { value = "0", final = true },
+	given_up = { value = "0", event = E.SYNC_RESUME_GIVEN_UP, only_if_interrupted = true },
+	released = { value = "0" },
 }
 
 function P:interruption(kind)
@@ -755,11 +749,6 @@ function P:interruption(kind)
 			self.log.warn("programming: SetVariable SYNC_INTERRUPTED failed: %s", tostring(err))
 		end
 		names[1] = "SYNC_INTERRUPTED"
-	end
-	-- The guard let go with the view already honest (the hold ran out while the
-	-- variable was 1, which kept the holds): the stop is final now.
-	if k.final and self.vars.SYNC_ACTIVE == "0" then
-		self:_release("stop")
 	end
 	if k.event and (not k.only_if_interrupted or was == "1") then
 		self:_fire({ k.event }, "guard")
@@ -907,12 +896,19 @@ end
 
 -- Commands: what the box will be ------------------------------------------------------------
 
+-- The mode a bare intensity lands on: the sync mode, else lastSyncMode
+-- (SB44); the read's model.intensity is this mode's (syncbox/state.lua).
+local function intensity_mode(m)
+	return SYNC[m.mode] and m.mode or m.last_sync_mode
+end
+
 -- The box as it will be once the pending writes land (SB55's order over
 -- the last read): what a toggle, a cycle or a step starts from.
 local function effective(model, target)
 	local m = model or {}
 	local e = { syncing = m.syncing, mode = m.mode, power = m.power, intensity = m.intensity,
-		brightness = m.brightness, input = m.input, last_sync_mode = m.last_sync_mode }
+		brightness = m.brightness, input = m.input,
+		last_sync_mode = SYNC[m.last_sync_mode] and m.last_sync_mode or (SYNC[m.mode] and m.mode or nil) }
 	if m.mode == "powersave" then
 		e.power = "powersave"
 	end
@@ -939,6 +935,22 @@ local function effective(model, target)
 		end
 		e.syncing = false
 	end
+	if SYNC[e.mode] then
+		e.last_sync_mode = e.mode -- entering a sync mode sets lastSyncMode (SB5)
+	end
+	-- The intensity (#603, contract 4.2): the effective mode's own, as the box
+	-- applies one PUT (SB55): what the read shows for that mode, then its
+	-- waiting or unconfirmed mode object, then a bare intensity over it.
+	local mode = intensity_mode(e)
+	if mode ~= intensity_mode(m) then
+		-- a mode the target changes to: that mode's intensity in the read,
+		-- unknown without it (never the old mode's)
+		e.intensity = type(m.intensities) == "table" and m.intensities[mode] or nil
+	end
+	local object = mode and t[mode]
+	if type(object) == "table" and object.intensity ~= nil then
+		e.intensity = object.intensity
+	end
 	e.intensity = t.intensity or e.intensity
 	e.brightness = t.brightness or e.brightness
 	return e
@@ -952,73 +964,6 @@ function P:_effective()
 		target = ok and type(t) == "table" and t or nil
 	end
 	return effective(self:_model(), target), self:_model()
-end
-
-function P:_held(field)
-	local periods = self:_periods()
-	if periods and type(periods.held) == "function" then
-		local ok, held = pcall(periods.held, periods, field)
-		return ok and held == true
-	end
-	return false
-end
-
--- The period's intensity and brightness for a sync in `mode`, each nil
--- when held or not known.
-function P:_period_settings(mode)
-	local ok, s
-	if type(self.deps.period) == "function" then
-		ok, s = pcall(self.deps.period, mode)
-	else
-		local periods = self:_periods()
-		if periods and type(periods.settings_for) == "function" then
-			local current
-			if type(periods.current) == "function" then
-				local fine, cur = pcall(periods.current, periods)
-				current = fine and cur or nil
-			end
-			ok, s = pcall(periods.settings_for, periods, current, mode)
-		end
-	end
-	if not ok or type(s) ~= "table" then
-		if ok == false then
-			self.log.warn("programming: the period's settings could not be read: %s", tostring(s))
-		end
-		return nil, nil
-	end
-	local intensity = type(s.intensity) == "string" and s.intensity:lower() or nil
-	intensity = RANK[intensity] and intensity or nil
-	local brightness = num.int(s.brightness, 0, 200)
-	if self:_held("intensity") then
-		intensity = nil
-	end
-	if self:_held("brightness") then
-		brightness = nil
-	end
-	return intensity, brightness
-end
-
--- A write that starts a sync or changes its mode carries the period's
--- settings (design 5.3), or a held intensity over to the new mode.
-function P:_fill(fields, e)
-	local starting = e.syncing ~= true
-	if not starting and not SYNC[fields.mode] then
-		return
-	end
-	local mode = SYNC[fields.mode] and fields.mode or (SYNC[e.mode] and e.mode) or e.last_sync_mode or "video"
-	local intensity, brightness = self:_period_settings(mode)
-	if fields.intensity == nil then
-		if self:_held("intensity") then
-			if SYNC[fields.mode] and fields.mode ~= e.mode and RANK[e.intensity] then
-				fields.intensity = e.intensity
-			end
-		else
-			fields.intensity = intensity
-		end
-	end
-	if starting and fields.brightness == nil then
-		fields.brightness = brightness
-	end
 end
 
 -- Commands: the writes ---------------------------------------------------------------------
@@ -1058,17 +1003,54 @@ function P:_failed(kind, why, detail, fields, tag)
 	self:_say(t.no .. ": " .. words)
 end
 
--- One q:set for a command: `holds` the fields the periods now hold, `ok`
--- Last Action's text once a read shows the write.
-function P:_write(kind, command, fields, ok_text, holds)
+-- The mode an intensity write landed on (#603, contract 4.2): the one it
+-- named, else the landing read's sync mode, else its lastSyncMode (SB44,
+-- LF3); nil when none is known (the levels module then takes all three).
+local function landed_mode(fields, model)
+	if SYNC[fields.mode] then
+		return fields.mode
+	end
+	local m = type(model) == "table" and model or {}
+	if SYNC[m.mode] then
+		return m.mode
+	end
+	return SYNC[m.last_sync_mode] and m.last_sync_mode or nil
+end
+
+-- A level write of Control4's landed: each field in `claims` is claimed for
+-- the room session (deps.claim), with the read that showed it, else
+-- Control4's view when the queue gave none.
+function P:_claim(claims, fields, model)
+	local f = self.deps.claim
+	if type(f) ~= "function" or type(claims) ~= "table" or #claims == 0 then
+		return
+	end
+	if type(model) ~= "table" then
+		model = self:_model()
+	end
+	for _, field in ipairs(claims) do
+		local mode = field == "intensity" and landed_mode(fields, model) or nil
+		local ok, err = pcall(f, field, mode)
+		if ok then
+			self.log.debug("programming: %s%s claimed for this room session", field, mode and (" (" .. mode .. ")") or "")
+		else
+			self.log.warn("programming: the %s claim could not be told: %s", field, tostring(err))
+		end
+	end
+end
+
+-- One q:set for a command: `claims` the level fields it claims when it
+-- lands (#603), `ok` Last Action's text once a read shows the write.
+function P:_write(kind, command, fields, ok_text, claims)
 	local q = self:_queue()
 	if not q then
 		self:_say(programming.TEXT[kind].no .. ": " .. programming.TEXT.NOT_READY)
 		return false, "not ready"
 	end
 	local tag = { kind = "programming", command = command, write = kind }
-	local fine, set_ok, why = pcall(q.set, q, fields, tag, function(_, ok, _, why2, detail)
+	local fine, set_ok, why = pcall(q.set, q, fields, tag, function(_, ok, model, why2, detail)
 		if ok then
+			self:_claim(claims, fields, model)
 			self:_say(ok_text)
 		else
 			self:_failed(kind, why2, detail, fields, tag)
@@ -1084,29 +1066,9 @@ function P:_write(kind, command, fields, ok_text, holds)
 		self:_say(programming.TEXT[kind].no .. ": " .. tostring(reason))
 		return false, reason
 	end
-	for _, field in ipairs(holds or {}) do
-		self:manual(field)
-	end
 	if starts_sync(fields) or fields.hdmiActive == true then
 		self:_started(command)
 	end
-	return true
-end
-
-function P:manual(field)
-	if field ~= "intensity" and field ~= "brightness" then
-		return false
-	end
-	local periods = self:_periods()
-	if not periods or type(periods.hold) ~= "function" then
-		return false
-	end
-	local ok, err = pcall(periods.hold, periods, field)
-	if not ok then
-		self.log.warn("programming: the periods' hold failed: %s", tostring(err))
-		return false
-	end
-	self.log.debug("programming: %s held until the source changes or sync stops", field)
 	return true
 end
 
@@ -1227,17 +1189,13 @@ end
 
 local C = {}
 
+-- #603 (contract 4.2): a start is {"syncActive": true} only; the levels
+-- module writes the session's levels once the start lands.
 function C.start_sync(self, command)
-	local e = self:_effective()
-	local fields = { syncActive = true }
-	self:_fill(fields, e)
-	return self:_write("start", command, fields, programming.TEXT.start.ok)
+	return self:_write("start", command, { syncActive = true }, programming.TEXT.start.ok)
 end
 
 function C.stop_sync(self, command)
-	-- A sync stopped by command ends the manual holds at once, not at the next
-	-- read, so a Start Sync right after takes the period's values (#568).
-	self:_release("stop")
 	return self:_write("stop", command, { syncActive = false }, programming.TEXT.stop.ok)
 end
 
@@ -1255,9 +1213,8 @@ function C.set_sync_mode(self, command, params)
 		self:_say(bad(command, "Mode", "Video, Music or Game", params.Mode))
 		return false, "bad mode"
 	end
-	local fields = { mode = mode }
-	self:_fill(fields, (self:_effective()))
-	return self:_write("mode", command, fields, string.format(programming.TEXT.mode.ok, mode))
+	-- #603 (contract 4.2): the mode only; each mode keeps its own intensity.
+	return self:_write("mode", command, { mode = mode }, string.format(programming.TEXT.mode.ok, mode))
 end
 
 function C.set_intensity(self, command, params)
@@ -1270,9 +1227,11 @@ function C.set_intensity(self, command, params)
 		string.format(programming.TEXT.intensity.ok, intensity), { "intensity" })
 end
 
+-- LD5 (#603, the owner's LQ1): one step down, Intense after Subtle; Intense
+-- for a value not known.
 function C.next_intensity(self, command)
 	local e = self:_effective()
-	local intensity = INTENSITIES[(RANK[e.intensity] or 0) % #INTENSITIES + 1]
+	local intensity = STEP_DOWN[e.intensity] or "intense"
 	return self:_write("intensity", command, { intensity = intensity },
 		string.format(programming.TEXT.intensity.ok, intensity), { "intensity" })
 end
@@ -1313,8 +1272,8 @@ function C.set_entertainment_area(self, command, params)
 	return self:_write("area", command, { hueTarget = id }, string.format(programming.TEXT.area.ok, name))
 end
 
--- #602 (design 3.4, AQ2): refused. Nothing is sent and no hold is
--- released (nothing changed); Last Action says so, the log warns once a run.
+-- #602 (design 3.4, AQ2): refused. Nothing is sent, so it is no stop and no
+-- off edge (#603 LC42); Last Action says so, the log warns once a run.
 function C.power_save(self, command)
 	if not self.power_save_warned then
 		self.power_save_warned = true
@@ -1449,9 +1408,10 @@ function C.fix_sync_picture(self, command)
 	return true
 end
 
--- Apply Sync Settings: the given fields as one write (C1.6).
+-- Apply Sync Settings: the given fields as one write (C1.6), and the level
+-- fields it claims when it lands (#603).
 local function apply_fields(self, command, params)
-	local fields, holds, parts = {}, {}, {}
+	local fields, claims, parts = {}, {}, {}
 	if not leave(params.Mode) then
 		fields.mode = mode_param(params.Mode)
 		if not fields.mode then
@@ -1463,7 +1423,7 @@ local function apply_fields(self, command, params)
 		if not fields.intensity then
 			return nil, bad(command, "Intensity", "Leave, Subtle, Moderate, High or Intense", params.Intensity)
 		end
-		holds[#holds + 1] = "intensity"
+		claims[#claims + 1] = "intensity"
 	end
 	-- Brightness: Leave, or a negative number (a RANGED_INTEGER from -1
 	-- has no word for Leave), or 0 to 200.
@@ -1474,7 +1434,7 @@ local function apply_fields(self, command, params)
 			return nil, bad(command, "Brightness", "Leave or 0 to 200 %", b)
 		end
 		fields.brightness = n
-		holds[#holds + 1] = "brightness"
+		claims[#claims + 1] = "brightness"
 	end
 	local area_name
 	if not leave(params.Area) then
@@ -1496,21 +1456,19 @@ local function apply_fields(self, command, params)
 	elseif not leave(params.Start) then
 		return nil, bad(command, "Start", "Leave, Start or Stop", params.Start)
 	end
-	return fields, holds, parts, area_name
+	return fields, claims, parts, area_name
 end
 
+-- Exactly its parameters (#603, contract 4.2): a start adds no level.
 function C.apply_sync_settings(self, command, params)
-	local fields, holds, notes, area_name = apply_fields(self, command, params)
+	local fields, claims, notes, area_name = apply_fields(self, command, params)
 	if not fields then
-		self:_say(holds)
+		self:_say(claims)
 		return false, "bad parameter"
 	end
 	if next(fields) == nil then
 		self:_say(programming.TEXT.NOTHING)
 		return false, "nothing to apply"
-	end
-	if starts_sync(fields) then
-		self:_fill(fields, (self:_effective()))
 	end
 	local parts = {}
 	if fields.syncActive == false then
@@ -1533,7 +1491,7 @@ function C.apply_sync_settings(self, command, params)
 		parts[#parts + 1] = n
 	end
 	return self:_write("apply", command, fields,
-		string.format(programming.TEXT.apply.ok, table.concat(parts, ", ")), holds)
+		string.format(programming.TEXT.apply.ok, table.concat(parts, ", ")), claims)
 end
 
 -- The handler of each command by its key.

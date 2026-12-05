@@ -1,15 +1,16 @@
 -- syncbox/programming.lua (#568, docs/hdmi-sync-stage4-design.md §3,
--- contracts C1.6 to C1.9, design docs/hdmi-sync-design.md §5.3 and §5.5):
--- the commands as queue writes, the variables set before their events, no
--- event for a value that did not change (a restart, a first read), the
--- conditionals, the manual hold, the UI Buttons. The first parts drive the
--- module with a recording queue and a stand-in for agent B's
--- syncbox/periods.lua, and the fake runtime's C4:AddVariable, SetVariable,
--- FireEventByID and Persist calls; the last part runs it with the real
--- queue, client and poller against the Lua fake box
--- (tests/helpers/fake_syncbox.lua). Parameters are text, as Director sends
--- them. Placeholders only: box 10.0.2.150, id 0A1B2C3D4E5F, token
--- TEST-TOKEN-NOT-REAL.
+-- contracts C1.6 to C1.9, design docs/hdmi-sync-design.md §5.5; #603,
+-- docs/syncbox-levels-design.md 2.1, 4.2): the commands as queue writes, the
+-- variables set before their events, no event for a value that did not
+-- change (a restart, a first read), the conditionals, the UI Buttons, the
+-- level claims at a write's landing, and no levels added to a start or a
+-- mode change (the periods are gone). The first parts drive the module with
+-- a recording queue, a recorder for the levels module's claim, and the fake
+-- runtime's C4:AddVariable, SetVariable, FireEventByID and Persist calls; the
+-- last part runs it with the real queue, client and poller against the Lua
+-- fake box (tests/helpers/fake_syncbox.lua). Parameters are text, as
+-- Director sends them. Placeholders only: box 10.0.2.150, id 0A1B2C3D4E5F,
+-- token TEST-TOKEN-NOT-REAL.
 
 if not package.path:find("src/hue_syncbox/?.lua", 1, true) then
 	package.path = "src/hue_syncbox/?.lua;" .. package.path
@@ -20,20 +21,21 @@ local log = require("common.log")
 local F = require("fixtures.hue_syncbox")
 
 describe("syncbox/programming.lua (#568)", function()
-	local programming, state, c4, p, sq, periods, actions, current, busy
+	local programming, state, c4, p, sq, claims, actions, current, busy
 
 	local NAMES = { "SYNC_ACTIVE", "SYNC_MODE", "INTENSITY", "BRIGHTNESS", "HDMI_INPUT", "HDMI_INPUT_NAME",
 		"ENTERTAINMENT_AREA", "POWER", "ONLINE", "SYNC_INTERRUPTED", "SYNC_READY" }
 
 	-- The recording queue: every set kept; target() merges the sets not yet
-	-- ended, as the real queue's; finish(i, ok, why, detail) ends set i.
+	-- ended, as the real queue's; finish(i, ok, why, detail, model) ends set
+	-- i, `model` the read that showed it (the real queue's self.model).
 	local function stub_queue()
 		local s = { sets = {} }
-		function s:set(fields, tag, cb)
+		function s:set(fields, tag, cb, opts)
 			if self.refuse then
 				return false, self.refuse
 			end
-			self.sets[#self.sets + 1] = { fields = fields, tag = tag, cb = cb }
+			self.sets[#self.sets + 1] = { fields = fields, tag = tag, cb = cb, opts = opts }
 			return true
 		end
 		function s:target()
@@ -45,10 +47,12 @@ describe("syncbox/programming.lua (#568)", function()
 			end
 			return out
 		end
-		function s:finish(i, ok, why, detail)
+		function s:finish(i, ok, why, detail, model)
 			local entry = assert(self.sets[i], "no set " .. tostring(i))
 			entry.ended = true
-			entry.cb(entry.tag, ok, nil, why, detail)
+			if entry.cb then
+				entry.cb(entry.tag, ok, model, why, detail)
+			end
 		end
 		function s:last()
 			return self.sets[#self.sets] and self.sets[#self.sets].fields
@@ -56,23 +60,15 @@ describe("syncbox/programming.lua (#568)", function()
 		return s
 	end
 
-	-- Agent B's periods as stage 4 §4 names them: hold, release, current,
-	-- settings_for (and held, which this module asks when it is there).
-	local function stub_periods()
-		local s = { holds = {}, releases = {}, settings = { intensity = "Moderate", brightness = 90 } }
-		function s:hold(field)
-			self.holds[#self.holds + 1] = field
-			self.held_now = self.held_now or {}
-			self.held_now[field] = true
+	-- The levels module's session write as it waits in the queue (contract
+	-- 3.3): two entries, the mode objects and brightness 200, both `once`.
+	local function levels_waiting(modes)
+		local objects = {}
+		for _, mode in ipairs(modes or { "video", "game", "music" }) do
+			objects[mode] = { intensity = "intense" }
 		end
-		function s:release(reason) self.releases[#self.releases + 1] = reason; self.held_now = {} end
-		function s:held(field) return self.held_now ~= nil and self.held_now[field] == true end
-		function s:current() return "evening" end
-		function s:settings_for(period, mode)
-			self.asked = { period = period, mode = mode }
-			return self.settings
-		end
-		return s
+		sq:set({ brightness = 200 }, { kind = "levels", part = "brightness" }, nil, { once = true })
+		sq:set(objects, { kind = "levels", part = "intensity" }, nil, { once = true })
 	end
 
 	local function model_of(name, edit)
@@ -81,11 +77,19 @@ describe("syncbox/programming.lua (#568)", function()
 		return (state.from_api(raw))
 	end
 
+	-- The three modes' intensities of a fixture (model.intensities, contract
+	-- 9.2, agent B's state.lua), set here so this spec does not lean on it.
+	local function with_intensities(model, name)
+		local e = F.state[name].execution
+		model.intensities = { video = e.video.intensity, game = e.game.intensity, music = e.music.intensity }
+		return model
+	end
+
 	local function new_p(extra)
 		local deps = {
 			queue = sq,
 			model_now = function() return current end,
-			periods = periods,
+			claim = function(field, mode) claims[#claims + 1] = { field = field, mode = mode } end,
 			last_action = function(text) actions[#actions + 1] = text end,
 			on_busy = function(fields, tag) busy[#busy + 1] = { fields = fields, tag = tag }; return busy.handle end,
 			log = log,
@@ -137,7 +141,7 @@ describe("syncbox/programming.lua (#568)", function()
 		c4 = fake.install_c4()
 		for _, m in ipairs({ "syncbox.programming", "syncbox.state" }) do package.loaded[m] = nil end
 		programming, state = require("syncbox.programming"), require("syncbox.state")
-		sq, periods = stub_queue(), stub_periods()
+		sq, claims = stub_queue(), {}
 		actions, busy = {}, {}
 		current = model_of("HSB2")
 		p = new_p()
@@ -306,67 +310,37 @@ describe("syncbox/programming.lua (#568)", function()
 			end
 		end)
 
-		it("keeps the hand-set holds through the honest stop of a hold that ran out (K15, design 7.6)", function()
-			p = restarted(current)
-			p:manual("intensity")
-			p:interruption("interrupted")
-			local mark = #c4.calls
-			p:observe(stopped(), nil, "guard")
-			assert.same({ "SET SYNC_ACTIVE=0", "SET SYNC_MODE=off", "EVENT 2", "EVENT 3" }, trace(mark),
-				"Sync Stopped still fires when the view goes honest")
-			assert.same({}, periods.releases, "SYNC_INTERRUPTED is 1: the hold stays")
-			assert.equal("0", c4.variables.SYNC_ACTIVE.value)
-			-- the guard resumes: the box syncs again, the confirm clears the variable
-			p:observe(current, nil, "read")
-			p:interruption("resumed")
-			assert.same({}, periods.releases, "the hold survived the whole resync")
-		end)
+		it("still fires Sync Stopped when the view goes honest at the end of a hold that ran out (K15, design 7.6)",
+			function()
+				p = restarted(current)
+				p:interruption("interrupted")
+				local mark = #c4.calls
+				p:observe(stopped(), nil, "guard")
+				assert.same({ "SET SYNC_ACTIVE=0", "SET SYNC_MODE=off", "EVENT 2", "EVENT 3" }, trace(mark))
+				assert.equal("0", c4.variables.SYNC_ACTIVE.value)
+				-- the guard resumes: the box syncs again, the confirm clears the variable
+				mark = #c4.calls
+				p:observe(current, nil, "read")
+				p:interruption("resumed")
+				assert.same({ "SET SYNC_ACTIVE=1", "SET SYNC_MODE=video", "EVENT 1", "EVENT 3", "SET SYNC_INTERRUPTED=0",
+					"EVENT 14" }, trace(mark))
+			end)
 
-		it("releases the holds when the variable is 0, as before (a stop is a stop)", function()
-			p = restarted(current)
-			p:manual("brightness")
-			p:observe(stopped(), nil, "read")
-			assert.same({ "stop" }, periods.releases)
-		end)
-
-		it("still releases the holds for a new source, even while interrupted", function()
-			p = restarted(current)
-			p:interruption("interrupted")
-			p:observe(stopped(function(raw) raw.execution.hdmiSource = "input2" end), nil, "read")
-			assert.same({ "source" }, periods.releases)
-		end)
-
-		it("releases the holds when the guard lets go with the view already honest (released, given up)", function()
-			p = restarted(current)
-			p:manual("intensity")
-			p:interruption("interrupted")
-			p:observe(stopped(), nil, "guard")
-			assert.same({}, periods.releases)
-			p:interruption("released")
-			assert.same({ "stop" }, periods.releases, "SYNC_ACTIVE reads 0: the stop is final")
-			p:observe(current, nil, "read")
-			p:interruption("interrupted")
-			p:observe(stopped(), nil, "guard")
-			p:interruption("given_up")
-			assert.same({ "stop", "stop" }, periods.releases, "a give-up ends the holds too")
-		end)
-
-		it("keeps the holds when the guard lets go while the view still says syncing", function()
-			p = restarted(current)
-			p:manual("intensity")
-			p:interruption("interrupted")
-			p:interruption("released")
-			assert.same({}, periods.releases, "SYNC_ACTIVE reads 1: the next read's stop releases them as usual")
-			p:observe(stopped(), nil, "read")
-			assert.same({ "stop" }, periods.releases)
-		end)
-
-		it("releases nothing for resumed and interrupted", function()
-			p = restarted(model_of("HSB1"))
-			p:interruption("interrupted")
-			p:interruption("resumed")
-			assert.same({}, periods.releases)
-		end)
+		it("claims nothing and holds nothing through a resync, a stop, a new source or the guard letting go (#603)",
+			function()
+				p = restarted(current)
+				p:interruption("interrupted")
+				p:observe(stopped(), nil, "guard")
+				p:interruption("released")
+				p:observe(current, nil, "read")
+				p:interruption("interrupted")
+				p:observe(stopped(function(raw) raw.execution.hdmiSource = "input2" end), nil, "read")
+				p:interruption("given_up")
+				p:observe(stopped(), nil, "read")
+				assert.same({}, claims, "only Control4's level commands claim, at their landing (contract 4.2)")
+				assert.same({}, sq.sets, "a read or the guard's layer writes nothing")
+				assert.is_nil(p.manual, "the periods' manual hold is gone (contract 2.1)")
+			end)
 
 		describe("Toggle Sync reads the view (K16, design 7.1)", function()
 			local raw_model, view
@@ -421,7 +395,7 @@ describe("syncbox/programming.lua (#568)", function()
 			assert.equal("on", c4.variables.POWER.value)
 			assert.equal("1", c4.variables.ONLINE.value)
 			assert.is_table(c4.persist[programming.PERSIST_KEY], "the baseline is stored")
-			assert.same({}, periods.releases)
+			assert.same({}, claims)
 		end)
 
 		it("fires nothing after a restart during a film: the same read sets and fires nothing", function()
@@ -442,14 +416,13 @@ describe("syncbox/programming.lua (#568)", function()
 					"EVENT 1", "EVENT 3", "EVENT 4" }, trace(mark))
 			end)
 
-		it("fires Sync Stopped and Sync Mode Changed when sync stops, and releases the manual hold", function()
+		it("fires Sync Stopped and Sync Mode Changed when sync stops", function()
 			p = restarted(current)
 			local mark = #c4.calls
 			p:observe(model_of("HSB2", function(raw)
 				raw.execution.mode, raw.execution.syncActive = "passthrough", false
 			end))
 			assert.same({ "SET SYNC_ACTIVE=0", "SET SYNC_MODE=off", "EVENT 2", "EVENT 3" }, trace(mark))
-			assert.same({ "stop" }, periods.releases)
 		end)
 
 		it("fires Sync Stopped before Power Save, and Powered On before Sync Started", function()
@@ -475,14 +448,29 @@ describe("syncbox/programming.lua (#568)", function()
 			assert.same({ "SET INTENSITY=intense", "SET BRIGHTNESS=140", "EVENT 4", "EVENT 5" }, trace(mark))
 		end)
 
-		it("fires HDMI Input Changed from any cause, with the input's name set first, and releases the hold",
-			function()
-				p = restarted(current)
-				local mark = #c4.calls
-				p:observe(model_of("HSB2", function(raw) raw.execution.hdmiSource = "input2" end), nil, "read")
-				assert.same({ "SET HDMI_INPUT=2", "SET HDMI_INPUT_NAME=PlayStation", "EVENT 6" }, trace(mark))
-				assert.same({ "source" }, periods.releases)
-			end)
+		it("fires HDMI Input Changed from any cause, with the input's name set first", function()
+			p = restarted(current)
+			local mark = #c4.calls
+			p:observe(model_of("HSB2", function(raw) raw.execution.hdmiSource = "input2" end), nil, "read")
+			assert.same({ "SET HDMI_INPUT=2", "SET HDMI_INPUT_NAME=PlayStation", "EVENT 6" }, trace(mark))
+		end)
+
+		it("fires Intensity Changed and Brightness Changed once for the levels' own write (contract 4.3)", function()
+			p = restarted(current) -- HSB2: video at high, brightness 100
+			local mark = #c4.calls
+			p:observe(model_of("HSB2", function(raw)
+				raw.execution.video.intensity, raw.execution.game.intensity = "intense", "intense"
+				raw.execution.music.intensity, raw.execution.brightness = "intense", 200
+			end), nil, "read")
+			assert.same({ "SET INTENSITY=intense", "SET BRIGHTNESS=200", "EVENT 4", "EVENT 5" }, trace(mark),
+				"never suppressed for the driver's own write")
+			mark = #c4.calls
+			p:observe(model_of("HSB2", function(raw)
+				raw.execution.video.intensity, raw.execution.brightness = "intense", 200
+				raw.execution.mode, raw.execution.lastSyncMode = "game", "game"
+			end), nil, "read")
+			assert.same({ "SET SYNC_MODE=game", "EVENT 3" }, trace(mark), "game already at intense: no event 4")
+		end)
 
 		it("sets HDMI_INPUT_NAME without an event when only the input's name changes", function()
 			p = restarted(current)
@@ -589,51 +577,42 @@ describe("syncbox/programming.lua (#568)", function()
 			p:init()
 		end)
 
-		it("Start Sync: syncActive with the period's intensity and brightness (design 5.3)", function()
+		it("Start Sync sends syncActive only: no level is added to a start (#603, contract 4.2)", function()
 			assert.is_true(p:command("Start Sync", {}))
-			assert.same({ syncActive = true, intensity = "moderate", brightness = 90 }, sq:last())
-			assert.same({ period = "evening", mode = "music" }, periods.asked)
-			assert.same({}, periods.holds, "starting is no manual adjustment")
-		end)
-
-		it("Stop Sync ends the manual holds at once, so a Start right after takes the period's values; Power Save "
-			.. "changes nothing (#602)", function()
-				periods.held_now = { brightness = true }
-				p:command("Stop Sync", {})
-				assert.same({ "stop" }, periods.releases)
-				p:command("Start Sync", {})
-				assert.same({ syncActive = true, intensity = "moderate", brightness = 90 }, sq:last())
-				p:command("Power Save", {})
-				assert.same({ "stop" }, periods.releases, "refused: nothing stopped, nothing released")
-			end)
-
-		it("Start Sync leaves out what the periods hold", function()
-			periods.held_now = { brightness = true }
-			p:command("Start Sync", {})
-			assert.same({ syncActive = true, intensity = "moderate" }, sq:last())
-		end)
-
-		it("Start Sync takes the driver's own period function when it is given", function()
-			p = new_p({ period = function(mode) return { intensity = "intense", brightness = "70", mode = mode } end })
-			p:command("Start Sync")
-			assert.same({ syncActive = true, intensity = "intense", brightness = 70 }, sq:last())
-		end)
-
-		it("Start Sync while syncing sends only syncActive", function()
+			assert.same({ syncActive = true }, sq:last())
+			assert.same({ kind = "programming", command = "Start Sync", write = "start" }, sq.sets[1].tag)
+			assert.is_nil(sq.sets[1].opts, "a Control4 write, not a once entry")
 			current = model_of("HSB2")
 			p:command("Start Sync", {})
-			assert.same({ syncActive = true }, sq:last())
-		end)
-
-		it("Start Sync without periods sends only syncActive", function()
-			p = new_p({ periods = false })
+			assert.same({ syncActive = true }, sq:last(), "while syncing too")
+			current = model_of("HSB3")
 			p:command("Start Sync", {})
-			assert.same({ syncActive = true }, sq:last())
+			assert.same({ syncActive = true }, sq:last(), "from power save too (syncActive wakes the box, SB32)")
 		end)
 
-		it("Stop Sync", function()
+		it("Start Sync ignores what an old driver still passes as the periods (contract 2.1)", function()
+			local asked = {}
+			local old = setmetatable({}, { __index = function(_, k)
+				return function() asked[#asked + 1] = k; return { intensity = "subtle", brightness = 70 } end
+			end })
+			p = new_p({ periods = old, period = function() asked[#asked + 1] = "period"; return { intensity = "subtle" } end })
+			p:command("Start Sync", {})
+			p:command("Set Intensity", { Intensity = "High" })
+			p:command("Stop Sync", {})
+			sq:finish(2, true, nil, nil, model_of("HSB2"))
+			p:observe(model_of("HSB2", function(raw) raw.execution.mode, raw.execution.syncActive = "passthrough", false end))
+			assert.same({}, asked, "nothing asks a period, holds or releases")
+			assert.same({ { syncActive = true }, { intensity = "high" }, { syncActive = false } },
+				{ sq.sets[1].fields, sq.sets[2].fields, sq.sets[3].fields })
+		end)
+
+		it("Stop Sync sends syncActive false and claims nothing; Power Save changes nothing (#602)", function()
 			p:command("Stop Sync", {})
 			assert.same({ syncActive = false }, sq:last())
+			sq:finish(1, true, nil, nil, model_of("HSB1"))
+			p:command("Power Save", {})
+			assert.equal(1, #sq.sets, "refused: nothing sent")
+			assert.same({}, claims)
 		end)
 
 		it("Toggle Sync starts from passthrough, stops while syncing, and counts a start not yet read", function()
@@ -653,22 +632,15 @@ describe("syncbox/programming.lua (#568)", function()
 			assert.is_true(sq:last().syncActive)
 		end)
 
-		it("Set Sync Mode: the mode, and the period's settings when it starts the sync", function()
+		it("Set Sync Mode sends the mode only, whether it starts the sync or changes its mode (contract 4.2)", function()
 			p:command("Set Sync Mode", { Mode = "Game" })
-			assert.same({ mode = "game", intensity = "moderate", brightness = 90 }, sq:last())
-			assert.same("game", periods.asked.mode)
-		end)
-
-		it("Set Sync Mode while syncing carries the period's intensity, or the held one, to the new mode", function()
-			current = model_of("HSB2")
-			p:command("Set Sync Mode", { Mode = "game" })
-			assert.same({ mode = "game", intensity = "moderate" }, sq:last())
-			periods.held_now = { intensity = true }
+			assert.same({ mode = "game" }, sq:last())
+			current = model_of("HSB2") -- syncing video at high
 			p:command("Set Sync Mode", { Mode = "music" })
-			assert.same({ mode = "music", intensity = "moderate" }, sq:last(), "the pending write's intensity")
-			sq.sets = {}
-			p:command("Set Sync Mode", { Mode = "music" })
-			assert.same({ mode = "music", intensity = "high" }, sq:last(), "the read's (video at high)")
+			assert.same({ mode = "music" }, sq:last(), "no intensity carried to the new mode: each mode keeps its own")
+			sq:finish(1, true, nil, nil, model_of("HSB1"))
+			sq:finish(2, true, nil, nil, current)
+			assert.same({}, claims, "a mode change claims nothing")
 		end)
 
 		it("Set Sync Mode refuses a mode it does not know, in Last Action", function()
@@ -677,23 +649,49 @@ describe("syncbox/programming.lua (#568)", function()
 			assert.same({ "Set Sync Mode not done: Mode must be Video, Music or Game, not Ambient" }, actions)
 		end)
 
-		it("Set Intensity: the intensity on its own, held", function()
+		it("Set Intensity: the intensity on its own, any of the four levels", function()
 			p:command("Set Intensity", { Intensity = "Intense" })
 			assert.same({ intensity = "intense" }, sq:last())
-			assert.same({ "intensity" }, periods.holds)
+			for _, level in ipairs({ "Subtle", "moderate", "HIGH" }) do
+				assert.is_true(p:command("Set Intensity", { Intensity = level }))
+			end
+			assert.equal("high", sq:last().intensity)
 			assert.is_false(p:command("Set Intensity", { Intensity = "Max" }))
-			assert.equal(1, #sq.sets)
+			assert.equal(4, #sq.sets)
+			assert.same({}, claims, "nothing claimed before a write lands")
 		end)
 
-		it("Next Intensity steps Subtle, Moderate, High, Intense, Subtle from the last value asked for", function()
-			current = model_of("HSB2") -- video at high
-			local seen = {}
-			for _ = 1, 5 do
+		it("Next Intensity steps down Intense, High, Moderate, Subtle, Intense from the last value asked for (LD5)",
+			function()
+				current = model_of("HSB2") -- video at high
+				local seen = {}
+				for _ = 1, 5 do
+					p:command("Next Intensity")
+					seen[#seen + 1] = sq:last().intensity
+				end
+				assert.same({ "moderate", "subtle", "intense", "high", "moderate" }, seen)
+			end)
+
+		it("Next Intensity steps down from each value, and gives Intense from none or one not known (LD5)", function()
+			local cases = { intense = "high", high = "moderate", moderate = "subtle", subtle = "intense" }
+			for from, to in pairs(cases) do
+				sq.sets = {}
+				current = model_of("HSB2", function(raw) raw.execution.video.intensity = from end)
 				p:command("Next Intensity")
-				seen[#seen + 1] = sq:last().intensity
+				assert.equal(to, sq:last().intensity, from)
 			end
-			assert.same({ "intense", "subtle", "moderate", "high", "intense" }, seen)
-			assert.same({ "intensity", "intensity", "intensity", "intensity", "intensity" }, periods.holds)
+			sq.sets = {}
+			current = nil
+			p:command("Next Intensity")
+			assert.equal("intense", sq:last().intensity, "no read yet")
+			sq.sets = {}
+			current = model_of("HSB2", function(raw) raw.execution.video.intensity = "dazzling" end)
+			p:command("Next Intensity")
+			assert.equal("intense", sq:last().intensity, "a text not known")
+			sq.sets = {}
+			current = model_of("HSB2", function(raw) raw.execution.video = nil end)
+			p:command("Next Intensity")
+			assert.equal("intense", sq:last().intensity, "the read has no object for the mode")
 		end)
 
 		it("Set Brightness takes 0 to 200 and refuses the rest", function()
@@ -701,7 +699,6 @@ describe("syncbox/programming.lua (#568)", function()
 			assert.same({ brightness = 0 }, sq:last())
 			p:command("Set Brightness", { Brightness = "200" })
 			assert.same({ brightness = 200 }, sq:last())
-			assert.same({ "brightness", "brightness" }, periods.holds)
 			for _, bad in ipairs({ "201", "-1", "12.5", "bright", "" }) do
 				assert.is_false(p:command("Set Brightness", { Brightness = bad }))
 			end
@@ -785,14 +782,15 @@ describe("syncbox/programming.lua (#568)", function()
 				Area = "Office", Start = "Start" }))
 			assert.equal(1, #sq.sets)
 			assert.same({ mode = "video", intensity = "high", brightness = 150, hueTarget = F.AREA.office }, sq:last())
-			assert.same({ "intensity", "brightness" }, periods.holds)
+			assert.same({}, claims, "claimed at the landing, not at the press")
 		end)
 
 		it("Apply Sync Settings leaves each field given as Leave (or empty, or a negative brightness)", function()
 			p:command("Apply Sync Settings", { Mode = "Leave", Intensity = "Leave", Brightness = "-1", Area = "Leave",
 				Start = "Start" })
-			assert.same({ syncActive = true, intensity = "moderate", brightness = 90 }, sq:last(),
-				"a start carries the period's settings")
+			assert.same({ syncActive = true }, sq:last(), "exactly its parameters: a start adds no level (contract 4.2)")
+			p:command("Apply Sync Settings", { Mode = "Music" })
+			assert.same({ mode = "music" }, sq:last(), "a mode alone adds no level either")
 			p:command("Apply Sync Settings", { Intensity = "Subtle", Start = "Leave" })
 			assert.same({ intensity = "subtle" }, sq:last())
 			p:command("Apply Sync Settings", { Brightness = "60 %" })
@@ -858,8 +856,10 @@ describe("syncbox/programming.lua (#568)", function()
 		it("says what the queue refused", function()
 			sq.refuse = "the queue does not take hueTarget=x"
 			assert.is_false(p:command("Stop Sync"))
-			assert.same({ "Not stopped: the queue does not take hueTarget=x" }, actions)
-			assert.same({}, periods.holds)
+			assert.is_false(p:command("Set Brightness", { Brightness = "50" }))
+			assert.same({ "Not stopped: the queue does not take hueTarget=x",
+				"Brightness not changed: the queue does not take hueTarget=x" }, actions)
+			assert.same({}, claims, "a write the queue refused claims nothing")
 		end)
 
 		describe("outcomes in Last Action", function()
@@ -965,7 +965,7 @@ describe("syncbox/programming.lua (#568)", function()
 			end
 			assert.equal(1, warn_lines, "logged once a run at warning level")
 			assert.same({}, started, "no start-type intent")
-			assert.same({}, periods.releases)
+			assert.same({}, claims)
 			p = new_p()
 			p:command("Power Save")
 			assert.equal("Not done: the sync box stays awake; the driver no longer lets it rest in power save (#602)",
@@ -1185,9 +1185,20 @@ describe("syncbox/programming.lua (#568)", function()
 			p:button("Sync Dimmer")
 			assert.same({ brightness = 90 }, sq:last())
 			p:button("Sync Intensity")
-			assert.same({ intensity = "intense" }, sq:last())
+			assert.same({ intensity = "moderate" }, sq:last(), "down from the read's High (LD5)")
 			assert.is_false(p:button("Sync Louder"))
 		end)
+
+		it("right after Room On, Sync Intensity steps from the session's Intense and Sync Brighter stays at 200 "
+			.. "(LC14, contract 4.2)", function()
+				levels_waiting()
+				p:button("Sync Intensity")
+				assert.same({ intensity = "high" }, sq:last(), "the one behind Intense, not one from the read's High")
+				p:button("Sync Brighter")
+				assert.same({ brightness = 200 }, sq:last(), "Adjust Brightness clamps at 200")
+				p:button("Sync Dimmer")
+				assert.same({ brightness = 190 }, sq:last())
+			end)
 
 		it("Brighter stops at 200 and Dimmer at 0", function()
 			current = model_of("HSB2", function(raw) raw.execution.brightness = 195 end)
@@ -1300,15 +1311,181 @@ describe("syncbox/programming.lua (#568)", function()
 		end)
 	end)
 
-	describe("manual changes (design 5.3)", function()
-		it("holds intensity and brightness only", function()
-			assert.is_true(p:manual("intensity"))
-			assert.is_true(p:manual("brightness"))
-			assert.is_false(p:manual("mode"))
-			assert.same({ "intensity", "brightness" }, periods.holds)
-			p = new_p({ periods = nil })
-			p.deps.periods = nil
-			assert.is_false(p:manual("intensity"))
+	-- #603 (docs/syncbox-levels-design.md 4.2, LC12, LC13, LC40): Control4's
+	-- own level commands claim their field for the room session when their
+	-- write lands, so the levels module leaves it out of the session write.
+	describe("level claims at a write's landing (#603, contract 4.2)", function()
+		local passthrough, syncing_game
+
+		before_each(function()
+			current = model_of("HSB1") -- passthrough, last sync mode music
+			passthrough = model_of("HSB1")
+			syncing_game = model_of("HSB1", function(raw)
+				raw.execution.mode, raw.execution.syncActive, raw.execution.lastSyncMode = "game", true, "game"
+			end)
+			p:init()
+		end)
+
+		it("Set Intensity claims the read's sync mode, else its lastSyncMode, else all three (nil)", function()
+			p:command("Set Intensity", { Intensity = "High" })
+			p:command("Set Intensity", { Intensity = "Subtle" })
+			p:command("Set Intensity", { Intensity = "Moderate" })
+			assert.same({}, claims)
+			sq:finish(1, true, nil, nil, syncing_game)
+			assert.same({ { field = "intensity", mode = "game" } }, claims, "the mode the box changed")
+			sq:finish(2, true, nil, nil, passthrough)
+			assert.same({ field = "intensity", mode = "music" }, claims[2], "not syncing: lastSyncMode's (LF3)")
+			sq:finish(3, true, nil, nil, model_of("HSB1", function(raw) raw.execution.lastSyncMode = nil end))
+			assert.same({ field = "intensity" }, claims[3], "no mode known: nil, the levels module takes all three")
+			assert.equal(3, #claims)
+		end)
+
+		it("Next Intensity and the Sync Intensity button claim the same way", function()
+			current = syncing_game
+			p:command("Next Intensity")
+			p:button("Sync Intensity")
+			sq:finish(1, true, nil, nil, syncing_game)
+			sq:finish(2, true, nil, nil, syncing_game)
+			assert.same({ { field = "intensity", mode = "game" }, { field = "intensity", mode = "game" } }, claims)
+		end)
+
+		it("Set Brightness, Adjust Brightness and the Brighter and Dimmer buttons claim brightness, with no mode",
+			function()
+				p:command("Set Brightness", { Brightness = "150" })
+				p:command("Adjust Brightness", { Step = "-20" })
+				p:button("Sync Brighter")
+				p:button("Sync Dimmer")
+				for i = 1, 4 do
+					sq:finish(i, true, nil, nil, syncing_game)
+				end
+				assert.same({ { field = "brightness" }, { field = "brightness" }, { field = "brightness" },
+					{ field = "brightness" } }, claims)
+			end)
+
+		it("Apply Sync Settings claims what it sets, the intensity on the mode it names", function()
+			p:command("Apply Sync Settings", { Mode = "Video", Intensity = "High", Brightness = "150", Start = "Start" })
+			sq:finish(1, true, nil, nil, syncing_game)
+			assert.same({ { field = "intensity", mode = "video" }, { field = "brightness" } }, claims,
+				"the write's own mode first, whatever the read shows")
+			claims = {}
+			p:command("Apply Sync Settings", { Intensity = "Subtle", Start = "Start" })
+			sq:finish(2, true, nil, nil, syncing_game)
+			assert.same({ { field = "intensity", mode = "game" } }, claims, "a start's intensity lands on its mode")
+			claims = {}
+			p:command("Apply Sync Settings", { Mode = "Game", Intensity = "Subtle", Start = "Stop" })
+			sq:finish(3, true, nil, nil, passthrough)
+			assert.same({ { field = "intensity", mode = "music" } }, claims,
+				"Stop leaves the mode out, so the intensity is lastSyncMode's")
+			claims = {}
+			p:command("Apply Sync Settings", { Brightness = "60" })
+			sq:finish(4, true, nil, nil, passthrough)
+			assert.same({ { field = "brightness" } }, claims)
+		end)
+
+		it("claims nothing for Start, Stop, Toggle, Set Sync Mode, the area, Wake, the input, or a start with no level",
+			function()
+				p:command("Start Sync")
+				p:command("Stop Sync")
+				p:command("Toggle Sync")
+				p:command("Set Sync Mode", { Mode = "Video" })
+				p:command("Set Entertainment Area", { Area = "Office" })
+				p:command("Wake")
+				p:command("Select HDMI Input", { Input = "HDMI 1" })
+				p:command("Apply Sync Settings", { Mode = "Game", Start = "Start" })
+				p:button("Hue Sync")
+				for i = 1, #sq.sets do
+					sq:finish(i, true, nil, nil, syncing_game)
+				end
+				assert.equal(9, #sq.sets)
+				assert.same({}, claims)
+			end)
+
+		it("claims nothing when the write ends otherwise: superseded, cancelled, busy, not landed, refused, not sent",
+			function()
+				local ends = { { "superseded" }, { "cancelled" }, { "busy" }, { "not landed" }, { "refused", "code 15" },
+					{ "not sent", "not paired" } }
+				for i, e in ipairs(ends) do
+					p:command("Set Intensity", { Intensity = "High" })
+					p:command("Set Brightness", { Brightness = "120" })
+					sq:finish(2 * i - 1, false, e[1], e[2], syncing_game)
+					sq:finish(2 * i, false, e[1], e[2], syncing_game)
+				end
+				assert.same({}, claims)
+			end)
+
+		it("falls back to Control4's view when the queue gives no read with the outcome", function()
+			current = syncing_game
+			p:command("Set Intensity", { Intensity = "Intense" })
+			sq:finish(1, true)
+			assert.same({ { field = "intensity", mode = "game" } }, claims)
+		end)
+
+		it("says the write landed even when the claim fails, and works with no claim dependency", function()
+			local warned = {}
+			log.sink = function(line) if line:find("[WARN]", 1, true) then warned[#warned + 1] = line end end
+			p = new_p({ claim = function() error("boom") end })
+			p:command("Set Brightness", { Brightness = "80" })
+			sq:finish(1, true, nil, nil, passthrough)
+			assert.same({ "Brightness 80 %" }, actions)
+			assert.equal(1, #warned)
+			p = new_p({ claim = false })
+			p:command("Set Brightness", { Brightness = "90" })
+			sq:finish(2, true, nil, nil, passthrough)
+			assert.same({ "Brightness 80 %", "Brightness 90 %" }, actions)
+		end)
+	end)
+
+	-- #603 (contract 4.2, "The first second"): the box as it will be, mode
+	-- objects in the queue's target and the read's intensities per mode.
+	describe("what the box will be (effective, contract 4.2)", function()
+		it("takes the effective mode's object from the target, a bare intensity over it", function()
+			local m = model_of("HSB2") -- video at high
+			assert.equal("high", programming.effective(m, {}).intensity)
+			assert.equal("intense", programming.effective(m, { video = { intensity = "intense" } }).intensity)
+			assert.equal("high", programming.effective(m, { game = { intensity = "subtle" } }).intensity,
+				"another mode's object changes no current intensity")
+			assert.equal("subtle", programming.effective(m, { video = { intensity = "intense" }, intensity = "subtle" })
+				.intensity, "the box applies a bare intensity after the mode objects (SB55)")
+		end)
+
+		it("for a mode the target changes to: the read's intensities of that mode, then its object", function()
+			local m = with_intensities(model_of("HSB2"), "HSB2") -- video high, game intense, music moderate
+			assert.equal("moderate", programming.effective(m, { mode = "music" }).intensity)
+			assert.equal("subtle", programming.effective(m, { mode = "music", music = { intensity = "subtle" } })
+				.intensity)
+			assert.equal("high", programming.effective(m, { mode = "music", intensity = "high" }).intensity)
+			local e = programming.effective(m, { mode = "game" })
+			assert.same({ "game", true, "intense", "game" }, { e.mode, e.syncing, e.intensity, e.last_sync_mode },
+				"SB5: entering a mode sets lastSyncMode")
+			m.intensities = nil
+			assert.is_nil(programming.effective(m, { mode = "music" }).intensity,
+				"not known: never the old mode's (Next Intensity then gives Intense)")
+		end)
+
+		it("a start from passthrough is lastSyncMode's; a stop keeps the stopped mode's", function()
+			local m = with_intensities(model_of("HSB1"), "HSB1") -- passthrough, last music (subtle)
+			assert.equal("subtle", programming.effective(m, { syncActive = true }).intensity)
+			assert.equal("intense", programming.effective(m, { syncActive = true, music = { intensity = "intense" },
+				video = { intensity = "high" } }).intensity)
+			local s = model_of("HSB2")
+			assert.equal("intense", programming.effective(s, { syncActive = false, video = { intensity = "intense" } })
+				.intensity)
+		end)
+
+		it("Next Intensity steps from a waiting levels write for the current mode only (contract 3.6)", function()
+			current = model_of("HSB2")
+			p:init()
+			levels_waiting({ "game", "music" }) -- a dealer's macro claimed video
+			p:command("Next Intensity")
+			assert.same({ intensity = "moderate" }, sq:last(), "video kept its High: one step down from it")
+		end)
+
+		it("Set Sync Mode then Next Intensity steps from the new mode's own intensity", function()
+			current = with_intensities(model_of("HSB2"), "HSB2")
+			p:init()
+			p:command("Set Sync Mode", { Mode = "Music" })
+			p:command("Next Intensity")
+			assert.same({ intensity = "subtle" }, sq:last(), "music at moderate, not video's high")
 		end)
 	end)
 
@@ -1356,9 +1533,40 @@ describe("syncbox/programming.lua (#568)", function()
 			assert.equal("game", h:value("execution.mode"))
 			assert.equal("intense", h:value("execution.game.intensity"))
 			assert.same({ "Sync settings applied: game, intense, brightness 150 %, on Office" }, actions)
+			assert.same({ { field = "intensity", mode = "game" }, { field = "brightness" } }, claims)
 			assert.same({ 1, 3, 4, 5, 7 }, c4.events_fired)
 			assert.equal("1", c4.variables.SYNC_ACTIVE.value)
 			assert.equal("Office", c4.variables.ENTERTAINMENT_AREA.value)
+		end)
+
+		it("Start Sync is one PUT of syncActive alone, and the box keeps its own levels (#603)", function()
+			rig("HSB1") -- passthrough on HDMI 2, brightness 120
+			local before = #puts()
+			p:command("Start Sync")
+			c4.advance(queue.COALESCE_MS)
+			assert.equal(before + 1, #puts())
+			assert.same({ syncActive = true }, puts()[#puts()].json)
+			c4.advance(1000)
+			local mode = h:value("execution.mode") -- the input's lastSyncMode (SB32)
+			assert.is_true(mode == "video" or mode == "music" or mode == "game", tostring(mode))
+			for _, m in ipairs({ "video", "game", "music" }) do
+				assert.equal(F.state.HSB1.execution[m].intensity, h:value("execution." .. m .. ".intensity"), m)
+			end
+			assert.equal(120, h:value("execution.brightness"))
+			assert.same({ "Syncing" }, actions)
+			assert.same({}, claims)
+		end)
+
+		it("Set Intensity claims the mode the box changed, at the read that shows it (contract 4.2)", function()
+			rig("HSB2") -- syncing video at high
+			p:command("Set Intensity", { Intensity = "Subtle" })
+			c4.advance(queue.COALESCE_MS)
+			assert.same({ intensity = "subtle" }, puts()[#puts()].json)
+			assert.same({}, claims, "not at the press")
+			c4.advance(1000)
+			assert.equal("subtle", h:value("execution.video.intensity"))
+			assert.same({ { field = "intensity", mode = "video" } }, claims)
+			assert.same({ "Intensity subtle" }, actions)
 		end)
 
 		it("three Sync Brighter presses become one PUT of the last value", function()

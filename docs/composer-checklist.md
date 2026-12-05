@@ -2479,6 +2479,120 @@ put-back of the box's own settings it starts is covered by the fakes.
      Switching**.
      - **Done:** open.
 
+## W. 2.0 beta 8: full levels once per room session (#603)
+
+Written on 2026-12-05 from the contract
+([`syncbox-levels-design.md`](syncbox-levels-design.md) §2.2, §3.2 to §3.5,
+§4.2 to §4.4, and LM4, LM5 and LM6 of §7), before the build; check every
+quoted text against the first build that brings it and paste what differs.
+The owner's manual says the same in prose: the Hue Sync Box device's
+Documentation tab, section 7 ("Intensity and brightness"), and sections 9
+and 10 for Next Intensity's new order. The time-of-day periods are gone:
+each time the room turns on, the box gets brightness 200 % and the
+intensity Intense in video, game and music, once, and a change made after
+that stays until the room turns off. Ten properties removed and two command
+descriptions changed only: no `<capabilities>` change, so no controller
+reboot [assumed, LM4: step 192 settles it]. The Windows session reads
+Composer and the Lua output (standing approval: no need to ask); the owner
+turns the room on and off, presses the Sync Intensity button, uses the Hue
+Sync app and says what the box shows there. None of these steps blocks the
+beta. Each takes under a minute; do them one at a time.
+
+Setup: the bedroom's Hue Sync Box device, as for sections U and V. `Debug
+Mode` On on the box device **before** the install, so that step 192 sees
+the lines of the driver's start, and Off at the end (step 200). The Sync
+Intensity button on one of the bedroom's menus in Navigator (the manual's
+section 9); without it, the box device's **Next Intensity** command, run
+from Programming, stands in for it in step 196. The house has no
+programming on the box device.
+
+192. **Install: the ten rows gone, no reboot** (§2.2; LM4). Install the
+     build in place (step 1, or the deploy brief). Paste what Composer
+     asks, if anything (expected: nothing, no "Restart Director?"). On the
+     box device: **Driver Version** is the new build; **Periods**, **Day
+     Starts**, **Evening Starts**, **Night Starts**, **Day Intensity**,
+     **Evening Intensity**, **Night Intensity**, **Day Brightness**,
+     **Evening Brightness** and **Night Brightness** are gone from
+     Properties, and the rows before and after them keep their order
+     (**Follow Room** and **Source Sync Modes**, then **When Sync Ends By
+     Itself**). The box device's Lua output holds no error at the driver's
+     start, and, if the old periods had stored anything, a line saying
+     their stored key (`syncbox_period_holds`) was deleted. No levels go to
+     the box at the install: no levels write in the Lua output. Paste the
+     Properties page and those lines.
+     - **Done:** open.
+193. **Programming: the new descriptions** (§2.2, §4.4; LM4). Read only. In
+     Programming, select the box device: its commands are the same, in the
+     same order; **Start Sync**'s description reads `Start syncing <box
+     name>` and **Next Intensity**'s `Step the sync intensity of <box name>
+     down to the next one (Intense, High, Moderate, Subtle, Intense)`;
+     **Set Intensity** (Subtle, Moderate, High, Intense), **Set
+     Brightness**, **Adjust Brightness** and **Apply Sync Settings** are
+     there as before, and the events **Intensity Changed** and **Brightness
+     Changed**, the conditionals **Intensity** and **Brightness** and the
+     variables `INTENSITY` and `BRIGHTNESS` too. If a description still
+     reads the old text, select another device and come back once; paste
+     what Composer shows.
+     - **Done:** open.
+194. **Room off: the Hue Sync app's levels** (LM5 (1)). The bedroom off,
+     the box not syncing. In the Hue Sync app the owner sets the brightness
+     to 50 % and the video mode's intensity to Subtle. Within a minute (the
+     next read at rest) the box device's `BRIGHTNESS` reads 50, and
+     `INTENSITY` reads `subtle` if the box last synced in video; **Sync**
+     reads `Off (passthrough)`. No levels go to the box: no levels write
+     in the Lua output. Paste the two variables and **Sync**.
+     - **Done:** open.
+195. **Room On: full, once** (§3.2, §3.3, §4.3; LM5 (2), LM6). The owner
+     turns the bedroom on to the Apple TV through the box and says when.
+     Within a few seconds **Sync** reads `Video, intense, brightness 200 %
+     on <area>` and **Last Action** `Sync set to full for this session:
+     brightness 200 %, intensity Intense (video…)`, naming video and each
+     other mode that was not at Intense already; `INTENSITY` reads
+     `intense` and `BRIGHTNESS` 200. The Hue Sync app shows 200 % and
+     Intense (owner). Paste **Sync**, **Last Action**, the variables, and
+     the Lua output's lines from the room's change to the levels write,
+     with their times: the seconds from the room turning on to the levels
+     write, and whether the sync was started or adopted (LM6).
+     - **Done:** open.
+196. **One press of Sync Intensity: High** (§4.2, LD5; LM5 (3)). The owner
+     presses the Sync Intensity button once in Navigator (or the session
+     runs **Next Intensity** once from Programming). **Sync** reads
+     `Video, high, brightness 200 % on <area>`, **Last Action** `Intensity
+     high`, and the button's icon shows three bars. Paste **Sync**, **Last
+     Action** and what the icon shows.
+     - **Done:** open.
+197. **A change in the Hue Sync app stays** (§3.5, LC10; LM5 (4)). In the
+     Hue Sync app the owner sets the brightness to 150 %. Within about 5
+     seconds **Sync** reads `Video, high, brightness 150 % on <area>`, and a
+     minute later it still does; **Last Action** has no new line about the
+     levels, and the Lua output no levels write. Paste **Sync** both times.
+     - **Done:** open.
+198. **Another source: still 150 % and High** (§3.5, LC5; LM5 (5)). The
+     owner picks another of the bedroom's sources that passes the box, one
+     that syncs in video (**Source Sync Modes**), then the Apple TV again.
+     After each, **Sync** reads `Video, high, brightness 150 % on <area>`,
+     and nothing about the levels is written or sent. If the bedroom has no
+     other such source, the owner presses the **Hue Sync** button twice
+     instead (stop, then start: a stop and a start within the session,
+     LC8) and says so. Paste **Sync** after each change.
+     - **Done:** open.
+199. **Room Off, then Room On: full again** (§3.4, LC17; LM5 (6)). The owner
+     turns the bedroom off, waits until **Sync** reads `Off (passthrough)`,
+     then turns it on to the Apple TV again. Within a few seconds **Sync**
+     reads `Video, intense, brightness 200 % on <area>` and **Last Action**
+     `Sync set to full for this session: brightness 200 %, intensity
+     Intense (video)` (other modes named only if they were not at Intense).
+     Paste **Sync**, **Last Action** and the levels lines of the Lua
+     output.
+     - **Done:** open.
+200. **Clean up.** Run **Diagnostics** ▸ `Show the box's raw state in the
+     Lua output` and paste its line on the session's levels (armed or
+     spent, Control4's claims, the last write), names and addresses
+     replaced by placeholders. Set `Debug Mode` Off on the box device. The
+     owner sets the Hue Sync app as wanted for the evening: the change
+     stays until the room next turns off. Paste **Status**.
+     - **Done:** open.
+
 ## What to paste back
 
 For each step: the property texts as shown, what the Navigator, keypad or

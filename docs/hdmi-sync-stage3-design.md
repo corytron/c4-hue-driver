@@ -32,6 +32,11 @@ Stage 3 writes `execution` only (`mode`, `syncActive`, `hdmiActive`,
 `hdmiSource`, `brightness`, the mode's `intensity`). Intensity and
 brightness at sync start are the box's current values until stage 4's
 periods exist. No `behavior`, `hue`, `device` or `hdmi` write.
+**Superseded 2026-12-04** in its periods (#603,
+[`syncbox-levels-design.md`](syncbox-levels-design.md) LD1, LD2, 3.2,
+3.3): stage 4's periods are removed. A start still carries no intensity or
+brightness; once per room session, after the first Control4 start lands,
+the driver writes brightness 200 and `intense` for video, game and music.
 
 ## 2. Provisional owner answers (#536)
 
