@@ -24,11 +24,12 @@ follows it.
   to an area starts or stops, whatever runs it (a Hue Play HDMI Sync Box
   or one of Hue's Sync apps); Last Action names the area (#514).
 - A new Hue Bridge property, After A Sync Ends. With `Put the lights
-  back`, the default, the bridge sends every lamp that synced its last word
-  a few seconds after the sync ends: what was asked of it during the sync,
-  else the state it had just before the sync; with `As Hue decides` it
-  leaves them as Hue's own setting for the area leaves them. Hue's setting
-  is never changed (#514, #602).
+  back`, the default, the bridge fades every lamp that synced back to the
+  state it had just before the sync, a few seconds after it ends, whatever
+  was asked of it during the sync (a command given in the last seconds
+  before the sync ends is applied); with `As Hue decides` it leaves them as
+  Hue's own setting for the area leaves them. Hue's setting is never
+  changed (#514, #602).
 - A fifth driver, Hue Sync Box (`hue_syncbox.c4z`), a beta during 2.0, for
   the Hue Play HDMI Sync Boxes linked to a Hue bridge: the original box,
   the 8K box and the one-input 4K box of 2026. Each box is a Control4 HDMI
@@ -192,27 +193,29 @@ follows it.
   bridge's own Sync Stopped and Sync Started still fire, as for an HDMI
   resync); a Sync Intensity or brightness press in those seconds is kept
   for the repaired sync. The Resume Guard no longer
-  takes a stop for an HDMI resync when the sync never had a picture. With After A Sync Ends =
-  Put the lights back, the last word now wins: a Control4 command to a lamp
-  that syncs with the TV is kept by the Hue Bridge and applied when the sync
-  ends, as is a change made in the Hue app or by a Hue automation, and the
-  light's device shows a Control4 command at once; with nothing asked the
-  lamp goes back to its state from before the sync, a gradient's colours
-  included. The bridge now puts every lamp that
-  streamed back every time (it skipped a lamp whose Hue view already
-  matched, which then kept the TV's last colour) (#602).
+  takes a stop for an HDMI resync when the sync never had a picture. With
+  After A Sync Ends = Put the lights back, the lights come back up like
+  they do at the movies: a few seconds after a sync ends, every lamp that
+  synced fades over 3 seconds back to its state from before the sync, a
+  gradient's colours included, whatever was done to it during the film. A
+  Control4 command to a lamp that syncs is not applied, as before, and says
+  so on Last Action; a change made in the Hue app or by a Hue automation
+  during the film is undone at the end; a command given in the last 10
+  seconds before the sync ends, such as a Goodnight button's off, is
+  applied as it ends. The bridge now puts every lamp that synced back every
+  time (it skipped a lamp whose Hue view already matched, which then kept
+  the TV's last colour), and no longer takes a change made to a lamp during
+  one sync for its state before the next (#602).
 - Hue Lights, zone lights and Hue Scenes say when their lamps sync with a
-  TV. A Hue Light whose lamp syncs reads `Syncing with the TV (another
-  app)` in Status and never goes offline because of it; with the Hue
-  Bridge's After A Sync Ends = Put the lights back a command to it is sent
-  and kept for after the sync, and Last Action reads `Kept for after the
-  sync: …`; with As Hue decides it is answered at once with the state the
-  light shows, and Last Action says why (#602). A zone light whose lamps
-  all sync does the same; one with only
+  TV. A Hue Light whose lamp syncs keeps the state from before the sync,
+  reads `Syncing with the TV (another app)` in Status and never goes
+  offline because of it; a command to it is no longer shown as done but
+  is answered at once with the state the light shows, and Last Action
+  says why. A zone light whose lamps all sync does the same; one with only
   some lamps syncing reads, for example, `2 of 6 lamps syncing with the
   TV`, and shows and controls the others. A Hue Scene's Status adds how
   many lamps keep syncing, and Keypad Follows `Room/zone lights` counts
-  only the lamps that do not (#514).
+  only the lamps that do not (#514, #602).
 - As announced in the manual, the hidden 1.1 action names and the Hue
   Scene's hidden On State Follows property are removed. A script or tool
   that still calls an action by its 1.1 name gets no answer: only the ten

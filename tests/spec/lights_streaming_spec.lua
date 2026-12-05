@@ -702,14 +702,19 @@ describe("bridge.lights while lamps stream (#514)", function()
 		end)
 	end)
 
-	-- #602 (docs/syncbox-awake-design.md PB1, PB6b, PB12, PB13): the last word.
-	describe("the last word (#602)", function()
+	-- #602 (docs/syncbox-awake-design.md PB6b, PB12, PB13, rewritten 2026-12-05):
+	-- the device shows a streaming lamp's view as Hue reports it, and every event
+	-- that changes a lamp's view is told to the entertainment module (PB2's echo,
+	-- PB13's change after the stream). The last word's `stream_keeps` is
+	-- withdrawn: HUE_STATE no longer carries it, a command to a streaming lamp
+	-- is refused under both After A Sync Ends values.
+	describe("the put-back's part (#602)", function()
 		local views
 
 		before_each(function()
 			views = {}
 			function ent:keeps()
-				return self.keeping_words ~= false
+				return true
 			end
 			function ent:lamp_changed(rid, changed)
 				views[#views + 1] = { rid = rid, changed = changed, streaming = L.models[rid].streaming }
@@ -717,32 +722,18 @@ describe("bridge.lights while lamps stream (#514)", function()
 			end
 		end)
 
-		it("carries stream_keeps next to streaming true: true while the commands are kept, false under As Hue decides",
-			function()
+		it("carries no stream_keeps next to streaming true, whatever the module says (withdrawn 2026-12-05)", function()
 			import_all()
 			clear()
 			light_event({ mode = "streaming" })
 			assert.same({ rid = LIVING, reason = "event", streaming = "true", stream_label = "another app",
-				stream_keeps = "true", online = "true" }, c4.sent[1].params)
-			ent.keeping_words = false
+				online = "true" }, c4.sent[1].params)
 			L:hello(LIVING, { device_id = tostring(ID.living) })
 			local state = sent_to(ID.living, "HUE_STATE")[2].params
-			assert.same({ "hello", "true", "false" }, { state.reason, state.streaming, state.stream_keeps })
-			clear()
-			light_event({ mode = "normal" })
-			assert.is_nil(c4.sent[1].params.stream_keeps, "only next to streaming true")
-		end)
-
-		it("leaves stream_keeps out without the call, and when it raises (logged)", function()
-			import_all()
-			ent.keeps = nil
-			light_event({ mode = "streaming" })
-			assert.is_nil(c4.sent[#c4.sent].params.stream_keeps)
-			light_event({ mode = "normal" })
-			ent.keeps = function() error("keeps broke") end
-			light_event({ mode = "streaming" })
-			assert.is_nil(c4.sent[#c4.sent].params.stream_keeps)
-			assert.is_true(saw_log("entertainment keeps failed"))
+			assert.same({ "hello", "true" }, { state.reason, state.streaming })
+			assert.is_nil(state.stream_keeps)
+			assert.is_nil(L.stream_keeps, "lights:stream_keeps is gone")
+			assert.is_nil(L.tell_stream_keeps, "lights:tell_stream_keeps is gone")
 		end)
 
 		it("tells the device a streaming lamp's view as Hue reports it, nothing put over it (PB6b)", function()
@@ -766,7 +757,6 @@ describe("bridge.lights while lamps stream (#514)", function()
 			assert.same({ LIVING, { "on" }, false }, { views[2].rid, views[2].changed, views[2].streaming })
 			light_event({ metadata = { name = "Lounge" } })
 			assert.equal(2, #views, "a rename changes no view")
-			ent.keeps = nil
 			L = new_lights({ entertainment = ent })
 			L:absorb({ light = json.decode(F.light).data })
 			L:on_container({ type = "update", data = { { id = F.rids.hallway, type = "light", dimming = { brightness = 9 } } } })
@@ -778,24 +768,6 @@ describe("bridge.lights while lamps stream (#514)", function()
 			ent.lamp_changed = function() error("lamp_changed broke") end
 			assert.equal(1, light_event({ dimming = { brightness = 40 } }))
 			assert.is_true(saw_log("entertainment lamp_changed failed"))
-		end)
-
-		it("tells every streaming lamp's device its stream_keeps again when After A Sync Ends changes", function()
-			import_all()
-			light_event({ mode = "streaming" })
-			L:on_container({ type = "update", data = { { id = F.rids.hallway, type = "light", mode = "streaming" } } })
-			clear()
-			ent.keeping_words = false
-			assert.equal(2, L:tell_stream_keeps(), "the two lamps that stream, no other")
-			assert.same({ rid = LIVING, reason = "event", streaming = "true", stream_label = "another app",
-				stream_keeps = "false" }, sent_to(ID.living, "HUE_STATE")[1].params)
-			assert.same({ rid = F.rids.hallway, reason = "event", streaming = "true", stream_label = "another app",
-				stream_keeps = "false" }, sent_to(ID.hallway, "HUE_STATE")[1].params)
-			assert.same({}, sent_to(ID.garage, "HUE_STATE"))
-			light_event({ mode = "normal" })
-			L:on_container({ type = "update", data = { { id = F.rids.hallway, type = "light", mode = "normal" } } })
-			clear()
-			assert.equal(0, L:tell_stream_keeps())
 		end)
 	end)
 end)

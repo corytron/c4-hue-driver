@@ -1,11 +1,11 @@
 -- The Hue entertainment areas the bridge knows, and the put-back of their
--- lamps when a sync ends (2.0, #514; the last word since #602). The contracts
--- are docs/hdmi-sync-stage1-design.md §4.2 to §4.4 for the areas and
--- docs/syncbox-awake-design.md section 10 (PB1 to PB14) for the put-back,
--- which replaces stage 1's §4.3 (design docs/hdmi-sync-design.md §6.2 and
--- §6.3, amended; contracts C6 and C7 of docs/hdmi-sync-contracts.md).
--- bridge/hue_model.lua parses the CLIP v2 items (entertainment_area,
--- entertainment_owners, area_update; field names from
+-- lamps when a sync ends (2.0, #514; #602). The contracts are
+-- docs/hdmi-sync-stage1-design.md §4.2 to §4.4 for the areas and
+-- docs/syncbox-awake-design.md section 10 (PB1 to PB14, rewritten 2026-12-05)
+-- for the put-back, which replaces stage 1's §4.3 (design
+-- docs/hdmi-sync-design.md §6.2 and §6.3, amended; contracts C6 and C7 of
+-- docs/hdmi-sync-contracts.md). bridge/hue_model.lua parses the CLIP v2 items
+-- (entertainment_area, entertainment_owners, area_update; field names from
 -- docs/entertainment-areas-research.md §2). Nothing here writes an area or
 -- Hue's own "light state after streaming" setting (H19).
 --
@@ -16,17 +16,16 @@
 --                 stop the lamp keeps the last streamed frame until a command
 --                 reaches it. An area's status comes first, the lamp's `mode`
 --                 about 1.0 s later.
---   [assumed, AM26] the event stream reports a streaming lamp's view changes
---                 (PB1, N1); RESTORE_FETCH builds the other answer: the restore
---                 reads the view with one GET of the light collection first.
---   [assumed, AM26] a command to a streaming lamp leaves the stream alone (PB12);
---                 KEEP_COMMANDS builds the other answer (PB12-F, N3).
---   [assumed, AM14] the bridge passes on a PUT equal to its REST view (PB3): the
---                 put-back's body always equals that view.
+--   [assumed, AM14] the bridge passes on a faded PUT equal to its REST view, for
+--                 an on and an off capture, and the lamp fades from the TV's last
+--                 frame (PB3): the put-back's body usually equals that view. AM14
+--                 chooses among PB3's named fallbacks if it does not.
 --   [assumed, AM15] the area applies no "light state after streaming" of its own
 --                 (AF10: none was reported); HUE_END_STATE builds the other answer
 --                 (PB13's end-state clause).
---   [assumed, AM16] a Control4 PUT's echo comes within PUT_SETTLE_S.
+--   [assumed, AM16] a PUT's echo comes within PUT_SETTLE_S, a group command's
+--                 too.
+--   [assumed, AM17] LATE_COMMAND_S covers a Goodnight press to the area's stop.
 --
 -- Interface (stage 1 §4.2; docs/syncbox-awake-design.md 16.2):
 --   e = entertainment.new(ctx)
@@ -39,24 +38,27 @@
 --                              a stream that starts or stops calls on_stream, a stop starts
 --                              the restore.
 --   e:lamp_mode(rid, streaming, before)   a lamp's `streaming` changed (lights.lua)
---   e:lamp_changed(rid, changed)          an event changed a lamp's view (lights.lua, #602):
---                              `changed` is hue_model.update's list; the echo of a Control4
---                              PUT, or PB13's change after the stream
+--   e:lamp_changed(rid, changed)          an event changed a lamp's view (lights.lua):
+--                              `changed` is hue_model.update's list; the echo of a PUT, or
+--                              PB13's change after the stream
 --   e:settle()                 end of a lights container or fetch: on_lamps_changed(rids)
 --                              once with the lamps lamp_mode named since the last settle.
---   e:keeps()                  true while After A Sync Ends is "Put the lights back": a
---                              Control4 command to a streaming lamp is sent and kept for the
---                              sync's end (PB12); false: refused (PB5)
---   e:body(rid)                the lamp's put-back body now, and its last word (PB1, PB3):
---                              body, word
---   e:sent(rid, body)          a Control4 PUT for a held lamp was answered (the driver's
---                              light queue, #602): its fields win over the view for
---                              PUT_SETTLE_S, or until its echo (PB1)
---   e:keep_command(rid, fields)   PB12-F (KEEP_COMMANDS): a Control4 command refused at a
---                              held lamp is kept, field by field, for the put-back; true when
---                              kept (false when KEEP_COMMANDS is off, or the lamp is not held)
---   e:held(rid)                true while the lamp is in a held period (PB12-F's scene
---                              refusal)
+--   e:asked(rid, word, how)    a Control4 command for the lamp reached the bridge (the
+--                              driver, bridge/zone_lights.lua; PB2 (b), PB11, PB13): `word`
+--                              is light fields (on, brightness, x, y, mirek), { scene =
+--                              scene rid }, or nil (a hold, a dim, a level: not carried);
+--                              `how` "group" (a group command or a Hue Scene's that went to
+--                              Hue: PB13's late echo), "refused" (it never went to Hue), or
+--                              nil (a light command). True when it was noted for the late window
+--   e:sending(rid, body)       the light queue put a PUT for the lamp on the wire: where it
+--                              goes in the order of what is on its way (PB2 (b)); true when
+--                              recorded
+--   e:sent(rid, body)          the light queue answered a PUT for the lamp (a Control4 PUT
+--                              or a put-back): its fields, a put-back's gradient and effect
+--                              included, are on their way to the lamp until its echo or
+--                              PUT_SETTLE_S (PB2 (b), AC118); true when recorded
+--   e:body(rid)                what the restore would send the lamp now: its capture with
+--                              the late commands so far merged, the fade included: body, word
 --   e:is_streaming(rid), e:stream_label(rid), e:area_label(area), e:areas(), e:row(),
 --   e:pre_sync(rid)            (a copy of the capture, with `source` and `streamed`)
 --   e:kept(area_id)            the keep window (#586, below): true while the area is inactive,
@@ -67,7 +69,10 @@
 --   e:stop()                   every restore and keep timer cancelled (OnDriverDestroyed)
 --   entertainment.started_text(area), stopped_text(area), restored_text(area, count, how)
 --                              the bridge's Last Action texts (stage 1 §4.4; how, #602)
---   entertainment.state_body(state, model, extras)   the CLIP v2 light PUT body of a state
+--   entertainment.state_body(state, model, extras, duration_ms)   the CLIP v2 light PUT
+--                              body of a state, with dynamics.duration when given one
+-- Withdrawn 2026-12-05 with the last word (the owner's AQ4 reversed): keeps(),
+-- keep_command(), held(), unechoed(), RESTORE_FETCH and its GET, KEEP_COMMANDS.
 --
 -- ctx fields (http required; the rest optional):
 --   http(req, cb)              req = { path, method = "GET" }; the driver adds ip and key;
@@ -76,21 +81,24 @@
 --   set_timer(delay_ms, fn)    C4:SetTimer(delay_ms, fn), an object with Cancel()
 --                              [verified: API 34/_1], as bridge/scenes.lua takes it
 --   lights                     the bridge.lights instance, or a function returning it:
---                              its `models` (rid -> normalised light, with `streaming`),
---                              `devices` (for a service without renderer_reference) and,
---                              with RESTORE_FETCH, `on_container` (the GET's view goes to
---                              the lamps' devices, PB6b)
+--                              its `models` (rid -> normalised light, with `streaming`) and
+--                              `devices` (for a service without renderer_reference)
 --   on_stream(area, started)   an area started (true) or stopped (false) streaming
 --   on_lamps_changed(rids)     some lamps' `streaming` changed; once per settle
 --   after_sync()               "Put the lights back" (default) or "As Hue decides"
 --   put_back(rid, body, done)  one lamp's put-back PUT body, through the lights queue;
 --                              false when it was not queued; done(result) optional
+--   recall(scene_rid)          recall a Hue Scene again after the stream (PB11: a scene that
+--                              is its lamps' latest late command); false or a raise when it
+--                              could not go, and those lamps get their put-back instead
 --   on_restored(area, count, how)   the restore of an area sent `count` lamps (count > 0);
 --                              how: "before" (every lamp got its state from before the
---                              sync), "asked" (what was asked during it), "mixed"
---   queued(rid)                the light queue's Control4 PUT for the lamp not yet
---                              answered (#602, PB1): pending, inflight (each the queue's
---                              fields, bridge/commands.lua, or nil)
+--                              sync), "late" (a command given as the sync ended), "mixed"
+--   queued(rid)                the light queue's PUT for the lamp not yet answered:
+--                              pending, inflight (each the queue's fields,
+--                              bridge/commands.lua, or nil; a pending put-back's gradient
+--                              and effect as `extra`, the CLIP v2 shapes); PB2 (b), PB13 at
+--                              the restore
 --   label_for(area_id)         who streams to an area (2.0 beta stage 2, #534): the Composer
 --                              name of the one sync box bound to the bridge whose area it is
 --                              (bridge/syncboxes.lua label_for), else nil; stream_label and
@@ -105,66 +113,87 @@
 -- An area handed to on_stream, on_restored and returned by areas() is a copy:
 -- { id, id_v1, name, kind, status, streamer, lamps = { rid... }, streaming }.
 --
--- The put-back (docs/syncbox-awake-design.md 10.2; the owner's AQ4: "queue up
--- whatever was asked of the light during sync and apply the end state, if
--- nothing is asked during sync we apply the before sync state"). Terms: a
--- lamp is held from the first of its area's active status or its own
--- streaming report until its put-back is queued or dropped; its capture
--- (pre[rid]) is its view at the start of that period, with `source`
--- ("before", or "first_sight" when it already streamed at its first report)
--- and `streamed` (it reported streaming in the period); its last word is the
--- bridge's REST view of it as the lights module models it, under any Control4
--- PUT for it still queued, in flight, or answered less than PUT_SETTLE_S ago
--- without its echo (PB1). The view is the queue: a PUT to a streaming lamp
--- changes only the view (AF10), so it holds whatever was asked during the
--- sync, from Control4 or from Hue, field by field, and with nothing asked its
--- state from before the sync.
+-- The put-back (docs/syncbox-awake-design.md 10.2, rewritten 2026-12-05; the
+-- owner, AQ4 reversed: "override their changes in deference to what the
+-- original state was ... You want the lights to come back up like they do at
+-- the movies. Or in the case of a bright room just fade away"). Terms: a lamp
+-- is held from the first of its area's active status or its own streaming
+-- report until its put-back is queued or dropped; its capture (pre[rid]) is
+-- its state from before the sync, with `source` ("before", or "first_sight"
+-- when it already streamed at its first report) and `streamed` (it reported
+-- streaming in the period).
+--   - The capture (PB2): one per held period, taken while the lamp still reads
+--     normal (the area's status comes before the lamp's mode), with what was on
+--     its way to the lamp then laid over it, field by field, in the order it
+--     went to Hue: a light-queue PUT still queued or in flight (ctx.queued; the
+--     one in flight where it went out, e:sending), one answered less than
+--     PUT_SETTLE_S ago without its echo (e:sent, ordered where it went out; the
+--     last sync's put-back among them), and the fields of a command noted for
+--     the lamp (e:asked; not one refused) less than PUT_SETTLE_S ago without
+--     its echo; a colour among them drops the view's gradient and effect, and
+--     a put-back's own points and effect come back with its colour (N2,
+--     AC118). Never replaced: no fetch, event, echo or command
+--     touches it while the lamp streams or a kept area holds it (#598 fault 1).
+--     A lamp that already streams at its first report is captured from the view
+--     then, logged (first sight, PB10).
+--   - The capture wins (PB1, PB6): the put-back sends it whatever the REST view
+--     reads and whatever was asked of the lamp during the sync, from Control4
+--     (refused, the driver's PB12) or Hue (the Hue app, a switch, a scene, a Hue
+--     automation): that is overridden.
+--   - The late window (PB11, R8): a Control4 command for a held lamp that comes
+--     while it still reads as syncing (a keep included) is noted with its time
+--     (e:asked; at most LATE_KEEP, the oldest dropped). At the restore the notes
+--     from LATE_COMMAND_S before the area's stop on are merged over the capture
+--     in order (overlay), so a Goodnight's off, given as the box stops, fades the
+--     lamp out. A scene that is a lamp's latest such note: no PUT for it, the
+--     scene recalled again once after the stream (ctx.recall). A hold (nil word)
+--     carries nothing. LATE_COMMAND_S = 0 merges nothing (the strict reading).
 --   - The wait (PB3b): when an area stops and After A Sync Ends is "Put the
 --     lights back", it waits until none of its lamps streams (a lamp streaming
 --     in another active area does not hold it up), then RESTORE_AFTER_S when a
 --     bound box names the area, RESTORE_UNBOUND_S otherwise ("another app"),
 --     whose resync pauses nothing keeps. A stream that returns cancels it.
---   - Always send, only to lamps that streamed (PB3): every lamp of the area
---     that reported streaming in its held period, does not stream now and is
---     held by no other active or kept area gets one PUT of its last word,
---     whether or not the view already reads it (a stream leaves the lamp in the
---     TV's last frame whatever the view says). A lamp that never streamed gets
---     nothing (a command it obeyed during the stream stands).
+--   - Always send, only to lamps that streamed, faded (PB3): every lamp of the
+--     area that reported streaming in its held period, does not stream now and
+--     is held by no other active or kept area gets one PUT of its capture (with
+--     the late commands merged), whether or not the view already reads it (a
+--     stream leaves the lamp in the TV's last frame whatever the view says), with
+--     dynamics.duration = PUT_BACK_FADE_MS, an off body and an on body alike. A
+--     lamp that never streamed gets nothing (a command it obeyed stands).
 --   - The body (PB3, N2): a bare off, or on with brightness and colour in one
---     body; for a lamp whose view reports gradient points or an active effect,
---     those too, while nothing was asked of its colour during the sync (or the
---     gradient or effect itself was); a colour asked during the sync wins alone.
+--     body; a gradient's points and an effect that runs from the capture go with
+--     an on body, unless a late command carried a colour (it wins alone).
 --   - PB4: a streamed lamp with no model at the restore gets its capture,
---     logged; with neither, nothing.
---   - PB5 (As Hue decides): no PUT, the capture dropped at the stop; the driver
---     refuses Control4 commands to streaming lamps (keeps() false).
---   - PB13: a change to the view after the lamp's own normal report and before
---     its put-back is sent (Goodnight, a scene as the sync ends, a Hue
---     automation then) reached the lamp itself: its put-back is dropped; the
---     late echo of a Control4 PUT sent while it streamed is no such change.
---     With HUE_END_STATE, the last word is the view at the normal report, and a
---     change in the RESTORE_AFTER_S after it is Hue's own end state, no word.
---   - RESTORE_FETCH (PB1, N1): the restore first reads the view with one GET of
---     the light collection, hands it to the lights module (the devices show a
---     Hue-side change then, PB6b), and sends what it reads, with a Control4 PUT
---     still queued or in flight on top; PUT_SETTLE_S is not needed then.
---   - KEEP_COMMANDS (PB12-F, N3): the driver refuses a Control4 command at a
---     held lamp and keeps it here (keep_command); the put-back merges it over
---     the view, field by field.
+--     logged; one with no capture gets nothing, logged at its report.
+--   - PB5 (As Hue decides): no PUT, the capture and the late commands dropped at
+--     the stop.
+--   - PB13: after the lamp's own normal report and before its put-back is sent,
+--     a Control4 command for it (e:asked) or a change to its view reached the
+--     lamp itself: its put-back is dropped, so a word given after the sync ended
+--     stands; so is that of a lamp whose light-queue PUT is pending or in flight
+--     at the restore. Not for a view change less than PUT_SETTLE_S after a note
+--     made while the lamp streamed (the late echo of a group command or a scene
+--     recall reached only the view), and with HUE_END_STATE not for one in the
+--     RESTORE_AFTER_S after the report (Hue's own end state, no one's word: the
+--     put-back overrides it).
 -- Everything is kept in memory only: after a reload a lamp that streams at the
--- first fetch is held (its capture "first_sight") and put back at its stop
--- with its last word, which the bridge kept through the reload; one that reads
--- normal at the first fetch is never put back (PB10).
+-- first fetch is held (its capture "first_sight") and put back at its stop;
+-- one that reads normal at the first fetch is never put back (PB10); the notes
+-- of the late window are lost with the reload.
 --
 -- Control4's lighting guidelines (docs/c4-lighting-guidelines.md; the light_v2
 -- best practices, docs/syncbox-awake-design.md section 12): one PUT carries a
--- lamp's on, level and colour together, as the best practice on consecutive
--- brightness and colour commands asks; an off last word goes as a bare off, so
--- no colour is set on a lamp that stays off; after the sync the lamp is in the
--- state of the last word it was given, whoever gave it, as a Control4 dimmer
--- would be (L6, L9); a change that reached the lamp after its stream is never
--- overwritten by an older word (PB13). Departures (PB4, PB10, PB14, the wait of
--- PB3b) are D21's, written under it by the coordinator.
+-- lamp's on, level, colour and the fade together, as the best practice on
+-- consecutive brightness and colour commands asks (one dynamics.duration a
+-- request, D9); an off capture goes as a bare off, so no colour is set on a
+-- lamp that stays off; the lamp moves to its state over PUT_BACK_FADE_MS, the
+-- time a tap on these drivers takes over the whole range (L15, L16), as a
+-- Control4 dimmer moves to a target over a rate; a change that reached the
+-- lamp after its stream is never overwritten (PB13). Departures (the capture
+-- winning over a command given during the film, the owner's own exception;
+-- PB4, PB10, PB14, the wait of PB3b) are D21's, written under it by the
+-- coordinator. The scene-aware restore (the room's own scene recalled after
+-- the film) is #613, not this module's.
 --
 -- The keep window (#586; docs/syncbox-resync-design.md §7.5): a sync box
 -- that keeps Control4's intent that it syncs (the Resume Guard) rides out an
@@ -191,9 +220,8 @@
 --
 -- Callback rules as in bridge/lights.lua: the GETs run serially, chained from
 -- the http callbacks (OnDone callbacks); on_container runs inside OnBodyChunk
--- and starts no transfer (a restore, and its GET, only ever start from its
--- timer); every callback the module makes, and every timer body, is
--- pcall-wrapped.
+-- and starts no transfer (a restore only ever starts from its timer); every
+-- callback the module makes, and every timer body, is pcall-wrapped.
 
 local hue_model = require("bridge.hue_model")
 local util = require("bridge.util")
@@ -210,10 +238,6 @@ entertainment.RESOURCES = {
 	{ kind = "entertainment", path = "/clip/v2/resource/entertainment" },
 }
 
--- The restore's one GET with RESTORE_FETCH (PB1): the light collection, the
--- request bridge/lights.lua's fetch_all makes first.
-entertainment.LIGHT_PATH = "/clip/v2/resource/light"
-
 -- Seconds after the last of an area's lamps stops streaming before the
 -- put-back goes out when a bound box names the area (PB3b): a box's resync
 -- pauses the stream 6 to 11 s (AF9), and the keep window rides those out.
@@ -225,17 +249,28 @@ entertainment.RESTORE_AFTER_S = 3
 -- as a box does].
 entertainment.RESTORE_UNBOUND_S = 12
 
--- How long an answered Control4 PUT wins over the view while its echo has
--- not come (PB1) [assumed: the echo comes within 3 s; AM16].
+-- How long a PUT answered without its echo, or a command noted for a lamp no
+-- sync holds, is still on its way to the lamp (PB2 (b)), and how long after a
+-- note made while the lamp streamed a view change is its late echo (PB13)
+-- [assumed: the echo comes within 3 s; AM16].
 entertainment.PUT_SETTLE_S = 3
 
--- PB1's other answer (N1; AM26 chooses): true, the restore reads the view
--- with one GET of the light collection before it sends.
-entertainment.RESTORE_FETCH = false
+-- The put-back's fade (PB3; docs/syncbox-awake-design.md section 12): the
+-- dynamics.duration of every put-back body, on and off alike, in ms. 3000 is
+-- these drivers' tap over the whole range (#421 D3, L15, L16), so the lamp
+-- comes back as a Control4 dimmer moves, never faster; one duration a request
+-- (D9), within Hue's 6 000 000 ms (#430 D20). The owner tunes it after AM14.
+entertainment.PUT_BACK_FADE_MS = 3000
 
--- PB12-F (N3; AM26 chooses): true, the driver refuses a Control4 command at a
--- held lamp and keeps it here for the put-back.
-entertainment.KEEP_COMMANDS = false
+-- PB11 (R8): a Control4 command noted for a held lamp at most this many
+-- seconds before its area's stop, or after it, is the lamp's state after the
+-- sync; 0 builds the strict reading (every command during the sync dropped)
+-- [assumed: covers a Goodnight press to the area's stop, a slow box request
+-- included; AM17].
+entertainment.LATE_COMMAND_S = 10
+
+-- PB11: the notes kept per held lamp, the oldest dropped.
+entertainment.LATE_KEEP = 16
 
 -- PB13's end-state clause (AM15 chooses): true where the area applies a
 -- "light state after streaming" of its own, which lands after the lamp's
@@ -261,16 +296,22 @@ entertainment.OTHER_APP = "another app"
 entertainment.ROW = "Entertainment Areas"
 entertainment.NONE = "None"
 
--- A capture and a last word: the model's fields the put-back reads (#602:
--- the gradient's points and mode, and the effect, PB3).
+-- A capture: the model's fields the put-back reads (#602: the gradient's
+-- points and mode, and the effect, PB3).
 local PRE_FIELDS = { "on", "brightness", "x", "y", "mirek", "color_mode", "gradient", "gradient_mode", "effect" }
 
 -- The fields of hue_model.update's list that change a lamp's view (lamp_changed).
 local VIEW_FIELDS = { on = true, brightness = true, x = true, y = true, mirek = true, color_mode = true,
 	gradient = true, effect = true }
 
+-- The light fields a noted word keeps (e:asked), as the light queue takes them.
+local WORD_FIELDS = { "on", "brightness", "x", "y", "mirek" }
+
 -- Hue's mirek range when the lamp's own is unknown (bridge/commands.lua's DEFAULT_LIMITS).
 local MIREK_MIN, MIREK_MAX = 153, 500
+
+-- Hue's longest dynamics.duration, in ms (bridge/commands.lua's RATE_MAX, #430 D20).
+local DURATION_MAX_MS = 6000000
 
 local ROW_SEP = " | "
 
@@ -316,61 +357,50 @@ local function has_points(points)
 	return type(points) == "table" and #points > 0
 end
 
-local function same_points(a, b)
-	if not has_points(a) or not has_points(b) then
-		return not has_points(a) and not has_points(b)
-	end
-	if #a ~= #b then
-		return false
-	end
-	for i, p in ipairs(a) do
-		if p.x ~= b[i].x or p.y ~= b[i].y then
-			return false
-		end
-	end
-	return true
-end
-
 -- An effect that runs (anything but none).
 local function active_effect(name)
 	return type(name) == "string" and name ~= hue_model.NO_EFFECT
 end
 
-local function same_effect(a, b)
-	return (active_effect(a) and a or nil) == (active_effect(b) and b or nil)
+-- A light PUT body's gradient points ({ x, y } each), their mode and its
+-- effect, in the CLIP v2 shapes state_body writes (gradient.points[i].color.xy,
+-- gradient.mode, effects.effect); nil for each that is absent, and no points
+-- (nor mode) when one point is no pair of numbers.
+local function body_extras(body)
+	if type(body) ~= "table" then
+		return nil, nil, nil
+	end
+	local points, mode, effect
+	local g = body.gradient
+	if type(g) == "table" and type(g.points) == "table" and #g.points > 0 then
+		points = {}
+		for i, p in ipairs(g.points) do
+			local xy = type(p) == "table" and type(p.color) == "table" and p.color.xy or nil
+			local x = type(xy) == "table" and num.finite(xy.x) or nil
+			local y = type(xy) == "table" and num.finite(xy.y) or nil
+			if not (x and y) then
+				points = nil
+				break
+			end
+			points[i] = { x = x, y = y }
+		end
+		mode = points and type(g.mode) == "string" and g.mode or nil
+	end
+	if type(body.effects) == "table" and type(body.effects.effect) == "string" then
+		effect = body.effects.effect
+	end
+	return points, mode, effect
 end
 
--- Two states' colours are the same: the same mode and its values.
-local function same_colour(a, b)
-	if a.color_mode ~= b.color_mode then
-		return false
-	end
-	if a.color_mode == "xy" then
-		return a.x == b.x and a.y == b.y
-	elseif a.color_mode == "ct" then
-		return a.mirek == b.mirek
-	end
-	return true
-end
-
--- Two states are the same word (the Last Action's "before" or "asked"):
--- both off, or both on at the same level, colour, gradient and effect.
-local function same_word(a, b)
-	if (a.on == true) ~= (b.on == true) then
-		return false
-	end
-	if a.on ~= true then
-		return true
-	end
-	return num.finite(a.brightness) == num.finite(b.brightness) and same_colour(a, b)
-		and same_points(a.gradient, b.gradient) and same_effect(a.effect, b.effect)
-end
-
--- One Control4 request's fields (the light queue's: on, brightness, x, y,
--- mirek, and a stop's level) over a word, in place, in the order
--- bridge/commands.lua merges them: the colour, then the brightness (0 is
--- off, above 0 on), then an explicit `on`. A relative dim's end is unknown
--- and changes nothing. True when it set a colour.
+-- One request's fields (the light queue's: on, brightness, x, y, mirek, and a
+-- stop's level) over a state, in place, in the order bridge/commands.lua
+-- merges them: the colour, then the brightness (0 is off, above 0 on), then an
+-- explicit `on`. A relative dim's end is unknown and changes nothing. A colour
+-- drops the state's gradient and effect, as an asked colour does outside a
+-- sync; a put-back's own points and effect (`gradient`, `gradient_mode` and
+-- `effect` from its body, fields_of_body, or the light queue's `extra` beside
+-- its fields, the CLIP v2 shapes) then come back with it on a lamp left on
+-- (N2, AC118). True when it set a colour.
 local function overlay(word, f)
 	if type(f) ~= "table" then
 		return false
@@ -404,31 +434,48 @@ local function overlay(word, f)
 	elseif f.on == false or f.on == "false" then
 		word.on = false
 	end
+	if colour then
+		word.gradient, word.gradient_mode, word.effect = nil, nil, nil
+	end
+	if word.on ~= false then
+		local points, mode, effect = f.gradient, f.gradient_mode, f.effect
+		if type(f.extra) == "table" then
+			points, mode, effect = body_extras(f.extra)
+		end
+		if has_points(points) then
+			word.gradient, word.gradient_mode = copy_points(points), mode
+		end
+		if active_effect(effect) then
+			word.effect = effect
+		end
+	end
 	return colour
 end
 
--- A kept word (PB12-F: the fields overlay() left in a partial word) over a
--- word, in place. True when it carries a colour.
-local function apply_kept(word, kept)
-	if type(kept) ~= "table" then
-		return false
+-- The light fields of a Control4 command (e:asked's word) copied, the
+-- queue's own keys (rate, urgent, group, paced) left out; a hold's stop keeps
+-- its level for the capture (`dim` "stop", `level`). nil when it carries none.
+local function copy_fields(word)
+	if type(word) ~= "table" then
+		return nil
 	end
-	if kept.on ~= nil then
-		word.on = kept.on
+	local out, any = {}, false
+	for _, name in ipairs(WORD_FIELDS) do
+		if word[name] ~= nil then
+			out[name], any = word[name], true
+		end
 	end
-	if kept.brightness ~= nil then
-		word.brightness = kept.brightness
+	if word.dim == "stop" and word.level ~= nil then
+		out.dim, out.level, any = "stop", word.level, true
+	elseif word.dim ~= nil then
+		return nil
 	end
-	if kept.color_mode == "xy" then
-		word.x, word.y, word.color_mode = kept.x, kept.y, "xy"
-	elseif kept.color_mode == "ct" then
-		word.mirek, word.color_mode = kept.mirek, "ct"
-	end
-	return kept.color_mode ~= nil
+	return any and out or nil
 end
 
 -- A CLIP v2 light PUT body's fields in the light queue's terms (on,
--- brightness, x, y, mirek), for e:sent.
+-- brightness, x, y, mirek), and a put-back's gradient points, their mode and
+-- its effect (body_extras), for e:sending and e:sent.
 local function fields_of_body(body)
 	local fields = {}
 	if type(body) ~= "table" then
@@ -446,6 +493,7 @@ local function fields_of_body(body)
 	if type(body.color_temperature) == "table" then
 		fields.mirek = num.finite(body.color_temperature.mirek)
 	end
+	fields.gradient, fields.gradient_mode, fields.effect = body_extras(body)
 	return fields
 end
 
@@ -504,19 +552,19 @@ function entertainment.new(ctx)
 		ctx = ctx,
 		by_id = {},       -- area id -> hue_model.entertainment_area() record
 		owners = {},      -- entertainment service rid -> light rid
-		pre = {},         -- light rid -> its capture (PRE_FIELDS, source, streamed, ...) while it is held
-		answered = {},    -- light rid -> { fields, at }: a Control4 PUT answered, its echo not yet seen (PB1)
+		pre = {},         -- light rid -> its capture (PRE_FIELDS, source, streamed, notes, ...) while it is held
+		answered = {},    -- light rid -> { fields, at, n }: a PUT answered, its echo not yet seen (PB2 (b))
+		on_way = {},      -- light rid -> { { fields, at, n }... }: commands noted for a lamp no sync holds (PB2 (b))
+		wire = {},        -- light rid -> { fields, n }: the light queue's PUT that went out last, until its answer
+		seq = 0,          -- the order in which the records above went to Hue (n)
 		changed = {},     -- light rid -> true: lamp_mode named it since the last settle()
-		restores = {},    -- area id -> { area (a view), lamps, timer } waiting to go out
+		restores = {},    -- area id -> { area (a view), lamps, timer, stopped_at } waiting to go out
 		stopped = {},     -- area id -> ctx.now() at the stop this module saw, until the stream returns (#586)
 		capped = {},      -- area id -> true once the keep's cap timer fired (#586)
 		pending = {},     -- area id -> ctx.now() of the first leaving lamp report while the area read active and kept (#586)
 		held_areas = {},  -- area id -> true while this module holds the lamps of a kept area (#586)
 		keep_timers = {}, -- area id -> the cap's timer (#586)
 		named = {},       -- area id -> true once label_for named it during its last stream (PB3b without ctx.bound)
-		fetching = {},    -- area id -> its restore while the put-back's GET is out (RESTORE_FETCH)
-		gen = 0,          -- stop() counts up: a GET answered after it sends nothing
-		taking = false,   -- the restore's GET is being handed to the lights module (no PB13 there)
 		fetched = false,  -- a fetch_all has succeeded since load
 	}, entertainment)
 end
@@ -609,13 +657,6 @@ function entertainment:after_sync()
 		return entertainment.AS_HUE
 	end
 	return entertainment.PUT_BACK
-end
-
--- PB12 (#602): true while After A Sync Ends is "Put the lights back", so a
--- Control4 command to a streaming lamp is sent (or, with KEEP_COMMANDS, kept
--- here) for the sync's end; false while it is "As Hue decides" (PB5: refused).
-function entertainment:keeps()
-	return self:after_sync() == entertainment.PUT_BACK
 end
 
 -- The keep window (#586) ------------------------------------------------------------
@@ -806,36 +847,214 @@ function entertainment:kept_elsewhere(rid, except_id)
 	return false
 end
 
--- True when an active area or a waiting restore (other than `except_id`;
--- one whose GET is out included) still needs the lamp's capture.
+-- True when an active area or a waiting restore (other than `except_id`)
+-- still needs the lamp's capture.
 function entertainment:covered(rid, except_id)
 	if self:held_active(rid, except_id) then
 		return true
 	end
-	for _, list in ipairs({ self.restores, self.fetching }) do
-		for id, restore in pairs(list) do
-			if id ~= except_id and contains(restore.lamps, rid) then
-				return true
-			end
+	for id, restore in pairs(self.restores) do
+		if id ~= except_id and contains(restore.lamps, rid) then
+			return true
 		end
 	end
 	return false
 end
 
--- PB12-F's scene refusal: true while the lamp is in a held period (it has a
--- capture, and it streams or an area still needs it).
-function entertainment:held(rid)
-	rid = hue_model.resource_id(rid)
-	if rid == nil or self.pre[rid] == nil then
-		return false
-	end
-	return self:is_streaming(rid) or self:covered(rid)
+-- What was on its way to a lamp (PB2 (b)) ----------------------------------------------
+
+function entertainment:next_seq()
+	self.seq = self.seq + 1
+	return self.seq
 end
 
--- The capture of a lamp at the start of its held period (PB2): `before` (a
--- copy of its model before its streaming report) or its current model; nil
--- without either. A model that already streams is the view at first sight
--- (a reload in the middle of a sync, PB10), logged as such.
+-- The light queue's PUT for the lamp not yet answered: pending, inflight
+-- (ctx.queued, pcall-wrapped; nil, nil without it).
+function entertainment:queued(rid)
+	local queued = self.ctx.queued
+	if type(queued) ~= "function" then
+		return nil, nil
+	end
+	local ok, pending, inflight = pcall(queued, rid)
+	if not ok then
+		self.ctx.log.warn("entertainment: queued failed: %s", util.echo(pending, util.LOG_MAX))
+		return nil, nil
+	end
+	return type(pending) == "table" and pending or nil, type(inflight) == "table" and inflight or nil
+end
+
+-- An answered PUT for the lamp whose echo has not come, less than
+-- PUT_SETTLE_S old, or nil (an older one is forgotten).
+function entertainment:fresh_answer(rid)
+	local rec = self.answered[rid]
+	if rec and self.ctx.now() - rec.at < entertainment.PUT_SETTLE_S then
+		return rec
+	end
+	self.answered[rid] = nil
+	return nil
+end
+
+-- The commands noted for a lamp no sync holds that are less than
+-- PUT_SETTLE_S old (the older ones forgotten), oldest first.
+function entertainment:fresh_ways(rid)
+	local list, now, out = self.on_way[rid], self.ctx.now(), {}
+	for _, rec in ipairs(list or {}) do
+		if now - rec.at < entertainment.PUT_SETTLE_S then
+			out[#out + 1] = rec
+		end
+	end
+	self.on_way[rid] = #out > 0 and out or nil
+	return out
+end
+
+-- Lay what is on its way to the lamp over `state`, in place, in the order it
+-- went to Hue (each record's n): the noted commands where they were given,
+-- the answered PUT and the light queue's PUT in flight where they went out
+-- (e:sending; an answer with no record of it where it was answered, a PUT in
+-- flight with none after the rest), then the queue's pending PUT, which goes
+-- out after them all. A PUT that went out and is neither in flight nor
+-- answered failed: nothing of it is on its way. True when one carried a
+-- colour.
+function entertainment:on_its_way(rid, state)
+	local list = copy_list(self:fresh_ways(rid))
+	local answer = self:fresh_answer(rid)
+	if answer then
+		list[#list + 1] = answer
+	end
+	local pending, inflight = self:queued(rid)
+	local wire = self.wire[rid]
+	if inflight == nil then
+		self.wire[rid] = nil
+	elseif wire then
+		list[#list + 1] = { fields = next(wire.fields) ~= nil and wire.fields or inflight, n = wire.n }
+		inflight = nil
+	end
+	table.sort(list, function(a, b)
+		return a.n < b.n
+	end)
+	local colour = false
+	for _, rec in ipairs(list) do
+		colour = overlay(state, rec.fields) or colour
+	end
+	colour = overlay(state, inflight) or colour
+	colour = overlay(state, pending) or colour
+	return colour
+end
+
+-- The light queue put a PUT for the lamp on the wire (the driver's send: a
+-- Control4 PUT or a put-back, its gradient points and effect added): its
+-- place in the order of what is on its way (PB2 (b)), and its body's fields,
+-- a put-back's points and effect among them (N2), kept while it is in flight
+-- (ctx.queued says so) and handed to its answer (e:sent). True when recorded.
+function entertainment:sending(rid, body)
+	rid = hue_model.resource_id(rid)
+	if rid == nil then
+		return false
+	end
+	self.wire[rid] = { fields = fields_of_body(body), n = self:next_seq() }
+	return true
+end
+
+-- The light queue answered a PUT for the lamp (a Control4 PUT or a put-back,
+-- the driver's light queue): its fields, a put-back's gradient points and
+-- effect included, are on their way to the lamp until its echo, or for
+-- PUT_SETTLE_S (PB2 (b): a new sync within seconds of the last captures the
+-- put-back, not a view it had not reached yet, AC118), ordered where the PUT
+-- went out (e:sending), else now. Recorded for every lamp, held or not; a
+-- held lamp's capture never takes it. True when recorded.
+function entertainment:sent(rid, body)
+	rid = hue_model.resource_id(rid)
+	if rid == nil then
+		return false
+	end
+	local wire = self.wire[rid]
+	self.wire[rid] = nil
+	local fields = fields_of_body(body)
+	if next(fields) == nil then
+		return false
+	end
+	self.answered[rid] = { fields = fields, at = self.ctx.now(), n = wire and wire.n or self:next_seq() }
+	return true
+end
+
+-- A Control4 command for the lamp reached the bridge (the driver's HUE_SET,
+-- HUE_DIM, a load group's request, a Hue Scene's recall, off, dim or level;
+-- bridge/zone_lights.lua's group commands, for each member lamp). `word`:
+-- light fields, { scene = scene rid }, or nil (a hold, a dim, a level).
+-- `how`: "group" for a group command or a Hue Scene's recall, off, dim or
+-- level that went to Hue (its echo may reach a streaming lamp's view),
+-- "refused" for a command that never went to Hue (to a streaming lamp, or to
+-- a zone light whose lamps all stream), nil for a light command sent to the
+-- lamp.
+--   - Held and reading as syncing (a keep included): noted with its time for
+--     the late window (PB11), at most LATE_KEEP, the oldest dropped; a nil word
+--     or a hold is not carried. A "group" one also keeps its time for PB13's
+--     late echo; no echo follows any other. True.
+--   - Held, no longer syncing, after its normal report: the command reaches the
+--     lamp, so its put-back is dropped (PB13 (a)); not a "refused" one.
+--   - Held before its own streaming report: nothing (it came after the
+--     capture; the lamp obeys it until the stream takes it, then it is
+--     overridden like any change during the sync).
+--   - Not held: its fields are on their way to the lamp until its echo or
+--     PUT_SETTLE_S (PB2 (b)); a scene word has none, nor a "refused" one.
+function entertainment:asked(rid, word, how)
+	rid = hue_model.resource_id(rid)
+	if rid == nil then
+		return false
+	end
+	local now = self.ctx.now()
+	local cap = self.pre[rid]
+	if cap == nil then
+		local fields = how ~= "refused" and copy_fields(word) or nil
+		if fields then
+			local list = self:fresh_ways(rid)
+			list[#list + 1] = { fields = fields, at = now, n = self:next_seq() }
+			while #list > entertainment.LATE_KEEP do
+				table.remove(list, 1)  -- a slider drag: the oldest go, the newest win anyway
+			end
+			self.on_way[rid] = list
+		end
+		return false
+	end
+	if self:is_streaming(rid) then
+		if how == "group" then
+			cap.noted_at = now
+		end
+		local note
+		if type(word) == "table" and word.scene ~= nil then
+			local scene = hue_model.resource_id(word.scene)
+			note = scene and { scene = scene } or nil
+		elseif type(word) == "table" and word.dim == nil then
+			note = copy_fields(word)
+		end
+		if note then
+			cap.notes = cap.notes or {}
+			cap.notes[#cap.notes + 1] = { at = now, word = note }
+			while #cap.notes > entertainment.LATE_KEEP do
+				table.remove(cap.notes, 1)
+			end
+		end
+		self.ctx.log.debug("entertainment: %s syncs: a command to it is noted for as the sync ends", rid:sub(1, 8))
+		return true
+	end
+	if cap.normal_at ~= nil and not cap.reached and how ~= "refused" then
+		cap.reached = true
+		self.ctx.log.info("entertainment: %s: a command reached it after it left the sync; it is not put back",
+			rid:sub(1, 8))
+	end
+	return false
+end
+
+-- The capture (PB2) -----------------------------------------------------------------
+
+-- The capture of a lamp at the start of its held period (PB2): (a) `before` (a
+-- copy of its model before its streaming report) or its current model, (c) the
+-- view at first sight when that model already streams (a reload in the middle
+-- of a sync, PB10), logged as such; then (b) what was on its way to the lamp
+-- at that moment laid over it (on_its_way), in the order it went to Hue: a
+-- colour among it drops the view's gradient and effect, and a put-back's own
+-- points and effect come back with its colour (overlay; N2, AC118). nil
+-- without a model. Taken once per held period and never replaced.
 function entertainment:capture(rid, before)
 	local source = type(before) == "table" and before or self:model(rid)
 	if type(source) ~= "table" then
@@ -848,6 +1067,7 @@ function entertainment:capture(rid, before)
 		self.ctx.log.info("entertainment: %s already streams at its first report: its view then is all that is "
 			.. "known of its state from before the sync", rid:sub(1, 8))
 	end
+	self:on_its_way(rid, cap)
 	self.pre[rid] = cap
 	return cap
 end
@@ -869,7 +1089,7 @@ end
 function entertainment:drop(lamps, area_id)
 	for _, rid in ipairs(lamps) do
 		if not self:covered(rid, area_id) then
-			self.pre[rid], self.answered[rid] = nil, nil
+			self.pre[rid] = nil
 		end
 	end
 end
@@ -880,93 +1100,22 @@ end
 function entertainment:prune()
 	for _, rid in ipairs(sorted_keys(self.pre)) do
 		if not self:is_streaming(rid) and not self:covered(rid) then
-			self.pre[rid], self.answered[rid] = nil, nil
+			self.pre[rid] = nil
 		end
 	end
-end
-
--- Control4's words in flight (PB1) ----------------------------------------------------
-
--- The light queue's Control4 PUT for the lamp not yet answered: pending,
--- inflight (ctx.queued, pcall-wrapped; nil, nil without it).
-function entertainment:queued(rid)
-	local queued = self.ctx.queued
-	if type(queued) ~= "function" then
-		return nil, nil
-	end
-	local ok, pending, inflight = pcall(queued, rid)
-	if not ok then
-		self.ctx.log.warn("entertainment: queued failed: %s", util.echo(pending, util.LOG_MAX))
-		return nil, nil
-	end
-	return type(pending) == "table" and pending or nil, type(inflight) == "table" and inflight or nil
-end
-
--- An answered Control4 PUT for the lamp whose echo has not come, less than
--- PUT_SETTLE_S old, or nil (an older one is forgotten).
-function entertainment:fresh_answer(rid)
-	local rec = self.answered[rid]
-	if rec and self.ctx.now() - rec.at < entertainment.PUT_SETTLE_S then
-		return rec
-	end
-	self.answered[rid] = nil
-	return nil
-end
-
--- A Control4 PUT for a held lamp was answered (the driver's light queue): its
--- fields win over the view until its echo, or for PUT_SETTLE_S (PB1). True
--- when recorded; a lamp that is not held records nothing (the put-back's own
--- PUT, a lamp no sync holds).
-function entertainment:sent(rid, body)
-	rid = hue_model.resource_id(rid)
-	if rid == nil or self.pre[rid] == nil then
-		return false
-	end
-	local fields = fields_of_body(body)
-	if next(fields) == nil then
-		return false
-	end
-	self.answered[rid] = { fields = fields, at = self.ctx.now() }
-	return true
-end
-
--- True when a Control4 PUT for the lamp is in flight, or answered with its
--- echo still to come: PB13's late echo.
-function entertainment:unechoed(rid)
-	local _, inflight = self:queued(rid)
-	return inflight ~= nil or self:fresh_answer(rid) ~= nil
-end
-
--- PB12-F (KEEP_COMMANDS): a Control4 command (the light queue's fields: on,
--- brightness, x, y, mirek, a stop's level) the driver refused at a held lamp,
--- kept field by field for the put-back. True when kept.
-function entertainment:keep_command(rid, fields)
-	if not entertainment.KEEP_COMMANDS or not self:keeps() then
-		return false
-	end
-	rid = hue_model.resource_id(rid)
-	local cap = rid ~= nil and self.pre[rid] or nil
-	if not cap or not self:is_streaming(rid) or type(fields) ~= "table" then
-		return false
-	end
-	cap.kept = cap.kept or {}
-	overlay(cap.kept, fields)
-	self.ctx.log.debug("entertainment: a command to %s is kept for after the sync", rid:sub(1, 8))
-	return true
 end
 
 -- Lamps ---------------------------------------------------------------------------
 
 -- The lights module reports a change of a lamp's `streaming`. `before` is a
 -- copy of its model from before the change, nil at first sight. A lamp that
--- starts streaming starts its held period (its capture: `before`, else its
--- current model, PB2) unless one runs already: a lamp that streams again
--- before its put-back went out keeps the capture from before the first
--- stream. A lamp that stops streaming while no active area or waiting
--- restore holds it ends its held period (its stream was on an area the bridge
--- does not know); one that an area still needs notes its normal report
--- (PB13): when, its view then (HUE_END_STATE), and whether a Control4 PUT
--- sent while it streamed still has its echo to come.
+-- starts streaming starts its held period (its capture, PB2) unless one runs
+-- already: a lamp that streams again before its put-back went out keeps the
+-- capture from before the first stream. A lamp that stops streaming while no
+-- active area or waiting restore holds it ends its held period (its stream
+-- was on an area the bridge does not know); one that an area still needs
+-- notes its normal report (PB13): when, and whether a note made less than
+-- PUT_SETTLE_S before it may still have its echo to come.
 function entertainment:lamp_mode(rid, streaming, before)
 	rid = hue_model.resource_id(rid)
 	if rid == nil then
@@ -976,17 +1125,19 @@ function entertainment:lamp_mode(rid, streaming, before)
 		local cap = self.pre[rid] or self:capture(rid, before)
 		if cap then
 			cap.streamed = true
-			cap.normal_at, cap.word, cap.echo_due, cap.reached = nil, nil, nil, nil
+			cap.normal_at, cap.echo_due, cap.reached = nil, nil, nil
+		else
+			self.ctx.log.info("entertainment: %s streams with no capture (no model of it before the sync): it is "
+				.. "not put back after it", rid:sub(1, 8))
 		end
 	elseif not self:covered(rid) then
-		self.pre[rid], self.answered[rid] = nil, nil
+		self.pre[rid] = nil
 	else
 		local cap = self.pre[rid]
 		if cap then
-			local model = self:model(rid)
-			cap.normal_at = self.ctx.now()
-			cap.word = model and snapshot(model) or nil
-			cap.echo_due = self:unechoed(rid) or nil
+			local now = self.ctx.now()
+			cap.normal_at = now
+			cap.echo_due = cap.noted_at ~= nil and now - cap.noted_at < entertainment.PUT_SETTLE_S and cap.noted_at or nil
 			cap.reached = nil
 		end
 	end
@@ -994,28 +1145,29 @@ function entertainment:lamp_mode(rid, streaming, before)
 end
 
 -- An event changed the lamp's view (lights.lua, before the lamp's streaming
--- change of the same item): an answered Control4 PUT's echo is in, and after
+-- change of the same item): what was on its way to it has its echo, and after
 -- the lamp's own normal report the change reached the lamp itself, so its
--- put-back is dropped (PB13): not for the late echo of a Control4 PUT sent
--- while it streamed, and with HUE_END_STATE not for the RESTORE_AFTER_S after
--- the report (Hue's own end state).
+-- put-back is dropped (PB13 (b)): not for the late echo of a command noted
+-- while it streamed (less than PUT_SETTLE_S after the note), and with
+-- HUE_END_STATE not for the RESTORE_AFTER_S after the report (Hue's own end
+-- state, no one's word). The capture itself is never touched.
 function entertainment:lamp_changed(rid, changed)
 	rid = hue_model.resource_id(rid)
-	if rid == nil or self.taking or not touches_view(changed) then
+	if rid == nil or not touches_view(changed) then
 		return
 	end
-	self.answered[rid] = nil
+	self.answered[rid], self.on_way[rid] = nil, nil
 	local cap = self.pre[rid]
 	if not cap or cap.normal_at == nil or cap.reached or self:is_streaming(rid) then
 		return
 	end
-	if cap.echo_due then
-		cap.echo_due = nil
-		self.ctx.log.debug("entertainment: %s: the echo of a command sent during the sync", rid:sub(1, 8))
+	local now = self.ctx.now()
+	if cap.echo_due ~= nil and now - cap.echo_due < entertainment.PUT_SETTLE_S then
+		self.ctx.log.debug("entertainment: %s: the echo of a command noted during the sync", rid:sub(1, 8))
 		return
 	end
-	if entertainment.HUE_END_STATE and self.ctx.now() - cap.normal_at < entertainment.RESTORE_AFTER_S then
-		self.ctx.log.debug("entertainment: %s: Hue's own end state after the sync, no word", rid:sub(1, 8))
+	if entertainment.HUE_END_STATE and now - cap.normal_at < entertainment.RESTORE_AFTER_S then
+		self.ctx.log.debug("entertainment: %s: Hue's own end state after the sync, no one's word", rid:sub(1, 8))
 		return
 	end
 	cap.reached = true
@@ -1079,7 +1231,9 @@ function entertainment:start_restore(area)
 			entertainment.AS_HUE, area.name)
 		return
 	end
-	self.restores[area.id] = { area = view(area), lamps = lamps, timer = nil }
+	-- PB11: the late window runs from LATE_COMMAND_S before this stop.
+	self.restores[area.id] = { area = view(area), lamps = lamps, timer = nil,
+		stopped_at = self.stopped[area.id] or self.ctx.now() }
 	self:check_restores()
 end
 
@@ -1141,119 +1295,145 @@ end
 -- off state; else on, dimming.brightness and color.xy or
 -- color_temperature.mirek as its color_mode says, and, from `extras`, a
 -- gradient's points and mode and an effect that runs (N2) [assumed: the
--- shapes of the community CLIP v2 models; AM26]. Every number passes
--- common/num.lua: brightness within 0..100, x and y within 0..1, mirek a
--- whole number within the lamp's range (`model`'s, else 153..500). nil for a
--- state without `on`.
-function entertainment.state_body(state, model, extras)
+-- shapes of the community CLIP v2 models; AM26]. `duration_ms` (the fade,
+-- PUT_BACK_FADE_MS) adds dynamics.duration to an on and an off body alike: a
+-- whole number of ms within Hue's 1..6 000 000, none for 0 or less or no
+-- number. Every number passes common/num.lua: brightness within 0..100, x
+-- and y within 0..1, mirek a whole number within the lamp's range (`model`'s,
+-- else 153..500). nil for a state without `on`.
+function entertainment.state_body(state, model, extras, duration_ms)
 	if type(state) ~= "table" then
 		return nil
 	end
+	local duration = num.int(num.clamp(duration_ms, 0, DURATION_MAX_MS))
+	if duration and duration < 1 then
+		duration = nil
+	end
+	local body
 	if state.on == false then
-		return { on = { on = false } }
-	end
-	if state.on ~= true then
+		body = { on = { on = false } }
+	elseif state.on ~= true then
 		return nil
-	end
-	local body = { on = { on = true } }
-	local brightness = num.clamp(state.brightness, 0, 100)
-	if brightness then
-		body.dimming = { brightness = brightness }
-	end
-	if state.color_mode == "xy" then
-		local x, y = num.clamp(state.x, 0, 1), num.clamp(state.y, 0, 1)
-		if x and y then
-			body.color = { xy = { x = x, y = y } }
+	else
+		body = { on = { on = true } }
+		local brightness = num.clamp(state.brightness, 0, 100)
+		if brightness then
+			body.dimming = { brightness = brightness }
 		end
-	elseif state.color_mode == "ct" then
-		model = type(model) == "table" and model or {}
-		local lo = num.finite(model.mirek_min) or MIREK_MIN
-		local hi = num.finite(model.mirek_max) or MIREK_MAX
-		local mirek = num.int(num.clamp(state.mirek, lo, math.max(lo, hi)))
-		if mirek then
-			body.color_temperature = { mirek = mirek }
+		if state.color_mode == "xy" then
+			local x, y = num.clamp(state.x, 0, 1), num.clamp(state.y, 0, 1)
+			if x and y then
+				body.color = { xy = { x = x, y = y } }
+			end
+		elseif state.color_mode == "ct" then
+			model = type(model) == "table" and model or {}
+			local lo = num.finite(model.mirek_min) or MIREK_MIN
+			local hi = num.finite(model.mirek_max) or MIREK_MAX
+			local mirek = num.int(num.clamp(state.mirek, lo, math.max(lo, hi)))
+			if mirek then
+				body.color_temperature = { mirek = mirek }
+			end
 		end
-	end
-	if type(extras) == "table" then
-		if has_points(extras.gradient) then
-			local points = {}
-			for i, p in ipairs(extras.gradient) do
-				local x, y = num.clamp(p.x, 0, 1), num.clamp(p.y, 0, 1)
-				if not (x and y) then
-					points = nil
-					break
+		if type(extras) == "table" then
+			if has_points(extras.gradient) then
+				local points = {}
+				for i, p in ipairs(extras.gradient) do
+					local x, y = num.clamp(p.x, 0, 1), num.clamp(p.y, 0, 1)
+					if not (x and y) then
+						points = nil
+						break
+					end
+					points[i] = { color = { xy = { x = x, y = y } } }
 				end
-				points[i] = { color = { xy = { x = x, y = y } } }
+				if points then
+					body.gradient = { points = points, mode = extras.gradient_mode }
+				end
 			end
-			if points then
-				body.gradient = { points = points, mode = extras.gradient_mode }
+			if active_effect(extras.effect) then
+				body.effects = { effect = extras.effect }
 			end
 		end
-		if active_effect(extras.effect) then
-			body.effects = { effect = extras.effect }
-		end
+	end
+	if duration then
+		body.dynamics = { duration = duration }
 	end
 	return body
 end
 
--- A lamp's last word (PB1) and its put-back body (PB3): the view (`view`,
--- the restore's GET, else the lights model; with HUE_END_STATE the view at
--- the lamp's normal report), under a command kept by PB12-F, an answered
--- Control4 PUT whose echo has not come (not over a fetched view), and the
--- light queue's PUT in flight and pending, in that order. A gradient's
--- points and an effect go with an on word while nothing was asked of its
--- colour during the sync, or when the gradient or the effect itself was
--- (N2). PB4: without a model, the capture, logged. Returns body, word; nil
--- with neither model nor capture.
-function entertainment:last_word(rid, view_now)
+-- The notes of the late window for a restore of an area that stopped at
+-- `stopped_at` (PB11): those from LATE_COMMAND_S before it on, oldest first;
+-- none when LATE_COMMAND_S is 0 or less (the strict reading).
+local function late_notes(cap, stopped_at)
+	local window = num.finite(entertainment.LATE_COMMAND_S)
+	if not window or window <= 0 or type(cap.notes) ~= "table" then
+		return {}
+	end
+	local from, out = (num.finite(stopped_at) or 0) - window, {}
+	for _, note in ipairs(cap.notes) do
+		if note.at >= from then
+			out[#out + 1] = note
+		end
+	end
+	return out
+end
+
+-- A lamp's put-back (PB3, PB11): its capture with the late commands of a stop
+-- at `stopped_at` merged over it in order (the light fields; a scene note
+-- merges nothing), a gradient's points and an effect from the capture with an
+-- on body unless a late command carried a colour (N2), and the fade. Returns
+-- body, word (the state sent), how ("before", or "late" when a late command
+-- was merged), and the scene rid when the latest late note is a scene (the
+-- restore then recalls it again and sends no body). PB4: without a model the
+-- capture goes, logged, its mirek within Hue's 153..500. nil without a
+-- capture.
+function entertainment:put_back_body(rid, stopped_at)
 	local cap = self.pre[rid]
-	local model = view_now or self:model(rid)
-	local base
-	if model == nil then
-		if cap == nil then
-			return nil
+	if cap == nil then
+		return nil
+	end
+	local notes = late_notes(cap, stopped_at)
+	local last = notes[#notes]
+	local word, colour = snapshot(cap), false
+	for _, note in ipairs(notes) do
+		if note.word.scene == nil then
+			colour = overlay(word, note.word) or colour
 		end
-		self.ctx.log.info("entertainment: %s has no model at the put-back: its state from before the sync goes",
-			rid:sub(1, 8))
-		base = snapshot(cap)
-	elseif entertainment.HUE_END_STATE and cap and cap.word then
-		base = snapshot(cap.word)
-	else
-		base = snapshot(model)
 	end
-	local word = snapshot(base)
-	local colour = cap ~= nil and apply_kept(word, cap.kept) or false
-	if view_now == nil then
-		local answer = self:fresh_answer(rid)
-		colour = (answer ~= nil and overlay(word, answer.fields)) or colour
-	end
-	local pending, inflight = self:queued(rid)
-	colour = overlay(word, inflight) or colour
-	colour = overlay(word, pending) or colour
 	local extras
-	if word.on == true and not colour then
-		local same = cap == nil or same_colour(cap, base)
-		local gradient = has_points(base.gradient) and (same or not same_points(cap.gradient, base.gradient))
-		local effect = active_effect(base.effect) and (same or not same_effect(cap.effect, base.effect))
-		if gradient or effect then
-			extras = { gradient = gradient and base.gradient or nil, gradient_mode = gradient and base.gradient_mode or nil,
-				effect = effect and base.effect or nil }
-		end
+	if word.on == true and not colour and (has_points(cap.gradient) or active_effect(cap.effect)) then
+		extras = { gradient = copy_points(cap.gradient), gradient_mode = cap.gradient_mode,
+			effect = active_effect(cap.effect) and cap.effect or nil }
 	end
 	word.gradient = extras and extras.gradient or nil
 	word.gradient_mode = extras and extras.gradient_mode or nil
 	word.effect = extras and extras.effect or nil
-	return entertainment.state_body(word, model or {}, extras), word
+	local model = self:model(rid)
+	if model == nil then
+		self.ctx.log.info("entertainment: %s has no model at the put-back: its state from before the sync goes",
+			rid:sub(1, 8))
+	end
+	local body = entertainment.state_body(word, model or {}, extras, entertainment.PUT_BACK_FADE_MS)
+	return body, word, #notes > 0 and "late" or "before", last and last.word.scene or nil
 end
 
--- The lamp's put-back body now, and its last word (16.2): what the restore
--- would send if it ran now.
+-- The lamp's put-back now (16.2): what the restore would send if it ran now,
+-- for the stop of the waiting restore that holds the lamp, else for a stop
+-- now: body, word. nil for a lamp with no capture.
 function entertainment:body(rid)
 	rid = hue_model.resource_id(rid)
 	if rid == nil then
 		return nil
 	end
-	return self:last_word(rid)
+	local stopped_at = self.ctx.now()
+	for _, id in ipairs(sorted_keys(self.restores)) do
+		local restore = self.restores[id]
+		if contains(restore.lamps, rid) then
+			stopped_at = restore.stopped_at or stopped_at
+			break
+		end
+	end
+	local body, word = self:put_back_body(rid, stopped_at)
+	return body, word
 end
 
 -- One lamp's PUT through ctx.put_back; true when it was queued.
@@ -1272,42 +1452,28 @@ function entertainment:send_back(rid, body)
 	return queued ~= false
 end
 
--- RESTORE_FETCH (PB1, N1): one GET of the light collection; done(views), the
--- normalised lights of `lamps` by rid, or done(nil) when the GET failed (the
--- put-back then sends what the lights module knows). The lamps' items go to
--- the lights module as an update, so their devices show the view (PB6b),
--- with no PB13 on that hand-over.
-function entertainment:fetch_view(lamps, done)
-	local want = {}
-	for _, rid in ipairs(lamps) do
-		want[rid] = true
+-- PB11: recall a Hue Scene again after the stream (ctx.recall); true when it
+-- went. Without ctx.recall, or when it raises or answers false, the scene's
+-- lamps get their put-back instead (logged).
+function entertainment:recall_again(scene, area)
+	local recall = self.ctx.recall
+	if type(recall) ~= "function" then
+		self.ctx.log.warn("entertainment: no recall in ctx; the lamps of scene %s get their put-back", scene:sub(1, 8))
+		return false
 	end
-	self.ctx.http({ path = entertainment.LIGHT_PATH, method = "GET" }, function(r)
-		self:protect("put-back GET", function()
-			local items = type(r) == "table" and r.ok and type(r.json) == "table" and r.json.data or nil
-			if type(items) ~= "table" then
-				local why = type(r) == "table" and not r.ok and util.echo(r.err, util.LOG_MAX) or "malformed response"
-				self.ctx.log.warn("entertainment: GET %s before the put-back: %s; the lamps get what the bridge "
-					.. "last reported", entertainment.LIGHT_PATH, why)
-				return done(nil)
-			end
-			local views, mine = {}, {}
-			for _, item in ipairs(items) do
-				local light = type(item) == "table" and want[item.id] and hue_model.light(item) or nil
-				if light then
-					views[light.rid] = light
-					mine[#mine + 1] = item
-				end
-			end
-			local lights = #mine > 0 and self:lights_module() or nil
-			if lights and type(lights.on_container) == "function" then
-				self.taking = true
-				self:protect("lights view", lights.on_container, lights, { type = "update", data = mine })
-				self.taking = false
-			end
-			done(views)
-		end)
-	end)
+	local ok, went = pcall(recall, scene)
+	if not ok then
+		self.ctx.log.warn("entertainment: recall failed for scene %s: %s; its lamps get their put-back", scene:sub(1, 8),
+			util.echo(went, util.LOG_MAX))
+		return false
+	end
+	if went == false then
+		self.ctx.log.warn("entertainment: scene %s was not recalled; its lamps get their put-back", scene:sub(1, 8))
+		return false
+	end
+	self.ctx.log.info("entertainment: scene %s recalled again after the sync of %s: the command given as it ended",
+		scene:sub(1, 8), area.name)
+	return true
 end
 
 function entertainment:run_restore(id, restore)
@@ -1323,56 +1489,66 @@ function entertainment:run_restore(id, restore)
 			entertainment.AS_HUE, area.name)
 		return
 	end
-	if not entertainment.RESTORE_FETCH then
-		return self:put_lamps_back(id, area, restore.lamps)
-	end
-	local gen = self.gen
-	self.fetching[id] = restore
-	self:fetch_view(restore.lamps, function(views)
-		if self.fetching[id] == restore then
-			self.fetching[id] = nil
-		end
-		if gen == self.gen then
-			self:protect("restore", self.put_lamps_back, self, id, area, restore.lamps, views)
-		end
-	end)
+	return self:put_lamps_back(id, area, restore.lamps, restore.stopped_at or self.ctx.now())
 end
 
 -- PB3: every lamp of the area that streamed in its held period, does not
--- stream now and is held by no other active or kept area gets one PUT of its
--- last word, unless a change reached it after its stream (PB13); the held
--- period of every such lamp ends, sent or not. A lamp that streams again (in
--- another area) stays held for later.
-function entertainment:put_lamps_back(id, area, lamps, views)
-	local count, how = 0, {}
+-- stream now and is held by no other active or kept area gets one faded PUT
+-- of its capture with the late commands merged (PB11), unless a change
+-- reached it after its stream or a light-queue PUT for it is pending or in
+-- flight (PB13); a lamp whose latest late command is a scene gets the scene
+-- recalled again instead, once per scene. The held period of every such lamp
+-- ends, sent or not. A lamp that streams again (in another area) stays held
+-- for later.
+function entertainment:put_lamps_back(id, area, lamps, stopped_at)
+	local count, how, scenes, order = 0, {}, {}, {}
 	for _, rid in ipairs(lamps) do
-		local fetched = views and views[rid] or nil
-		if not (self:held_active(rid, id) or self:is_streaming(rid) or (fetched and fetched.streaming == true)
-			or self:kept_elsewhere(rid, id)) then
+		if not (self:held_active(rid, id) or self:is_streaming(rid) or self:kept_elsewhere(rid, id)) then
 			local cap = self.pre[rid]
-			if cap and cap.streamed and cap.reached then
-				self.ctx.log.debug("entertainment: %s is not put back: a change reached it after the sync", rid:sub(1, 8))
-			elseif cap and cap.streamed then
-				local body, word = self:last_word(rid, fetched)
-				if body and self:send_back(rid, body) then
-					count = count + 1
-					how[same_word(cap, word) and "before" or "asked"] = true
-					self.ctx.log.debug("entertainment: %s put back after the sync of %s", rid:sub(1, 8), area.name)
+			if cap and cap.streamed then
+				local pending, inflight = self:queued(rid)
+				if cap.reached then
+					self.ctx.log.debug("entertainment: %s is not put back: a change reached it after the sync", rid:sub(1, 8))
+				elseif pending or inflight then
+					self.ctx.log.debug("entertainment: %s is not put back: a command to it is on its way", rid:sub(1, 8))
+				else
+					local body, _, kind, scene = self:put_back_body(rid, stopped_at)
+					if scene then
+						if not scenes[scene] then
+							scenes[scene], order[#order + 1] = {}, scene
+						end
+						table.insert(scenes[scene], { rid = rid, body = body, kind = kind })
+					elseif body and self:send_back(rid, body) then
+						count = count + 1
+						how[kind] = true
+						self.ctx.log.debug("entertainment: %s put back after the sync of %s", rid:sub(1, 8), area.name)
+					end
 				end
 			end
-			self.pre[rid], self.answered[rid] = nil, nil
+			self.pre[rid] = nil
+		end
+	end
+	for _, scene in ipairs(order) do
+		if self:recall_again(scene, area) then
+			count = count + #scenes[scene]
+			how.late = true
+		else
+			for _, lamp in ipairs(scenes[scene]) do
+				if lamp.body and self:send_back(lamp.rid, lamp.body) then
+					count = count + 1
+					how[lamp.kind] = true
+				end
+			end
 		end
 	end
 	if count > 0 then
-		local kind = (how.asked and how.before) and "mixed" or (how.asked and "asked" or "before")
+		local kind = (how.late and how.before) and "mixed" or (how.late and "late" or "before")
 		self.ctx.log.info("entertainment: %s", entertainment.restored_text(area, count, kind))
 		self:protect("on_restored", self.ctx.on_restored, area, count, kind)
 	end
 end
 
 function entertainment:stop()
-	self.gen = self.gen + 1
-	self.fetching = {}
 	for _, id in ipairs(sorted_keys(self.restores)) do
 		self:cancel_restore(id)
 	end
@@ -1615,11 +1791,11 @@ function entertainment:pre_sync(rid)
 	return out
 end
 
--- Last Action texts (stage 1 §4.4; the put-back's `how`, #602: AC57, AC79).
+-- Last Action texts (stage 1 §4.4; the put-back's `how`, #602: AC57, AC60).
 entertainment.RESTORED_HOW = {
 	before = "their state from before the sync",
-	asked = "what was asked during the sync",
-	mixed = "what was asked during the sync, or their state from before it",
+	late = "the command given as the sync ended",
+	mixed = "their state from before the sync, or the command given as it ended",
 }
 
 function entertainment.started_text(area)

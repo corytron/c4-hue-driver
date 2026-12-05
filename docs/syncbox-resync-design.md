@@ -672,7 +672,7 @@ Verified in the code of build 723 (`src/hue_syncbox/`, `src/hue_bridge/`):
 | V5 | A stop to `SYNC_ACTIVE` 0 fires Sync Stopped and releases the hand-set holds; `prg.icons` follows `programming:icon_state`; programming reads the model through `model_now` | `syncbox/programming.lua` (`_after`, `events_of`, `_effective`), `driver.lua` `prg.icons` |
 | V6 | `av` keeps a route and no "sync wanted" flag; `follow` acts on room, wiring and contact changes only and skips an intent the box already shows (`differs`) | `syncbox/av.lua`, `syncbox/follow.lua` |
 | V7 | `state.lua` reads each input's name, type and status, not `hdmi.output`, `contentSpecs`, the two support flags or `registrations`; it keeps `link_auto_sync` and `model.wiring` (`in_line`, `behind_receiver`, `second_output`) | `syncbox/state.lua` `read_inputs`, `read_behavior` |
-| V8 | The bridge puts lamps back `RESTORE_AFTER_S` = 3 s after the last lamp of an area stops streaming, and a stream that starts again cancels it; `HUE_SYNCBOX_STATE` carries `syncing` and feeds the W10 guard and the stream label (`label_owners`: a box that reports `syncing` false labels nothing); the lamps' `streaming` is the lamp model's flag that the command guard, the zone lights and the scenes read | `hue_bridge/bridge/entertainment.lua` `transition`, `check_restores`, `stream_label`; `bridge/syncboxes.lua` `state`, `label_owners`; `bridge/lights.lua` `is_streaming`; `bridge/zone_lights.lua` `stream_view`. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2 PB3, PB3b): the put-back always sends every lamp that streamed its last word, not only where Hue's view differs; the wait is 3 s where a bound box names the area, 12 s otherwise |
+| V8 | The bridge puts lamps back `RESTORE_AFTER_S` = 3 s after the last lamp of an area stops streaming, and a stream that starts again cancels it; `HUE_SYNCBOX_STATE` carries `syncing` and feeds the W10 guard and the stream label (`label_owners`: a box that reports `syncing` false labels nothing); the lamps' `streaming` is the lamp model's flag that the command guard, the zone lights and the scenes read | `hue_bridge/bridge/entertainment.lua` `transition`, `check_restores`, `stream_label`; `bridge/syncboxes.lua` `state`, `label_owners`; `bridge/lights.lua` `is_streaming`; `bridge/zone_lights.lua` `stream_view`. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2 PB3, PB3b; and 2026-12-05): the put-back always sends every lamp that streamed its state from before the sync, faded over 3 s (a command given in the sync's last 10 s merged, R8; the last word of 2026-12-04 withdrawn), not only where Hue's view differs; the wait is 3 s where a bound box names the area, 12 s otherwise |
 | V9 | "Let Control4 choose inputs" writes `linkAutoSync` 0 | `syncbox/offers.lua` `PER_INPUT`. **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD10, 4.9): the choice is gone; `syncbox/own.lua` writes `linkAutoSync` 0 by itself, except on a second output with Follow Room None (N4) |
 | V10 | Order of a good read: `hello(false)` (the bridge's STATE) runs before `route.on_read` (where `av:confirm` ends the queue's writes) and before `prg.on_read`; `route.set_wiring` clears the queue and `av` on a wiring change, `per.boundary` returns while the raw model does not sync, `per.av_settings` reads the raw model | `driver.lua` `poll.on_state`, `route.set_wiring`, `per.boundary`, `per.av_settings` |
 | V11 | The box driver has no Attention row: Attention is the end of the Status row plus one log warning | `driver.lua` `ofr.attention_note`, `route.build`'s `follow` notify |
@@ -1445,14 +1445,14 @@ the Lighting menu. What applies:
   stop the sync; it ends when the box says `keeping` false, at the cap or when
   the stream returns. The coordinator adds a note under D21 in
   `docs/c4-lighting-guidelines.md`; no row changes status.
-  **Superseded 2026-12-04** in its commands and its put-back (#602,
-  [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2, 12):
-  with After A Sync Ends = Put the lights back a command to a held lamp is
-  sent and kept in the bridge's view (PB12), and the lamps are put back to
-  their last word, a command or a Hue-side change made during the sync
-  included, and to their state from before the sync only when nothing was
-  asked. The keep itself is unchanged, and a cure's stop is kept the same
-  way (PB7).
+  **Amended 2026-12-05** in its put-back (#602,
+  [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2, 12; it
+  replaces the last word of 2026-12-04): a command to a held lamp is
+  refused as before (PB12), and the lamps are put back to their state from
+  before the sync, faded over 3 s, whatever was asked of them during the
+  sync, from Control4 or Hue; a command given in the sync's last 10 s is
+  merged (R8). The keep itself is unchanged, and a cure's stop is kept the
+  same way (PB7).
 - **Dealer view**: every state the guard holds is visible in a row, and
   nothing happens that the Documentation tab does not say.
 

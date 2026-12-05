@@ -380,21 +380,21 @@ A proposal for the design contract, built on the guidelines in 5.4.
 When the stream ends, every device reports Hue's end state as an ordinary
 change from outside Control4.
 
-**Kept as history; amended 2026-12-04** (#602,
-[`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2 PB1, PB12,
-N1). This is a research note of 2026-11-13, and 5.2 and 5.3 stay as
-written. What the 2.0 drivers now do: measured on the house, a PUT to a
-streaming lamp answers 200 and changes only the bridge's REST view, and the
-lamp keeps the last streamed frame until a command reaches it (AF10). With
-After A Sync Ends = Put the lights back, a Control4 command to a streaming
-lamp, or to a zone light whose lamps all stream, **is sent** (PB12): the
-bridge keeps it in its view, the device shows it at once with Last Action
-`Kept for after the sync: ...`, and the put-back gives every lamp that
-streamed its last word when the sync ends. With As Hue decides it is not
-sent (PB5), as 5.3's default proposed. Whether an event follows a change to
-a streaming lamp's view, so that "no reports" and "no events while the
-stream runs" above would hold only for the stream's own frames, is measured
-by AM26 (PB1, N1).
+**Kept as history; amended 2026-12-05** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2 PB1, PB6,
+PB12; it replaces the amendment of 2026-12-04). This is a research note of
+2026-11-13, and 5.2 and 5.3 stay as written. What the 2.0 drivers now do:
+measured on the house (2026-12-03), a PUT to a streaming lamp answers 200
+and changes only the bridge's REST view, and the lamp keeps the last
+streamed frame until a command reaches it (AF10). So with After A Sync Ends
+= Put the lights back the put-back always sends every lamp that streamed its
+state from before the sync, faded over 3 s, whatever was asked of it during
+the sync. A Control4 command to a streaming lamp, or to a zone light whose
+lamps all stream, is refused under both values, as 5.3's default proposed
+(PB12); one given in the sync's last 10 s is merged into the put-back (R8).
+Whether an event follows a change to a streaming lamp's view, so that "no
+reports" and "no events while the stream runs" above would hold only for
+the stream's own frames, is measured by AM26 (PB6b, N1).
 
 ### 5.4 Control4 guidelines
 

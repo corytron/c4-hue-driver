@@ -2965,6 +2965,301 @@ describe("Hue Bridge driver", function()
 		end)
 	end)
 
+	-- #602 (docs/syncbox-awake-design.md 10.2, rewritten 2026-12-05; 16.3's
+	-- coordinator specs): the bridge driver's hooks of the put-back. HUE_SET and
+	-- HUE_DIM to a streaming lamp queue nothing and answer with the known state
+	-- under both After A Sync Ends values (D21 as before #602); a HUE_SET, a load
+	-- group's request for a streaming member and a Hue Scene's off or recall are
+	-- noted (entertainment:asked) for R8's late window; a put-back leaves the
+	-- light queue with dynamics.duration 3000 (the fade) and a gradient's points;
+	-- a scene that is a lamp's latest late command is recalled again after the
+	-- stream; After A Sync Ends tells the devices nothing.
+	describe("the put-back's hooks (#602)", function()
+		local E = require("fixtures.hue_entertainment")
+		local json = require("dkjson")
+		local LIGHT_URL = "https://192.0.2.10/clip/v2/resource/light/"
+		local SCENE_URL = "https://192.0.2.10/clip/v2/resource/scene/"
+		local GROUPED_URL = "https://192.0.2.10/clip/v2/resource/grouped_light/"
+		local CAPS = { has_color = true, has_cct = true, mirek_min = 153, mirek_max = 500, min_dim = 0.2 }
+		local EMPTY = '{"errors":[],"data":[]}'
+		local ZONE_RID = "7d6c5b4a-0000-4000-8000-0000000zn602"
+		local GROUPED_RID = "8e7d6c5b-0000-4000-8000-0000000gl602"
+		local SCENE_RID = "5c3d2e1f-0000-4000-8000-0000000sc602"
+		-- A Hue zone of the TV's left lamp and its bar, with its grouped_light.
+		local ZONE = json.encode({ errors = {}, data = { { id = ZONE_RID, type = "zone",
+			metadata = { name = "TV Zone", archetype = "tv" },
+			children = { { rid = E.rids.tv_left, rtype = "light" }, { rid = E.rids.tv_bar, rtype = "light" } },
+			services = { { rid = GROUPED_RID, rtype = "grouped_light" } } } } })
+		-- A Hue scene of that zone, as the bridge lists it.
+		local SCENE = json.encode({ errors = {}, data = { { id = SCENE_RID, type = "scene",
+			metadata = { name = "Movie" }, group = { rid = ZONE_RID, rtype = "zone" },
+			actions = { { target = { rid = E.rids.tv_left, rtype = "light" }, action = { on = { on = true },
+				dimming = { brightness = 20 } } }, { target = { rid = E.rids.tv_bar, rtype = "light" },
+				action = { on = { on = true }, dimming = { brightness = 20 } } } },
+			status = { active = "inactive" } } } })
+		local env, c4, stream_t, n_event, real_time
+
+		-- Every resource GET not yet answered, with the entertainment fixture and the zone.
+		local function serve()
+			local bodies = { light = E.light, device = E.device, entertainment = E.entertainment,
+				entertainment_configuration = E.configuration, zone = ZONE, scene = SCENE,
+				bridge = '{"errors":[],"data":[{"id":"x","type":"bridge","bridge_id":"001788fffe25b8f8"}]}' }
+			local progress = true
+			while progress do
+				progress = false
+				for _, t in ipairs(c4.transfers) do
+					local kind = t.method == "GET" and #t.responses == 0 and t.url:match("/clip/v2/resource/([%w_]+)$")
+					if kind and not t.served then
+						t.served, progress = true, true
+						t:respond(200, bodies[kind] or EMPTY)
+					end
+				end
+			end
+		end
+
+		-- One event-stream container (JSON text, a list) on the bridge's stream.
+		local function push(text)
+			n_event = n_event + 1
+			stream_t:chunk("id: " .. n_event .. ":0\ndata: " .. text .. "\n\n")
+		end
+
+		-- The PUTs to `url` from transfer `from` on, as { rid, body }; each answered 200.
+		local puts_to
+		function puts_to(url, from)
+			local out = {}
+			for i = from or 1, #c4.transfers do
+				local t = c4.transfers[i]
+				if t.method == "PUT" and t.url:find(url, 1, true) == 1 then
+					out[#out + 1] = { rid = t.url:sub(#url + 1), body = json.decode(t.data) }
+					if not t.answered200 then
+						t.answered200 = true
+						t:respond(200, EMPTY)
+					end
+				end
+			end
+			return out
+		end
+
+		-- Time on in steps of 200 ms, every PUT answered as it goes out.
+		local function run(ms)
+			for _ = 1, math.ceil(ms / 200) do
+				c4.advance(200)
+				puts_to("https://192.0.2.10/clip/v2/resource/", 1)
+			end
+		end
+
+		local function body_for(list, key)
+			for _, p in ipairs(list) do
+				if p.rid == E.rids[key] then
+					return p.body
+				end
+			end
+		end
+
+		-- The HUE_STATE messages to device 2004 from message `from` on.
+		local function states(from)
+			local out = {}
+			for i = from or 1, #c4.sent do
+				local m = c4.sent[i]
+				if m.id == 2004 and m.command == "HUE_STATE" then out[#out + 1] = m.params end
+			end
+			return out
+		end
+
+		local function start_tv()
+			push(E.events.area_status("tv", "active"))
+			push(E.events.lamp_mode(E.tv_lamps, "streaming"))
+		end
+
+		local function stop_tv()
+			push(E.events.area_status("tv", "inactive"))
+			push(E.events.lamp_mode(E.tv_lamps, "normal"))
+		end
+
+		before_each(function()
+			quiet()
+			-- The entertainment module's clock is os.time (driver.lua's module_ctx):
+			-- here it follows the fake runtime's, so the late window can be measured.
+			real_time = os.time
+			rawset(os, "time", function(t)
+				if t ~= nil then
+					return real_time(t)
+				end
+				return 1765000000 + math.floor((c4 and c4.now_ms or 0) / 1000)
+			end)
+			env, c4 = paired_driver()
+			c4.persist.hue_lights = { [E.rids.tv_left] = { device_id = 2004, name = "TV Left", model = "Hue color lamp",
+				caps = CAPS } }
+			c4.persist.hue_scenes = { [SCENE_RID] = { device_id = 2007, name = "Movie", group_rid = ZONE_RID } }
+			c4:Bind(2004, 5001, 2005, 5001, "LIGHT_V2")
+			env.OnDriverLateInit("DIT_STARTUP")
+			answer_check(c4)
+			stream_t = c4.last_transfer()
+			stream_t:respond_headers(200, {})
+			c4.advance(2500)
+			serve()
+			n_event = 100
+			-- The strip is a gradient lamp before the sync (N2).
+			push(json.encode({ { creationtime = "2026-12-05T20:00:00Z", id = "evt-gradient", type = "update",
+				data = { { id = E.rids.tv_strip, type = "light", gradient = { mode = "interpolated_palette",
+					points = { { color = { xy = { x = 0.2, y = 0.3 } } }, { color = { xy = { x = 0.6, y = 0.35 } } } } } } } } }))
+		end)
+
+		after_each(function()
+			rawset(os, "time", real_time)
+		end)
+
+		it("refuses HUE_SET and HUE_DIM to a streaming lamp under both values: nothing queued, the known state", function()
+			start_tv()
+			for _, value in ipairs({ "Put the lights back", "As Hue decides" }) do
+				env.Properties["After A Sync Ends"] = value
+				env.OnPropertyChanged("After A Sync Ends")
+				local n, m = #c4.transfers, #c4.sent
+				env.ExecuteCommand("HUE_SET", { rid = E.rids.tv_left, brightness = "70", rate = "2000" })
+				env.ExecuteCommand("HUE_SET", { rid = E.rids.tv_left, on = "false", group = "4001" })
+				env.ExecuteCommand("HUE_DIM", { rid = E.rids.tv_left, direction = "up", duration = "5000" })
+				c4.advance(1000)
+				assert.same({}, puts_to(LIGHT_URL, n + 1), value)
+				local st = states(m + 1)
+				assert.equal(3, #st, value)
+				for _, p in ipairs(st) do
+					assert.same({ "streaming", "true", "60" }, { p.reason, p.streaming, p.brightness }, value)
+				end
+			end
+		end)
+
+		it("tells the devices nothing when After A Sync Ends changes during a sync", function()
+			start_tv()
+			local m = #c4.sent
+			env.Properties["After A Sync Ends"] = "As Hue decides"
+			env.OnPropertyChanged("After A Sync Ends")
+			env.Properties["After A Sync Ends"] = "Put the lights back"
+			env.OnPropertyChanged("After A Sync Ends")
+			assert.equal(m, #c4.sent)
+		end)
+
+		it("puts every streamed lamp back with the fade and its gradient, a late command merged (PB3, PB11)", function()
+			start_tv()
+			env.ExecuteCommand("HUE_SET", { rid = E.rids.tv_left, on = "false", group = "4001" })  -- Goodnight
+			local n = #c4.transfers
+			stop_tv()
+			run(13000)  -- RESTORE_UNBOUND_S: no sync box names the area here
+			local puts = puts_to(LIGHT_URL, n + 1)
+			assert.equal(5, #puts)
+			assert.same({ on = { on = false }, dynamics = { duration = 3000 } }, body_for(puts, "tv_left"),
+				"the off given as the sync ended, faded")
+			local strip = body_for(puts, "tv_strip")
+			assert.same({ on = { on = true }, dimming = { brightness = 80 }, color = { xy = { x = 0.3127, y = 0.329 } },
+				gradient = { mode = "interpolated_palette", points = { { color = { xy = { x = 0.2, y = 0.3 } } },
+					{ color = { xy = { x = 0.6, y = 0.35 } } } } }, dynamics = { duration = 3000 } }, strip)
+			assert.same({ on = { on = false }, dynamics = { duration = 3000 } }, body_for(puts, "tv_right"))
+			assert.truthy(env.Properties["Last Action"]:find("^Lights put back after the sync: Living Room TV"),
+				env.Properties["Last Action"])
+		end)
+
+		it("drops a command given more than 10 s before the stop: the state from before the sync goes (PB6)", function()
+			start_tv()
+			env.ExecuteCommand("HUE_SET", { rid = E.rids.tv_left, on = "false" })
+			run(15000)
+			local n = #c4.transfers
+			stop_tv()
+			run(13000)
+			assert.same({ on = { on = true }, dimming = { brightness = 60 }, color_temperature = { mirek = 370 },
+				dynamics = { duration = 3000 } }, body_for(puts_to(LIGHT_URL, n + 1), "tv_left"))
+		end)
+
+		it("notes a Hue Scene's off for its lamps, which still goes to Hue, and it ends the film faded out", function()
+			start_tv()
+			local n = #c4.transfers
+			env.ExecuteCommand("HUE_SCENE_OFF", { rid = SCENE_RID })
+			run(1000)
+			assert.equal(1, #puts_to(GROUPED_URL, n + 1), "the group's off went to Hue")
+			n = #c4.transfers
+			stop_tv()
+			-- Its echo, after the lamps read normal: it reached only the view (PB13).
+			push(E.events.lamp_state({ tv_left = { on = false } }))
+			run(13000)
+			local puts = puts_to(LIGHT_URL, n + 1)
+			assert.same({ on = { on = false }, dynamics = { duration = 3000 } }, body_for(puts, "tv_left"))
+			assert.same({ on = { on = false }, dynamics = { duration = 3000 } }, body_for(puts, "tv_bar"))
+			assert.same({ on = { on = true }, dimming = { brightness = 45.5 }, color_temperature = { mirek = 300 },
+				dynamics = { duration = 3000 } }, body_for(puts, "floor"), "not in the scene's zone")
+		end)
+
+		it("lets a Hue change after the lamp's normal report stand, a HUE_SET refused a moment before it no echo (PB13)",
+			function()
+			start_tv()
+			env.ExecuteCommand("HUE_SET", { rid = E.rids.tv_left, brightness = "70" })  -- refused, never sent
+			run(1000)
+			local n = #c4.transfers
+			stop_tv()
+			push(E.events.lamp_state({ tv_left = { brightness = "33" } }))  -- the Hue app
+			run(13000)
+			local puts = puts_to(LIGHT_URL, n + 1)
+			assert.is_nil(body_for(puts, "tv_left"), "the change reached the lamp: no put-back over it")
+			assert.equal(4, #puts)
+		end)
+
+		-- AC118 with N2: a gradient lamp's put-back still on its way when the next
+		-- sync starts is that sync's capture, its points and mode included.
+		describe("a new sync while a gradient lamp's put-back is on its way (AC118)", function()
+			local GRADIENT = { mode = "interpolated_palette", points = { { color = { xy = { x = 0.2, y = 0.3 } } },
+				{ color = { xy = { x = 0.6, y = 0.35 } } } } }
+			local STRIP = { on = { on = true }, dimming = { brightness = 80 }, color = { xy = { x = 0.3127, y = 0.329 } },
+				gradient = GRADIENT, dynamics = { duration = 3000 } }
+
+			-- During the film the Hue app sets the strip to one colour: its view.
+			local function sync_with_app_change()
+				start_tv()
+				push(json.encode({ { creationtime = "2026-12-05T21:00:00Z", id = "evt-app", type = "update",
+					data = { { id = E.rids.tv_strip, type = "light", color = { xy = { x = 0.6, y = 0.3 } },
+						gradient = { mode = "random_pixelated", points = { { color = { xy = { x = 0.6, y = 0.3 } } } } } } } } }))
+				stop_tv()
+			end
+
+			it("takes the put-back answered without its echo", function()
+				sync_with_app_change()
+				local n = #c4.transfers
+				run(13000)
+				assert.same(STRIP, body_for(puts_to(LIGHT_URL, n + 1), "tv_strip"), "the first put-back")
+				start_tv()  -- within PUT_SETTLE_S of its answer; no echo came
+				n = #c4.transfers
+				stop_tv()
+				run(13000)
+				assert.same(STRIP, body_for(puts_to(LIGHT_URL, n + 1), "tv_strip"), "the second keeps the gradient")
+			end)
+
+			it("takes the put-back still queued, its points kept beside the queue's fields", function()
+				sync_with_app_change()
+				local n = #c4.transfers
+				c4.advance(12000)  -- RESTORE_UNBOUND_S: the put-backs queued, their debounce not yet out
+				assert.same({}, puts_to(LIGHT_URL, n + 1))
+				start_tv()
+				run(1000)
+				n = #c4.transfers
+				stop_tv()
+				run(13000)
+				assert.same(STRIP, body_for(puts_to(LIGHT_URL, n + 1), "tv_strip"))
+			end)
+		end)
+
+		it("recalls a Hue Scene again after the stream when it is its lamps' latest late command (PB11)", function()
+			start_tv()
+			local n = #c4.transfers
+			env.ExecuteCommand("HUE_SCENE_RECALL", { rid = SCENE_RID })
+			run(1000)
+			assert.equal(1, #puts_to(SCENE_URL, n + 1), "the recall went to Hue")
+			n = #c4.transfers
+			stop_tv()
+			run(13000)
+			local puts = puts_to(LIGHT_URL, n + 1)
+			assert.is_nil(body_for(puts, "tv_left"), "no put-back for the scene's lamps")
+			assert.is_nil(body_for(puts, "tv_bar"))
+			assert.equal(3, #puts)
+			assert.equal(1, #puts_to(SCENE_URL, n + 1), "recalled again after the stream")
+		end)
+	end)
+
 	-- 1.2 merged 29 actions into ten (docs/simplify-actions-design.md); the
 	-- old commands answered as hidden aliases "until 2.0"
 	-- (docs/simplify-research-compat.md §5.3 R2), and 2.0 removes them, as

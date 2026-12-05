@@ -361,10 +361,10 @@ end
 -- goes to the bridge (O9: the sync keeps running and the device says so),
 -- the proxy is answered with what the device knows, and the device stays
 -- online: the stream is no reason it cannot be reached (blocker() never
--- names it). #602 (docs/syncbox-awake-design.md PB12): HUE_STATE's
--- `stream_keeps` "true" (the bridge's After A Sync Ends is Put the lights
--- back) lets a command go after all, kept by the bridge for the sync's end
--- (st.stream_keeps, refusing() and send_light below).
+-- names it). #602 (docs/syncbox-awake-design.md PB11, PB12, 2026-12-05): a
+-- refused HUE_SET is still passed on to the bridge, which never sends it to
+-- Hue but notes it, so that a command given as the sync ends (a Goodnight's
+-- off) is the lamp's state after it (R8); the device answers as before.
 
 -- True while the lamp, or every lamp of a zone or room, follows the TV.
 local function syncing()
@@ -404,41 +404,35 @@ local function refused(name)
 	return false
 end
 
--- #602 (docs/syncbox-awake-design.md PB12, PB5): true while a command to the
--- syncing lamp is refused: the bridge's After A Sync Ends is As Hue decides
--- (`stream_keeps` "false"), or a bridge before #602 says nothing of it.
-local function refusing()
-	return syncing() and st.stream_keeps ~= true
-end
-
--- Last Action for a command sent to a syncing lamp under Put the lights back:
--- the bridge keeps it for the sync's end (the last word, PB1).
-local function kept_text()
-	local label = st.stream_label or STREAM_LABEL
-	if state.is_group(st) then
-		return string.format("Kept for after the sync: the lamps follow the TV while they sync (%s)", label)
+-- A refused HUE_SET passed on to the bridge (#602 PB11): without `group`, so
+-- the bridge takes it as the lamp's own and notes it for the sync's end; the
+-- bridge refuses it there too and sends nothing to Hue (PB12).
+local function pass_on(params)
+	local out = {}
+	for k, v in pairs(params) do
+		if k ~= "group" then
+			out[k] = v
+		end
 	end
-	return string.format("Kept for after the sync: the lamp follows the TV while it syncs (%s)", label)
+	send("HUE_SET", out)
 end
 
 -- Every HUE_SET and HUE_DIM goes out through here; true when it went. While
--- the device syncs and the bridge refuses such a command (As Hue decides,
--- PB5) none does (O9), and the caller takes the path of a send that fails
--- (common/device.lua): the proxy hears its CHANGING closed by a CHANGED at
--- the level the device knows, a colour target the colour it knows, and
--- nothing is kept for later. #602 (PB12): under Put the lights back it is
--- sent, the bridge keeps it in its view for the sync's end, the device shows
--- it at once, and Last Action says so.
+-- the device syncs none does (O9), and the caller takes the path of a send
+-- that fails (common/device.lua): the proxy hears its CHANGING closed by a
+-- CHANGED at the level the device knows, a colour target the colour it
+-- knows, and nothing is kept for later (the bridge refuses such a command
+-- too, §4.5). #602 (PB11): a HUE_SET is passed on all the same (pass_on), a
+-- HUE_DIM (a hold, whose end is unknown) is not, nor a hold's turn-on from
+-- off (mem.hold_on, dev.on_hold): a hold carries nothing for the sync's end.
 local function send_light(name, params)
-	if refusing() then
+	if syncing() then
+		if name == "HUE_SET" and not mem.hold_on then
+			pass_on(params)
+		end
 		return refused(name)
 	end
-	local sent = send(name, params)
-	if sent and syncing() then
-		log.info("%s sent: %s", name, kept_text())
-		prop("Last Action", kept_text())
-	end
-	return sent
+	return send(name, params)
 end
 
 -- While the bridge's link is offline Status names it, whatever Zigbee last
@@ -1206,7 +1200,18 @@ local function set_color(x, y, mode, rate, id, origin)
 		target.x, target.y, target.mode = blend.x, blend.y, blend.mode
 	end
 	color_changing(target, rate, state.color_fields(st, target.x, target.y, target.mode))
-	if refusing() then
+	if syncing() then
+		-- #602 (PB11): the colour of a lamp that is on is passed on for the
+		-- sync's end; nothing waits for the next turn-on (from_color_target
+		-- would store one for a lamp that is off).
+		local fields = st.on ~= false and state.color_fields(st, target.x, target.y, target.mode) or nil
+		if fields then
+			local params = { rid = st.rid }
+			for k, v in pairs(fields) do
+				params[k] = v
+			end
+			pass_on(params)
+		end
 		refused("HUE_SET")
 		return report_color()
 	end
@@ -1528,23 +1533,14 @@ local function take_stream(params)
 		st.streaming = streaming
 	end
 	if not syncing() then
-		st.stream_label, st.stream_keeps = nil, nil
+		st.stream_label = nil
 	else
 		st.stream_label = device.text(params.stream_label) or st.stream_label
-		-- #602 (PB12): whether a command to the syncing lamp is sent (the
-		-- bridge keeps it for the sync's end) or refused (As Hue decides).
-		local keeps = device.to_bool(params.stream_keeps)
-		if keeps ~= nil then
-			st.stream_keeps = keeps
-		elseif streaming == true then
-			st.stream_keeps = nil -- a bridge before #602: refused as before
-		end
 	end
 	st.lamps = num.int(params.lamps, 0, nil) or st.lamps
 	st.streaming_lamps = num.int(params.streaming_lamps, 0, nil) or st.streaming_lamps
 	if syncing() and not was then
-		log.info("syncing with the TV (%s): %s", st.stream_label or STREAM_LABEL, refusing()
-			and "no command goes to the bridge until it ends" or "commands go to the bridge, kept for after the sync")
+		log.info("syncing with the TV (%s): no command goes to the bridge until it ends", st.stream_label or STREAM_LABEL)
 		drop_in_flight()
 	elseif was and not syncing() then
 		log.info("the sync with the TV ended: commands go to the bridge again")
@@ -1784,7 +1780,7 @@ dispatch.commands["Raise_Level_By"] = after_late_init("Raise Level By", function
 	why = why or blocker()
 	if why then
 		return result("Not raised: " .. why)
-	elseif refusing() then
+	elseif syncing() then
 		return result(not_changed())
 	end
 	local now = level_now()
@@ -1842,7 +1838,7 @@ dispatch.commands["Restore_Saved_Level"] = after_late_init("Restore Saved Level"
 	why = why or blocker()
 	if why then
 		return result("Not restored: " .. why .. kept)
-	elseif refusing() then
+	elseif syncing() then
 		return result(not_changed())
 	end
 	local now = level_now()
@@ -2219,7 +2215,15 @@ function dev.on_hold(h, up, on)
 		return start_ramp(h, up, math.max(1, from), dev.holding, setting(up and "hold_up" or "hold_down"))
 	end
 	groups:end_hold("a keypad hold")
-	if not set_brightness(1, 0) then
+	-- #602 (PB11): the hold's turn-on is not passed on while the lamp syncs;
+	-- the mark ends whatever set_brightness does, a raise included (raised again).
+	mem.hold_on = true
+	local ok, on_sent = pcall(set_brightness, 1, 0)
+	mem.hold_on = nil
+	if not ok then
+		error(on_sent, 0)
+	end
+	if not on_sent then
 		return -- the turn-on never reached the bridge (logged): nothing to dim up from
 	end
 	dev.dim_after_on(h, function()
@@ -2282,7 +2286,7 @@ local function finish(h, group)
 	end
 	local level = math.floor(h.level + 0.5)
 	if not send_light("HUE_DIM", { rid = st.rid, direction = "stop", level = string.format("%d", level), group = group })
-		and refusing() then
+		and syncing() then
 		return report_brightness()
 	end
 	arm("brightness", 0, function()
@@ -2497,7 +2501,7 @@ OnBindingChanged = dev.binding_changed(function(idBinding, _, bound, otherDevice
 		bridge = nil
 		dev.link = nil -- the next bridge's hello answer says its own (#428 D4)
 		-- #514: and whether the lamps stream; this bridge's word goes with it.
-		st.streaming, st.stream_label, st.lamps, st.streaming_lamps, st.stream_keeps = nil, nil, nil, nil, nil
+		st.streaming, st.stream_label, st.lamps, st.streaming_lamps = nil, nil, nil, nil
 		settle("brightness")
 		settle("color")
 		levels:close() -- #433 §6.5: the window's level came from the bridge just unbound

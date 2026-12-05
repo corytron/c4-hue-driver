@@ -2311,6 +2311,9 @@ Written on 2026-12-04 from the contract
 ([`syncbox-awake-design.md`](syncbox-awake-design.md) §3, §4.9, §4.10,
 §5.4, §6.4, §8.2, §8.4, §13 and AM18 of §14), before the build; check every
 quoted text against the first build that brings it and paste what differs.
+Steps 187 and 188 were added on 2026-12-05 for the bridge's put-back (§10.2,
+the owner's AQ4 reversed: the lamps fade back to their state from before the
+film, R8's Goodnight aside; AM17 and AM29 of §14).
 The owner's manual says the same in prose: the Hue Sync Box device's
 Documentation tab, section 5 ("The box rests awake", "Control4 runs the
 box", "Ready before video", "A sync with no picture") and section 11, and
@@ -2323,7 +2326,9 @@ uses the Hue Sync app and watches the TV and the lamp. None of these steps
 blocks the beta. Each takes under a minute.
 
 Setup: the bedroom's Hue Sync Box device, as for section U. `Debug Mode`
-On on the box device for steps 182 to 186, Off at the end (step 187).
+On on the box device for steps 182 to 186, Off at the end (step 189). The Hue
+Bridge's **After A Sync Ends** reads `Put the lights back` (the default) for
+steps 187 and 188.
 **Forget Pairing is not run on the house** (it would unpair the box): the
 put-back of the box's own settings it starts is covered by the fakes.
 
@@ -2406,7 +2411,32 @@ put-back of the box's own settings it starts is covered by the fakes.
      none); `SYNC_READY` reads true, and **Sync Ready** did not fire again
      if it already was. Paste the variable and **Last Action**.
      - **Done:** open.
-187. **Clean up.** Remove the test programming of step 183, if any. Set
+187. **The lamp after a film: the state from before it, faded** (§10.2 PB1,
+     PB3, PB12; AM29). The bedroom watching the Apple TV through the box, the
+     lamp syncing. In Navigator, move the lamp's slider (its Hue Light
+     device) once. The device's **Last Action** reads `Not changed: the lamp
+     follows the TV while it syncs (<box name>)`, the slider springs back,
+     and the lamp keeps following the TV (owner). More than 10 seconds
+     later the owner turns the room off. About 4 seconds after the sync
+     stops (about 1 second until the lamp reads normal, then the 3 second
+     wait) the lamp starts to fade, and about 7 seconds after the stop it
+     is back at the state it had before the film, not at the slider's level
+     (owner); the Hue Bridge's
+     **Last Action** reads `Lights put back after the sync: <area> (1 lamp,
+     their state from before the sync)`. Paste both **Last Action** rows and
+     what the lamp did (owner).
+     - **Done:** open.
+188. **Goodnight: the lamp fades out** (§10.2 PB11, R8; AM17). Room On and
+     the film again, the lamp on before it. Turn the lamp off and the room
+     off within a second of each other (a Goodnight button, or both from
+     Navigator). The lamp's device reads `Not changed: …` at the off; when
+     the sync stops the lamp fades out over about 3 seconds and stays off,
+     never lit again (owner); the Hue Bridge's **Last Action** reads `Lights
+     put back after the sync: <area> (1 lamp, the command given as the sync
+     ended)`. Paste both **Last Action** rows, the seconds from the press to
+     the fade (owner), and the bridge's log lines naming the area.
+     - **Done:** open.
+189. **Clean up.** Remove the test programming of step 183, if any. Set
      `Debug Mode` Off on the box device. Paste **Status** and **Input
      Switching**.
      - **Done:** open.

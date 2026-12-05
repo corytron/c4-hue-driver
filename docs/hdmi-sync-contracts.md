@@ -408,28 +408,31 @@ The trust rules of #483 apply on both sides:
     As Hue decides / Put the lights back) switches this.
   - Check T7 settles when Hue's own end state lands, so the restore comes
     after it.
-  - **Superseded 2026-12-04** (#602,
-    [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2):
-    reversed by the owner (AQ4) wherever the last word differs from the
-    state before the sync. With Put the lights back, every lamp that
-    streamed gets one PUT of its **last word** at the end, always, even
-    where its view already matches (PB1, PB3): the bridge's view of it,
-    which holds what was asked during the sync from Control4 or Hue (a
-    gradient's points and an effect included), under any Control4 PUT
-    still in flight; its state from before the sync when nothing was asked.
-    A lamp that never streamed gets nothing. The wait is 3 s after the
-    last lamp's normal report where a bound box names the area, 12 s
-    otherwise (PB3b). Control4's commands to a streaming lamp, or to a zone
-    light whose lamps all stream, are sent and kept in the bridge's view
-    (PB12); `HUE_STATE` tells the light devices which applies
-    (`stream_keeps`, C7). As Hue decides is unchanged: no put-back, and a
-    command to a streaming lamp is refused (PB5). A change that reached a
-    lamp after its stream ended (a Goodnight off, a scene recalled as the
-    sync ends) drops its put-back (PB13). Last Action after a restore
-    names what went back: `Lights put back after the sync: <area> (<n>
-    lamps, their state from before the sync)`; the other endings are `what
-    was asked during the sync` and `what was asked during the sync, or
-    their state from before it`.
+  - **Amended 2026-12-05** (#602,
+    [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2; the
+    owner's decision of 2026-12-05, AQ4 reversed; it replaces the last word
+    of 2026-12-04). With Put the lights back, every lamp that streamed gets
+    one PUT of its **state from before the sync** at the end, always, even
+    where its view already matches (PB1, PB3), whatever was asked of it
+    during the sync, from Control4 or Hue (a Hue automation included): that
+    is overridden. The capture is taken once, before the stream, never from
+    a streaming lamp or the driver's own put-back (PB2). The PUT carries on,
+    brightness, colour (a gradient's points and an effect included) and the
+    fade, `dynamics.duration` = 3000 ms (`PUT_BACK_FADE_MS`). A lamp that
+    never streamed gets nothing. The wait is 3 s after the last lamp's
+    normal report where a bound box names the area, 12 s otherwise (PB3b).
+    Control4's commands to a streaming lamp, or to a zone light whose lamps
+    all stream, are refused as in C7 under both values (PB12); a command
+    given in the last 10 s before the sync ends, or after, is merged into the
+    put-back (R8, PB11: a Goodnight's off fades the lamp out). As Hue
+    decides: no put-back (PB5). A change that reached a lamp after its
+    stream ended (a person, the Hue app, a motion sensor) drops its put-back
+    (PB13). Last Action after a restore names what went back: `Lights put
+    back after the sync: <area> (<n> lamps, their state from before the
+    sync)`; the other endings are `the command given as the sync ended` and
+    `their state from before the sync, or the command given as it ended`.
+    The scene-aware restore (the room's scene recalled after the film) is
+    #613.
 - **Never written:** areas, and their "light state after streaming"
   setting. A stream is stopped only through `STOP_AREA` (O12), which writes
   only `{"action": "stop"}` to the area, and never for a stream a bound box of
@@ -451,25 +454,19 @@ The trust rules of #483 apply on both sides:
     CHANGED at the level it knows), and Last Action reads `Not changed:
     the lamp follows the TV while it syncs (<stream_label>)`. This is the
     Q9 default; the other answer ends the sync first.
-- **Amended 2026-12-04** (#602,
-  [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, PB5, PB6b,
-  PB12): `HUE_STATE` also carries `stream_keeps` (`"true"`/`"false"`) while
-  `streaming` is `"true"`, for a light and for a zone light whose lamps all
-  stream: `"true"` while After A Sync Ends is Put the lights back. Then a
-  command to the device is **sent**: the bridge keeps it in its view and
-  the put-back applies the last word when the sync ends (C6); the device
-  shows the command at once, its Status still reads `Syncing with the TV
-  (<stream_label>)`, and Last Action reads `Kept for after the sync: the
-  lamp follows the TV while it syncs (<stream_label>)` (`the lamps follow
-  the TV while they sync` on a zone light). A hold or a ramp goes as its
-  end level, and a command carries no ramp time, until AM26 measures them.
-  With `stream_keeps` `"false"` (As Hue decides), or from a bridge that
-  sends none, the command is answered at once with the known state as
-  above.
+- **Amended 2026-12-05** (#602,
+  [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, PB11, PB12;
+  it replaces the amendment of 2026-12-04 and its `stream_keeps`): a command
+  to a streaming lamp, or to a zone light whose lamps all stream, is refused
+  as above under both After A Sync Ends values; the bridge refuses a zone
+  light's command too. The light passes a refused `HUE_SET` on to the
+  bridge (a hold is not), which never sends it to Hue but notes it for the
+  lamp, so a command given in the last 10 s before the sync ends, or after,
+  goes with the put-back (C6, R8). `HUE_STATE` carries no `stream_keeps`.
 - **Departure D21** in `docs/c4-lighting-guidelines.md`: while a stream
   runs, Hue reports no state for a streamed lamp, so L6, L9, L53 and L68
-  cannot be met then. Amended for #602 there: the device shows the state
-  the lamp will take when the sync ends.
+  cannot be met then. Amended for #602 there (2026-12-05): the device keeps
+  the state from before the sync, which the put-back restores.
 - **Checks T0–T9** settle what the bridge answers, before beta stage 1
   merges.
 

@@ -58,13 +58,14 @@ T0 to T9 run on the house before stage 1 merges, not before it is built.
 [`syncbox-awake-design.md`](syncbox-awake-design.md) AF10, 10.2): measured
 on the house (2026-12-03), a PUT to a streaming lamp answers 200 and changes
 only the bridge's REST view, and no end-state report follows a stop: the
-lamp keeps the last streamed frame until a command reaches it. So T3's
-"they do not send one" is superseded where After A Sync Ends is Put the
-lights back: Control4's commands to a streaming lamp are sent and kept in
-that view (PB12), and the put-back applies the last word. T7's restore
-timing becomes 3 s after the last lamp's normal report where a bound box
-names the area, 12 s otherwise (PB3b); where Hue's own end state applies
-one, the last word is taken from the view at that report (PB13, AM15).
+lamp keeps the last streamed frame until a command reaches it. So the
+put-back always sends the state from before the sync, faded (PB3); T3's
+"they do not send one" stands again since 2026-12-05 (the last word of
+2026-12-04 withdrawn: Control4's commands to a streaming lamp are refused,
+PB12, a command given in the last 10 s before the sync ends merged into the
+put-back, R8). T7's restore timing becomes 3 s after the last lamp's normal
+report where a bound box names the area, 12 s otherwise (PB3b); where Hue's
+own end state applies one, the put-back overrides it (PB13, AM15).
 
 ## 3. Shared network code (agent A)
 
@@ -180,27 +181,31 @@ Interface:
 - `on_restored(area, count)` is called when the restore was sent, with the
   number of lamps.
 
-**Superseded 2026-12-04** (#602,
-[`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2): reversed
-by the owner (AQ4) where the last word differs from the state before the
-sync.
-- **Always, and the last word** (PB1, PB3): every lamp that streamed in its
-  held period, does not stream now and is held by no other area gets one
-  PUT, even when its model already matches; `differs` and its margins go.
-  The body is the lamp's last word: the bridge's view of it (which holds
-  what was asked during the sync, from Control4 or Hue) under any Control4
-  PUT still in flight, with its gradient points and its effect while
-  nothing was asked of its colour. A lamp that never streamed gets nothing.
-- **Commands during the stream are applied** through that view (PB6,
-  PB12), so "never applied" above no longer holds under Put the lights
-  back. A change that reached a lamp after its own stream ended drops its
-  put-back (PB13).
+**Amended 2026-12-05** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2; the owner's
+decision of 2026-12-05, AQ4 reversed; it replaces the last word of
+2026-12-04):
+- **Always, the state from before the sync, faded** (PB1, PB3): every lamp
+  that streamed in its held period, does not stream now and is held by no
+  other area gets one PUT of its capture, even when its model already
+  matches (`differs` and its margins go), with `dynamics.duration` 3000. The
+  capture is taken once, before the stream (with a PUT of ours still on its
+  way laid over it), never from a streaming lamp or the put-back itself
+  (PB2); it carries a gradient's points and an effect. A lamp that never
+  streamed gets nothing.
+- **Commands during the stream are not applied** (PB6, PB12), as "never
+  applied" above says, from Control4 or Hue alike; a command given in the
+  last 10 s before the sync ends, or after, is merged into the put-back
+  (R8, PB11). A change that reached a lamp after its own stream ended drops
+  its put-back (PB13).
 - `on_restored(area, count, how)` names what went back:
   `Lights put back after the sync: <area> (<n> lamps, their state from
-  before the sync)`; the other endings are `what was asked during the
-  sync` and `what was asked during the sync, or their state from before
-  it`.
+  before the sync)`; the other endings are `the command given as the sync
+  ended` and `their state from before the sync, or the command given as it
+  ended`.
 - As Hue decides is unchanged (PB5).
+- The scene-aware restore (the room's scene recalled after the film) is
+  #613.
 
 ### 4.4 Composer texts on the bridge (the coordinator's `driver.xml`)
 
@@ -232,14 +237,13 @@ The coordinator's `driver.lua`: HUE_SET and HUE_DIM for a streaming lamp
 are not queued. The bridge logs `HUE_SET for <rid8>: the lamp syncs with
 the TV; not sent` and answers the device with its full state.
 
-**Amended 2026-12-04** (#602,
-[`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, PB5, PB12): the
-refusal stays only under As Hue decides. Under Put the lights back the
-bridge queues `HUE_SET` (with no ramp time) and `HUE_DIM` (a hold or ramp
-as its end level at its stop) for a held lamp like any other, and the
-bridge's view keeps them for the put-back. `HUE_STATE` gains
-`stream_keeps` (`"true"`/`"false"`) beside `streaming` `"true"`, so the
-device knows which applies; it is re-sent when the property changes.
+**Amended 2026-12-05** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, PB11, PB12; it
+replaces the amendment of 2026-12-04 and its `stream_keeps`): the refusal
+stands under both values of After A Sync Ends. A refused `HUE_SET` is noted
+for the lamp (`e:asked`), never sent to Hue, and merged into its put-back
+when it came in the last 10 s before the sync ended, or after (R8).
+`HUE_STATE` carries no `stream_keeps`.
 
 ### 4.6 Zone lights and scenes (agent B3)
 
@@ -278,15 +282,12 @@ device knows which applies; it is re-sent when the property changes.
   `<streaming_lamps> of <lamps> lamps syncing with the TV`; commands go out
   as today.
 - When `streaming` turns `"false"`, Status returns to what it shows today.
-- **Amended 2026-12-04** (#602,
-  [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, PB6b, PB12):
-  while `stream_keeps` is `"true"` (Put the lights back), a light command
-  to a light, or to a zone light whose lamps all stream, **is sent**; the
-  device shows it at once and Last Action reads `Kept for after the sync:
-  the lamp follows the TV while it syncs (<stream_label>)` (`the lamps
-  follow the TV while they sync` on a zone light). While it is `"false"`
-  (As Hue decides), or from a bridge that sends no `stream_keeps`, the
-  command is answered as above and not sent.
+- **Amended 2026-12-05** (#602,
+  [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, PB11, PB12; it
+  replaces the amendment of 2026-12-04): the command is answered as above
+  and not sent under both values of After A Sync Ends; a refused
+  `HUE_SET` is passed on to the bridge for R8's late window (a hold is
+  not). `Kept for after the sync` and `stream_keeps` are withdrawn.
 - The hidden aliases go (O15): `Adopt Hue Name`, `Forget This Light` and any
   other `alias(...)` in `src/hue_light/driver.lua`, with their XML comment.
 

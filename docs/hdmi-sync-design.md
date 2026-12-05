@@ -61,11 +61,12 @@ Control4 as a standard HDMI switch.
   the lights go back to what they were set to before it started.
 
 **Superseded 2026-12-04** (#602,
-[`syncbox-awake-design.md`](syncbox-awake-design.md) AD1, AD9): Room Off
+[`syncbox-awake-design.md`](syncbox-awake-design.md) AD1, AD9; amended 2026-12-05): Room Off
 stops syncing and the box stays awake, so it is not switched off at Room
-Off (3.1). When a sync ends, the last word wins: a lamp takes what was
-asked of it during the sync, from Control4 or from Hue, and its state from
-before the sync only when nothing was asked (10.2).
+Off (3.1). When a sync ends, the lights fade back to their state from
+before it, whatever was asked of them during the sync, except a command
+given in its last seconds (R8; 10.2). The last word of 2026-12-04 is
+withdrawn (the owner, 2026-12-05).
 
 ## 3. Scope
 
@@ -114,8 +115,9 @@ every model, and each model shows only the controls it has.
   and keeps them off while the box is in the project; a second output with
   Follow Room None keeps its own auto-sync (N4). During a session an input
   Control4 did not select is put back (AD8, 8.2).
-- **Putting the lights back** follows the last word (AD9, 10.2), not the
-  state from before the sync alone.
+- **Putting the lights back** always sends the state from before the sync,
+  faded over 3 s, a command given in the last seconds of the sync merged
+  (AD9, 10.2; amended 2026-12-05, the last word withdrawn).
 
 ### 3.3 Out of 2.0
 
@@ -505,24 +507,27 @@ it started (O11).**
   streaming" setting is never written.
 - The restore is a Control4 change: programming sees it like any other.
 
-**Superseded 2026-12-04** (#602,
-[`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2): reversed
-by the owner (AQ4) wherever the last word differs from the state before the
-sync. With After A Sync Ends = `Put the lights back`:
-- **The last word wins** (PB1, PB6): what was asked of a lamp during the
-  sync, from Control4 or from Hue (the Hue app, a switch, a scene, a Hue
-  automation), is what it gets when the sync ends; when nothing was asked,
-  it gets its state from before the sync (a gradient's points and an effect
-  included, N2).
-- **Always sent** (PB3): every lamp that streamed gets one PUT at the end,
-  even where Hue's view already matches, because the lamp keeps the TV's
-  last frame until a command reaches it. A lamp that never streamed gets
-  nothing.
-- **A command to a streaming lamp is sent** (PB12), to a Hue Light or to a
-  zone light whose lamps all stream: the bridge keeps it in its view, and
-  the put-back applies it. The device shows it at once and says
-  `Kept for after the sync: ...` (PB6b).
-- With `As Hue decides` the refusal of the table above stays (PB5).
+**Amended 2026-12-05** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2; the owner's
+decision of 2026-12-05, AQ4 reversed: "override their changes in deference
+to what the original state was"; it replaces the last word of 2026-12-04).
+With After A Sync Ends = `Put the lights back`:
+- **The state from before the sync wins** (PB1, PB6): what was asked of a
+  lamp during the sync, from Control4 or from Hue (the Hue app, a switch, a
+  scene, a Hue automation), is overridden; the lamp gets its state from
+  before the sync (a gradient's points and an effect included, N2), as
+  this section first said.
+- **Always sent, faded** (PB3): every lamp that streamed gets one PUT at the
+  end, even where Hue's view already matches, because the lamp keeps the
+  TV's last frame until a command reaches it (AF10); the PUT fades over 3 s
+  (`dynamics.duration` 3000). A lamp that never streamed gets nothing.
+- **A command to a streaming lamp is refused** (PB12), as in the table
+  above, to a Hue Light or to a zone light whose lamps all stream. One
+  given in the last 10 s before the sync ends, or after, is merged into the
+  put-back (R8, PB11): a Goodnight's off fades the lamp out.
+- With `As Hue decides` nothing is sent after the sync (PB5).
+- The scene-aware restore (the room's scene recalled after the film, off or
+  warm by the room's light) is #613.
 
 O9 stands in its first half: the sync keeps running and the device says
 so.
@@ -664,7 +669,7 @@ His answers, quoted where they changed the proposal:
 | O8 | Sync brightness as a light | **No:** commands, a variable, the buttons |
 | O9 | A command to a syncing lamp | **Leave the sync running and say so**. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, PB12): stands in its first half; with After A Sync Ends = Put the lights back the command is also sent, kept by the bridge and applied when the sync ends |
 | O10 | Streams with no box | **The bridge's Sync Started and Sync Stopped events**, for any streamer |
-| O11 | After a sync ends | Changed: "Go back to whatever those lights were set to before sync started" (6.3). **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9): "we should queue up whatever was asked of the light during sync and apply the end state, if nothing is asked during sync we apply the before sync state": the last word wins, a Hue automation's change included |
+| O11 | After a sync ends | Changed: "Go back to whatever those lights were set to before sync started" (6.3). **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9): "we should queue up whatever was asked of the light during sync and apply the end state, if nothing is asked during sync we apply the before sync state": the last word wins, a Hue automation's change included. **Reversed 2026-12-05** (#606 AQ4, #613): "override their changes in deference to what the original state was": the state from before the sync again, always sent, faded, a command given as the sync ends aside (R8) |
 | O12 | Another app is syncing | Changed: **take over silently** (7.3) |
 | O13 | Adding a box | **From Composer's driver list** only |
 | O14 | Names | **Two-way for the box's name**; input names only offered |
@@ -690,5 +695,6 @@ decisions AD1 to AD12 of
 [`syncbox-awake-design.md`](syncbox-awake-design.md) 2.1 and 2.2 (the box
 rests awake; its own automations are kept off by the driver; an input
 Control4 did not select is put back during a session; the last word wins
-when a sync ends; a sync Control4 did not ask for is stopped while its plan
+when a sync ends (amended 2026-12-05: the state from before the sync
+wins, R8 aside); a sync Control4 did not ask for is stopped while its plan
 says off or Do not sync).

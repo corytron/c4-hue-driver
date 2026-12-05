@@ -23,11 +23,13 @@ present, this page and the code win. Brought up to date on 2026-11-13
   during a session; a sync Control4 did not ask for is stopped while its
   plan says off or Do not sync. The Resume Guard no longer takes a dark sync's missing link
   for a resync, and the Hue Bridge always puts every streamed lamp back to
-  its last word, with commands to a syncing lamp kept for after the sync.
-  Wave 1 (the modules and their specs, commit 87ed086) is in and not yet
-  wired into the drivers; next are the integration, wave 2 (end to end and
-  the manuals) and the measurements the contract lists before the code that
-  needs them (17.2) and before the house install (AM10), then
+  its state from before the sync, faded over 3 s, whatever was asked of it
+  during the sync (the owner, 2026-12-05, #606 AQ4 reversed), a command
+  given in the sync's last 10 s merged (R8, for the owner's eye); commands
+  to a syncing lamp are refused as before. The modules, their integration
+  into the drivers, the end-to-end runs and the manuals are in (PR #605);
+  next are the measurements the contract lists before the house install
+  (AM10, AM14), then
   `v2.0-beta.7`. The older 2.0 documents carry dated notes where the
   contract changed them (its 2.6).
 - **2.0 "Luthen" beta 6, build 739** (2026-12-03; beta 5 plus #593, PR

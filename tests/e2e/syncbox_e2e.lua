@@ -3860,20 +3860,61 @@ end)
 -- bridge keeps each lamp's REST view (what it serves and echoes) apart from
 -- what the lamp shows; a stream shows the TV's frames and leaves the last one
 -- until a command reaches the lamp, and a PUT to a streaming lamp changes only
--- the view. Whether an event follows that change is S.view_events (N1: the
--- suites run both ways).
+-- the view. Whether an event follows that change is S.view_events (PB6b: the
+-- suites run both ways, and both give the capture). The bridge driver's
+-- entertainment module reads os.time (driver.lua's module_ctx); while a
+-- bridge suite runs, os.time follows the bridge's fake clock, so the late
+-- window (LATE_COMMAND_S, PB11) is measured on the suite's time.
 local BR = {
 	IP = "10.0.2.143",
 	HUE_ID = "001788fffe123abc",
 	LIGHT_ID = 2001,
 	EMPTY = '{"errors":[],"data":[]}',
+	-- A Hue zone of the TV's left lamp and the desk lamp, which is in no TV
+	-- area (#602, AC120: a zone light with only some lamps streaming), its
+	-- zone light device, and a Hue scene of that zone (PB11's recall).
+	ZONE = "7d6c5b4a-0000-4000-8000-0000000zn602",
+	ZONE_GROUPED = "8e7d6c5b-0000-4000-8000-0000000gl602",
+	ZONE_DEVICE = 2005,
+	SCENE = "5c3d2e1f-0000-4000-8000-0000000sc602",
+	SCENE_DEVICE = 2007,
 }
 
 -- Hue's CLIP v2 answers, by resource type.
 function BR.bodies()
 	local E = require("fixtures.hue_entertainment")
+	local zone = json.encode({ errors = {}, data = { { id = BR.ZONE, type = "zone",
+		metadata = { name = "TV Zone", archetype = "tv" },
+		children = { { rid = E.rids.tv_left, rtype = "light" }, { rid = E.rids.desk, rtype = "light" } },
+		services = { { rid = BR.ZONE_GROUPED, rtype = "grouped_light" } } } } })
+	local scene = json.encode({ errors = {}, data = { { id = BR.SCENE, type = "scene", metadata = { name = "Movie" },
+		group = { rid = BR.ZONE, rtype = "zone" },
+		actions = { { target = { rid = E.rids.tv_left, rtype = "light" }, action = { on = { on = true },
+			dimming = { brightness = 15 } } }, { target = { rid = E.rids.desk, rtype = "light" },
+			action = { on = { on = true }, dimming = { brightness = 15 } } } },
+		status = { active = "inactive" } } } })
 	return { light = E.light, device = E.device, entertainment = E.entertainment,
-		entertainment_configuration = E.configuration }
+		entertainment_configuration = E.configuration, zone = zone, scene = scene }
+end
+
+-- os.time on the bridge's fake clock while a bridge suite runs (the run loop
+-- puts the real one back after each suite).
+function BR.follow_clock(S)
+	BR.real_time = BR.real_time or os.time
+	local real = BR.real_time
+	rawset(os, "time", function(t)
+		if t ~= nil then
+			return real(t)
+		end
+		return math.floor(S.bc4.now_ms / 1000)
+	end)
+end
+
+function BR.real_clock()
+	if BR.real_time then
+		rawset(os, "time", BR.real_time)
+		BR.real_time = nil
+	end
 end
 
 -- The bridge's transport: every transfer of the bridge runtime's goes to its
@@ -3921,6 +3962,10 @@ function BR.serve(S)
 					local rid = path:match("^/clip/v2/resource/light/([%w%-]+)$")
 					if rid and S.view and S.view[rid] then
 						BR.put_light(S, rid, json.decode(t.data or "") or {})
+					end
+					local grouped = path:match("^/clip/v2/resource/grouped_light/([%w%-]+)$")
+					if grouped == BR.ZONE_GROUPED and S.view then
+						BR.put_group(S, json.decode(t.data or "") or {})
 					end
 					t:respond(200, '{"data":[],"errors":[]}')
 				else
@@ -4037,6 +4082,15 @@ function BR.put_light(S, rid, body)
 	end
 end
 
+-- A PUT to the zone's grouped_light: each of its lamps as BR.put_light (a
+-- streaming one takes it in its view only, AF10; PB6 assumed for a group).
+function BR.put_group(S, body)
+	local E = require("fixtures.hue_entertainment")
+	for _, key in ipairs({ "tv_left", "desk" }) do
+		BR.put_light(S, E.rids[key], body)
+	end
+end
+
 -- A change made in the Hue app (or by a Hue automation) to lamp `key`: the
 -- view takes it, the lamp too unless it streams; the event as BR.put_light.
 function BR.hue_change(S, key, change)
@@ -4126,8 +4180,14 @@ function BR.start(box)
 	S.bc4 = S.bridge.C4
 	BR.install_transport(T, S.c4)
 	S.bc4.now_ms = S4.at(12, 0)
+	BR.follow_clock(S)
 	S.bc4.persist.hue_app_key = "<key>"
 	S.bc4.persist.hue_bridge_id = BR.HUE_ID
+	-- The zone light and the scene of BR.bodies, as Composer's devices.
+	fake.add_device(BR.ZONE_DEVICE, { name = "TV Zone", driver = "hue_light.c4z", proxy = "light_v2", room_id = ROOM })
+	fake.add_device(BR.SCENE_DEVICE, { name = "Movie", driver = "hue_scene.c4z", proxy = false, room_id = ROOM })
+	S.bc4.persist.hue_zone_lights = { [BR.ZONE] = { device_id = BR.ZONE_DEVICE, name = "TV Zone" } }
+	S.bc4.persist.hue_scenes = { [BR.SCENE] = { device_id = BR.SCENE_DEVICE, name = "Movie", group_rid = BR.ZONE } }
 	fake.as(S.bridge, S.bridge.OnDriverLateInit, "DIT_STARTUP")
 	BR.settle(S)
 	fake.as(S.bridge, function() S.bc4.advance(2500) end)
@@ -4140,6 +4200,9 @@ function BR.start(box)
 	fake.pair(S.bridge, S.denv, { light_id = BOX_DEVICE, bind = false })
 	table.insert(S.bc4.bindings, { provider = S.bc4.device_id, provider_binding = 2, consumer = BOX_DEVICE,
 		consumer_binding = 1, class = "HUE_SYNCBOX" })
+	-- The zone light of BR.bodies is bound as Composer binds one (#602, AC120).
+	table.insert(S.bc4.bindings, { provider = S.bc4.device_id, provider_binding = 1, consumer = BR.ZONE_DEVICE,
+		consumer_binding = 1, class = "HUE_BRIDGE" })
 	-- The lamp's Hue Light: added from the bridge as the dealer does.
 	S.as_bridge = function(fn, ...) return fake.as(S.bridge, fn, ...) end
 	S.as = function(fn, ...) return fake.as(S.denv, fn, ...) end
@@ -4246,15 +4309,15 @@ suite("resync-bridge", function()
 	settle_all()
 
 	-- K1 and K24: a resync of 3 s. The box says keeping true (it did from the
-	-- arming), the lamps keep their label, no put-back. Since #602 (PB12,
-	-- After A Sync Ends = Put the lights back) a command to a kept lamp is
-	-- sent and the bridge keeps it in its view for the sync's end; the
-	-- light's device says so.
+	-- arming), the lamps keep their label, no put-back. A command to a kept
+	-- lamp is refused as before #602 (PB12, 2026-12-05): the light says Not
+	-- changed and passes the HUE_SET on to the bridge, which notes it for the
+	-- late window (PB11) and sends nothing to Hue.
 	local m, bm, pn = #S.c4.sent, #S.bc4.sent, #S.puts
 	local n = #T.history
 	fb.event(box, "resync", { input = 1, down_ms = 3000, specs = RESYNC_DV })
 	local labels_held = true
-	local to_bridge, kept = 0, nil
+	local to_bridge, refused = 0, nil
 	for i = 1, 16 do
 		BR.tick(S, 1000)
 		labels_held = labels_held and S.light.Properties["Status"] == SYNCING_LABEL
@@ -4273,21 +4336,20 @@ suite("resync-bridge", function()
 					to_bridge = to_bridge + 1
 				end
 			end
-			kept = said(S.lc4, lm, "^Kept for after the sync")
+			refused = said(S.lc4, lm, "^Not changed")
 		end
 	end
 	check("the bridge: the lamps' device read the box's name all through the hold and after", labels_held,
 		S.light.Properties["Status"])
-	eq("the bridge: a slider move on the kept lamp's device goes to the bridge (stream_keeps, PB12)", 1, to_bridge)
-	eq("the bridge: ... and its Last Action says it is kept for after the sync (PB6b)", "Kept for after the sync: the "
-		.. "lamp follows the TV while it syncs (Living Room Sync Box)", kept)
-	check("the bridge: the commands to the kept lamp went to it (PB12)", (BR.puts_to(S, pn, "tv_left")) >= 1,
-		BR.put_urls(S, pn))
+	eq("the bridge: a slider move on the kept lamp's device is passed on to the bridge (PB11)", 1, to_bridge)
+	eq("the bridge: ... and its Last Action says the lamp follows the TV (PB12, PB6b)", "Not changed: the lamp "
+		.. "follows the TV while it syncs (Living Room Sync Box)", refused)
 	local others = 0
-	for _, key in ipairs({ "tv_strip", "tv_right", "tv_bar", "floor" }) do
+	for _, key in ipairs(E.tv_lamps) do
 		others = others + BR.puts_to(S, pn, key)
 	end
-	eq("the bridge: no put-back went out in the hold or after the resume", 0, others)
+	eq("the bridge: nothing went to the lamps in the hold or after the resume, the commands included (PB12)", 0,
+		others)
 	check("the bridge: the lamps' device was never told it stopped streaming", not BR.told_not_streaming(S, bm))
 	local kept_msgs = BR.box_said(S, m, "HUE_SYNCBOX_STATE")
 	check("the bridge: the box's STATE messages said keeping true all through", #kept_msgs >= 1, #kept_msgs)
@@ -4314,21 +4376,23 @@ suite("resync-bridge", function()
 		and states[#states].params.keeping == "false", states[#states] and json.encode(states[#states].params))
 	BR.tick(S, 8000)
 	check("a person's stop in the hold: the put-back went out", #S.puts > pn, BR.put_urls(S, pn))
-	-- #602 (PB1, PB3): every lamp that streamed gets one PUT of its last word,
-	-- though the bridge's view already reads it, so none keeps the TV's last
-	-- frame (AF10); tv_left's last word is the command of the hold (30 %),
-	-- tv_right's (off before the sync) a bare off.
+	-- #602 (PB1, PB3, 2026-12-05): every lamp that streamed gets one faded PUT
+	-- of its state from before the sync, though the bridge's view already reads
+	-- it, so none keeps the TV's last frame (AF10); tv_left's commands of the
+	-- earlier hold are long out of the late window (PB11), so it gets its 60 %;
+	-- tv_right (off before the sync) a bare off.
 	for _, key in ipairs(E.tv_lamps) do
 		check("a person's stop in the hold: " .. key .. " is put back (PB3)", (BR.puts_to(S, pn, key)) >= 1
 			and S.output[E.rids[key]] ~= "tv", BR.put_urls(S, pn))
 	end
 	local _, left = BR.puts_to(S, pn, "tv_left")
-	check("a person's stop in the hold: tv_left gets its last word, the command of the hold (PB1)", type(left) == "table"
-		and type(left.dimming) == "table" and math.floor(tonumber(left.dimming.brightness) + 0.5) == 30, json.encode(left
-		or {}))
+	check("a person's stop in the hold: tv_left gets its state from before the sync, faded (PB1, PB3)",
+		type(left) == "table" and type(left.dimming) == "table" and math.floor(tonumber(left.dimming.brightness) + 0.5)
+		== 60 and type(left.dynamics) == "table" and left.dynamics.duration == 3000, json.encode(left or {}))
 	local _, right = BR.puts_to(S, pn, "tv_right")
-	check("a person's stop in the hold: tv_right, off before the sync, gets a bare off", type(right) == "table"
-		and type(right.on) == "table" and right.on.on == false and right.dimming == nil, json.encode(right or {}))
+	check("a person's stop in the hold: tv_right, off before the sync, gets a bare off, faded", type(right) == "table"
+		and type(right.on) == "table" and right.on.on == false and right.dimming == nil and type(right.dynamics) == "table"
+		and right.dynamics.duration == 3000, json.encode(right or {}))
 	check("a person's stop in the hold: the lamps' device is told the stream ended", BR.told_not_streaming(S, bm))
 	check("a person's stop in the hold: the label is gone", tostring(S.light.Properties["Status"])
 		:find("Syncing with the TV", 1, true) == nil, S.light.Properties["Status"])
@@ -4774,17 +4838,23 @@ suite("awake-second", function()
 end)
 
 -- The bridge's put-back and the cure's lamp side (#602, docs/syncbox-awake-
--- design.md section 10 and 7.6): the real Hue Bridge driver, a Hue Light and
--- the Sync Box driver in one process, as resync-bridge, with the fake bridge
--- keeping each lamp's view apart from what it shows (AF10). After A Sync Ends
--- is Put the lights back: every lamp that streamed gets its last word when
--- the sync ends (PB1, PB3): its state from before the sync when nothing was
--- asked, else what was asked last, from Control4 or from Hue, field by field;
--- run with the event that follows a change to a streaming lamp's view and
--- without it (N1, AM26), where the restore reads the view first
--- (entertainment.RESTORE_FETCH). Goodnight and a scene as the sync ends
--- (PB11, PB13). The cure (7.6, PB7): no lamp put back, the label held; its
--- start lost (AC115): one resume by the guard, then the put-back.
+-- design.md section 10, rewritten 2026-12-05, and 7.6): the real Hue Bridge
+-- driver, a Hue Light and the Sync Box driver in one process, as
+-- resync-bridge, with the fake bridge keeping each lamp's view apart from what
+-- it shows (AF10). After A Sync Ends is Put the lights back: when the sync
+-- ends every lamp that streamed gets one PUT of its state from before the
+-- sync, faded over PUT_BACK_FADE_MS (PB1, PB3), whatever was asked of it
+-- during the sync: a Control4 command is refused at the time (PB12) and a Hue
+-- change is overridden (PB6), with the event that follows a change to a
+-- streaming lamp's view and without it (PB6b); the one exception is a command
+-- given in the last LATE_COMMAND_S before the stop (R8, PB11: Goodnight, a
+-- scene recalled again after the stream), and an off 15 s before the stop is
+-- dropped. A zone light with only some lamps streaming sends: its other lamp
+-- keeps the command, its streaming lamp gets its capture (AC120). A Watch
+-- scene's dim just before the sync is in the capture (AC116). A change that
+-- reaches a lamp after it read normal stands (PB13). The cure (7.6, PB7): no
+-- lamp put back, the label held; its start lost (AC115): one resume by the
+-- guard, then the put-back.
 suite("awake-bridge", function()
 	local box = CFG.routing.awake_bridge
 	if not box then
@@ -4795,7 +4865,6 @@ suite("awake-bridge", function()
 		return
 	end
 	local E = require("fixtures.hue_entertainment")
-	local ent = require("bridge.entertainment") -- the bridge driver's own (loaded last)
 	S.follow, S.hue_streaming, S.view_events = true, false, true
 	local rg_tick = RG.tick
 	-- AW's helpers tick with RG.tick: here every step moves the bridge and the
@@ -4805,6 +4874,7 @@ suite("awake-bridge", function()
 	end
 	local function body()
 		local c4, denv = S.c4, S.denv
+		local NOT_CHANGED = "Not changed: the lamp follows the TV while it syncs (Living Room Sync Box)"
 		local function stop_sync()
 			S.as(S4.command, denv, "Stop Sync", {})
 		end
@@ -4816,31 +4886,49 @@ suite("awake-bridge", function()
 			return type(b) == "table" and type(b.dimming) == "table" and math.floor(tonumber(b.dimming.brightness) + 0.5)
 				or nil
 		end
-		-- A lamp's put-back after the n-th PUT: its body's brightness (nil for
-		-- an off), and whether the lamp left the TV's frame.
+		-- A lamp's put-back after the n-th PUT: how many, its body's brightness
+		-- ("off" for an off), whether the lamp left the TV's frame, and whether
+		-- the body carried the fade (dynamics.duration 3000, PB3).
 		local function put_back(n, key)
 			local count, b = BR.puts_to(S, n, key)
-			return count, b and (b.on and b.on.on == false and "off" or brightness_of(b)), S.output[E.rids[key]] ~= "tv"
+			local faded = type(b) == "table" and type(b.dynamics) == "table" and b.dynamics.duration == 3000
+			return count, b and (b.on and b.on.on == false and "off" or brightness_of(b)), S.output[E.rids[key]] ~= "tv",
+				faded
 		end
 		local function slider(level)
 			fake.as(S.light, S.light.ReceivedFromProxy, 5001, "SET_BRIGHTNESS_TARGET",
 				{ LIGHT_BRIGHTNESS_TARGET = tostring(level), RATE = "0" })
 			BR.settle(S)
 		end
+		-- The HUE_SETs the light passed on to the bridge after its m-th message.
+		local function passed_on(m)
+			local n = 0
+			for i = m + 1, #S.lc4.sent do
+				if S.lc4.sent[i].command == "HUE_SET" then
+					n = n + 1
+				end
+			end
+			return n
+		end
+		local function shown(key)
+			local out = S.output[E.rids[key]]
+			return type(out) == "table" and (out.on == false and "off" or math.floor((out.brightness or -1) + 0.5)) or out
+		end
 		BR.tick(S, 3000)
 		eq("the light follows the TV", SYNCING_LABEL, S.light.Properties["Status"])
 		BR.tick(S, 70000, 5000)
 
 		-- Nothing asked during the sync (AC57): each lamp that streamed gets its
-		-- state from before the sync, though the bridge's view already reads it.
+		-- state from before the sync in one faded PUT, though the bridge's view
+		-- already reads it.
 		local pn, k = #S.puts, #log_lines
 		stop_sync()
 		BR.tick(S, 10000)
 		local before = { tv_strip = 80, tv_left = 60, tv_right = "off", tv_bar = 30, floor = 46 }
 		for _, key in ipairs(E.tv_lamps) do
-			local count, level, left = put_back(pn, key)
-			check("nothing asked: " .. key .. " gets one PUT of its state from before the sync", count == 1
-				and level == before[key] and left, BR.put_urls(S, pn) .. " / " .. tostring(level))
+			local count, level, left, faded = put_back(pn, key)
+			check("nothing asked: " .. key .. " gets one faded PUT of its state from before the sync", count == 1
+				and level == before[key] and left and faded, BR.put_urls(S, pn) .. " / " .. tostring(level))
 		end
 		check("nothing asked: the bridge's Last Action", log_holds("Lights put back after the sync: Living Room TV (5 "
 			.. "lamps, their state from before the sync)", k) ~= nil, S.bridge.Properties["Last Action"])
@@ -4850,60 +4938,47 @@ suite("awake-bridge", function()
 			and type(points[1].color) == "table" and points[1].color.xy.x == 0.2, json.encode(strip or {}))
 		start_sync()
 
-		-- A Control4 command and a Hue change during the sync (AC61, AC79,
-		-- AC80), the event world: the command goes to the bridge (stream_keeps),
-		-- the lamp keeps following the TV, the light says it is kept; at the end
-		-- both are the lamps' last words.
-		local lm = #S.lc4.calls
-		pn = #S.puts
-		slider(45)
-		BR.hue_change(S, "tv_bar", { brightness = 55 })
-		BR.tick(S, 5000)
-		eq("a command during the sync: the lamp still follows the TV (AF10)", "tv", S.output[E.rids.tv_left])
-		eq("a command during the sync: the light says it is kept (PB6b)", "Kept for after the sync: the lamp follows the "
-			.. "TV while it syncs (Living Room Sync Box)", said(S.lc4, lm, "^Kept for after the sync"))
-		eq("a command during the sync: the light still reads syncing", SYNCING_LABEL, S.light.Properties["Status"])
-		eq("a command during the sync: one PUT to the lamp, the command", 1, (BR.puts_to(S, pn, "tv_left")))
-		pn, k = #S.puts, #log_lines
-		stop_sync()
-		BR.tick(S, 10000)
-		local _, left_level = put_back(pn, "tv_left")
-		local _, bar_level = put_back(pn, "tv_bar")
-		local _, strip_level = put_back(pn, "tv_strip")
-		eq("the event world: tv_left gets the Control4 command (PB1)", 45, left_level)
-		eq("the event world: tv_bar gets the Hue change (PB6)", 55, bar_level)
-		eq("the event world: tv_strip, asked nothing, its state from before", 80, strip_level)
-		check("the event world: the bridge's Last Action says what was asked", log_holds("Lights put back after the "
-			.. "sync: Living Room TV (5 lamps, what was asked during the sync, or their state from before it)", k) ~= nil,
-			S.bridge.Properties["Last Action"])
-		start_sync()
-
-		-- The same with no event for a streaming lamp's view (N1): the restore
-		-- reads the view with one GET first (RESTORE_FETCH).
-		S.view_events = false
-		ent.RESTORE_FETCH = true
-		slider(70)
-		BR.hue_change(S, "tv_bar", { brightness = 65 })
-		BR.tick(S, 5000)
-		local gets = S.light_gets or 0
-		pn = #S.puts
-		stop_sync()
-		BR.tick(S, 10000)
-		check("no event: the restore reads the lights once (RESTORE_FETCH)", (S.light_gets or 0) == gets + 1,
-			(S.light_gets or 0) - gets)
-		_, left_level = put_back(pn, "tv_left")
-		_, bar_level = put_back(pn, "tv_bar")
-		eq("no event: tv_left gets the Control4 command", 70, left_level)
-		eq("no event: tv_bar gets the Hue change", 65, bar_level)
-		ent.RESTORE_FETCH = false
+		-- A Control4 command and a Hue change during the sync, more than
+		-- LATE_COMMAND_S before it ends (AC61, AC79, AC80), with the event that
+		-- follows a change to a streaming lamp's view and without it (PB6b): the
+		-- command is refused and nothing goes to the lamp (PB12); at the end both
+		-- lamps get their state from before the sync.
+		for _, events in ipairs({ true, false }) do
+			local world = events and "the event world" or "no event"
+			S.view_events = events
+			local lm, ln = #S.lc4.calls, #S.lc4.sent
+			pn = #S.puts
+			slider(45)
+			BR.hue_change(S, "tv_bar", { brightness = 55 })
+			eq(world .. ": a command during the sync: the light says Not changed (PB12)", NOT_CHANGED,
+				said(S.lc4, lm, "^Not changed"))
+			eq(world .. ": ... and passes it on to the bridge (PB11)", 1, passed_on(ln))
+			eq(world .. ": ... which sends nothing to the lamp (PB12)", 0, (BR.puts_to(S, pn, "tv_left")))
+			BR.tick(S, 15000)
+			eq(world .. ": the lamp still follows the TV (AF10)", "tv", S.output[E.rids.tv_left])
+			eq(world .. ": the light still reads syncing", SYNCING_LABEL, S.light.Properties["Status"])
+			pn, k = #S.puts, #log_lines
+			stop_sync()
+			BR.tick(S, 10000)
+			local _, left_level, _, left_faded = put_back(pn, "tv_left")
+			local _, bar_level = put_back(pn, "tv_bar")
+			eq(world .. ": tv_left gets its state from before the sync, not the command (PB1, PB6)", 60, left_level)
+			check(world .. ": ... faded", left_faded)
+			eq(world .. ": tv_bar gets its state from before the sync, the Hue change undone (PB6)", 30, bar_level)
+			check(world .. ": the bridge's Last Action", log_holds("Lights put back after the sync: Living Room TV (5 "
+				.. "lamps, their state from before the sync)", k) ~= nil, S.bridge.Properties["Last Action"])
+			start_sync()
+		end
 		S.view_events = true
-		start_sync()
 
-		-- Goodnight (AC60): Room Off and the lights off together. The off is the
-		-- lamp's last word; it is never put back on.
+		-- Goodnight (AC60, R8): Room Off and the lights off together. The off is
+		-- refused while the lamp syncs, and comes as the sync ends: the put-back
+		-- carries it, so the lamp fades out and is never put back on.
 		pn = #S.puts
+		local lm = #S.lc4.calls
 		S.as(director, denv, "OFF")
 		slider(0)
+		eq("Goodnight: the light says Not changed at the press (PB12)", NOT_CHANGED, said(S.lc4, lm, "^Not changed"))
 		BR.tick(S, 12000)
 		local on_again = false
 		for i = pn + 1, #S.puts do
@@ -4912,15 +4987,87 @@ suite("awake-bridge", function()
 				on_again = true
 			end
 		end
-		check("Goodnight: the lamp ends off", type(S.output[E.rids.tv_left]) == "table"
-			and S.output[E.rids.tv_left].on == false, json.encode(S.output[E.rids.tv_left]))
+		local _, goodnight, _, goodnight_faded = put_back(pn, "tv_left")
+		eq("Goodnight: the put-back is the off (PB11)", "off", goodnight)
+		check("Goodnight: ... faded (PB3)", goodnight_faded)
+		eq("Goodnight: the lamp ends off", "off", shown("tv_left"))
 		check("Goodnight: never put back on", not on_again, BR.put_urls(S, pn))
 		S.as(director, denv, "ON")
 		S.as(director, denv, "SET_INPUT", video_input(1))
 		BR.tick(S, 10000)
 		BR.tick(S, 70000, 5000)
 
-		-- A scene as the sync ends (AC82, PB13): it reaches tv_bar after the
+		-- An off 15 s before the sync ends (AC123): out of the late window, so
+		-- the lamp fades back to its state from before the sync (here off, from
+		-- Goodnight: so tv_left is lit by the Hue app first, before the sync).
+		stop_sync()
+		BR.tick(S, 10000)
+		BR.hue_change(S, "tv_left", { on = true, brightness = 50 })
+		BR.tick(S, 5000)
+		start_sync()
+		slider(0)
+		BR.tick(S, 15000)
+		pn = #S.puts
+		stop_sync()
+		BR.tick(S, 10000)
+		local _, early = put_back(pn, "tv_left")
+		eq("an off 15 s before the stop: dropped, the lamp fades back up to its state from before (AC123)", 50, early)
+
+		-- A Watch scene's dim just before the sync (AC116): the capture takes it,
+		-- so after the film the lamp comes back to the dimmed level.
+		slider(20)
+		start_sync()
+		BR.tick(S, 20000)
+		pn = #S.puts
+		stop_sync()
+		BR.tick(S, 10000)
+		local _, watch = put_back(pn, "tv_left")
+		eq("a Watch scene's dim just before the sync: in the capture (AC116)", 20, watch)
+		start_sync()
+
+		-- A zone light with only some lamps streaming (AC120): its command goes
+		-- out, the desk lamp keeps it, the streaming lamp gets its capture.
+		S.as_bridge(S.bridge.ExecuteCommand, "HUE_SET", { rid = BR.ZONE, on = "true", brightness = "35" })
+		BR.tick(S, 1000)
+		eq("a zone light with some lamps streaming: the desk lamp obeys at once", 35, shown("desk"))
+		eq("... the streaming lamp still follows the TV", "tv", shown("tv_left"))
+		BR.tick(S, 15000)
+		pn = #S.puts
+		stop_sync()
+		BR.tick(S, 10000)
+		local _, zoned = put_back(pn, "tv_left")
+		eq("a zone light with some lamps streaming: the streaming lamp gets its capture (PB6)", 20, zoned)
+		eq("... the desk lamp keeps the command", 35, shown("desk"))
+		eq("... and is not put back (it never streamed)", 0, (BR.puts_to(S, pn, "desk")))
+		start_sync()
+
+		-- A scene recalled as the sync ends (AC81, PB11): the recall goes to Hue
+		-- and is the scene's lamps' late command; after the stream it is recalled
+		-- again and those lamps get no put-back.
+		local function scene_puts(n)
+			local count = 0
+			for i = n + 1, #S.puts do
+				if tostring(S.puts[i].url):find("/scene/" .. BR.SCENE, 1, true) then
+					count = count + 1
+				end
+			end
+			return count
+		end
+		BR.tick(S, 15000)
+		pn = #S.puts
+		S.as_bridge(S.bridge.ExecuteCommand, "HUE_SCENE_RECALL", { rid = BR.SCENE })
+		BR.settle(S)
+		eq("a scene as the sync ends: the recall goes to Hue", 1, scene_puts(pn))
+		stop_sync()
+		BR.tick(S, 10000)
+		eq("a scene as the sync ends: recalled again after the stream (PB11)", 2, scene_puts(pn))
+		eq("a scene as the sync ends: no put-back for its lamp", 0, (BR.puts_to(S, pn, "tv_left")))
+		check("a scene as the sync ends: the other lamps are put back", (BR.puts_to(S, pn, "tv_strip")) == 1,
+			BR.put_urls(S, pn))
+		start_sync()
+		BR.tick(S, 60000, 5000)
+
+		-- A Hue change as the sync ends (AC82, PB13): it reaches tv_bar after the
 		-- lamp reads normal; its put-back is dropped, the others go.
 		pn = #S.puts
 		stop_sync()
@@ -4931,12 +5078,12 @@ suite("awake-bridge", function()
 			end
 		end
 		BR.hue_change(S, "tv_bar", { on = true, brightness = 20 })
-		local scene_puts = #S.puts
+		local change_puts = #S.puts
 		BR.tick(S, 10000)
-		eq("a scene as the sync ends: tv_bar's put-back is dropped (PB13)", 0, (BR.puts_to(S, scene_puts, "tv_bar")))
-		eq("a scene as the sync ends: tv_bar shows the scene", 20, type(S.output[E.rids.tv_bar]) == "table"
-			and math.floor((S.output[E.rids.tv_bar].brightness or -1) + 0.5) or nil)
-		check("a scene as the sync ends: the other lamps are put back", (BR.puts_to(S, pn, "tv_strip")) == 1,
+		eq("a Hue change as the sync ends: tv_bar's put-back is dropped (PB13)", 0,
+			(BR.puts_to(S, change_puts, "tv_bar")))
+		eq("a Hue change as the sync ends: tv_bar shows it", 20, shown("tv_bar"))
+		check("a Hue change as the sync ends: the other lamps are put back", (BR.puts_to(S, pn, "tv_strip")) == 1,
 			BR.put_urls(S, pn))
 
 		-- The cure on a stuck start (AC97, AC102, AC103): no lamp put back, the
@@ -5002,7 +5149,6 @@ suite("awake-bridge", function()
 	end
 	local ok, err = pcall(body)
 	RG.tick = rg_tick
-	ent.RESTORE_FETCH = false
 	if not ok then
 		error(err, 0)
 	end
@@ -5016,6 +5162,7 @@ for _, name in ipairs(order) do
 	if wanted(name) then
 		suite_name = name
 		local ok, err = pcall(suites[name])
+		BR.real_clock()
 		if not ok then
 			check("ran to its end", false, err)
 			say("  last log lines:")

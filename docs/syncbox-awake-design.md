@@ -20,11 +20,18 @@ reading R7 (2.2), the cases (11), the measurements (14), the split (16)
 and the CHANGELOG line (16.5); a review of that revision the same day set
 the cure's wake apart from Control4's writes, held it where R5 holds a wake,
 defined its end when the sync does not come back, and moved the cure at a
-start into an input at risk to AF20's measured 10 s (5.3, 7.4, 7.6). The
+start into an input at risk to AF20's measured 10 s (5.3, 7.4, 7.6). On
+2026-12-05 the owner reversed his answer to AQ4 (#606, #613): the bridge's
+put-back always fades each lamp back to its state from before the sync,
+and nothing asked of a synced lamp during the sync is applied at the end;
+the revision of that day carries it into 2.1, 2.2 (AD9, R8, N1 to N3),
+2.4, 2.6, 7.6, 10, 11.5, 12, 14, 15, 16, 17, 18 and 19, and withdraws what
+the last-word rule of 2026-12-04 had added. The
 code that depends on a measurement
 marked "before" in section 14 waits for it; the build itself does not
-(17.2). The coordinator's readings R3 to R7 and the nearest behaviours N1
-to N7 (2.2) are built as written and posted to #606 for the owner's look.
+(17.2). The coordinator's readings R3 to R8 and the nearest behaviours N1
+to N7 (2.2; N1 and N3 withdrawn 2026-12-05) are built as written and
+posted to #606 for the owner's look.
 Every builder works against this text; a change goes through the
 coordinator.
 
@@ -262,9 +269,28 @@ evening as the interim setting [house #598, Composer read-back].
 
 **Closing the open points (owner, 2026-12-04, #606):** AQ4 confirmed,
 "whatever was asked of the light" includes a Hue automation's change during
-the sync, not only Control4's commands; AQ5 confirmed, a sync the box starts
+the sync, not only Control4's commands (reversed 2026-12-05, below); AQ5
+confirmed, a sync the box starts
 by itself while Control4's plan says off is stopped by the driver; LQ1 (the
 Sync Intensity button's order) is "step down", carried by the #603 contract.
+
+**AQ4 reversed (owner, 2026-12-05, verbatim; recorded on #606 and #613):**
+
+> "The rule for retriggering a zone or room if someone changed those lights
+> during the film: override their changes in deference to what the original
+> state was. And in fact I'd like to do that for queued changes to the sync
+> lights during an active sync. I think queueing them up doesn't make for a
+> coherent user experience at the end of the film. You want the lights to
+> come back up like they do at the movies. Or in the case of a bright room
+> just fade away. That's a better outcome in nearly any scenario I can think
+> of as opposed to going g to some color and level you may have set and
+> aren't even thinking about any more."
+
+So the state from before the sync wins again, as O11 had it, and the
+put-back fades (AD9, 10.2). The scene-aware restore the same words ask for
+(recall the room's or zone's scene from before the sync; off or warm white
+by the room's light; fade up or away) is #613, its own contract built on
+this one, and not part of #602 (18).
 
 **A design constraint (owner, 2026-12-04, #606):** "minimise polling; prefer
 streamed events wherever one exists" ("polling is always expensive"). The
@@ -277,10 +303,12 @@ event can replace it (4.8).
 The principle behind all five: **Control4 is the orchestrator, and for the
 device it orchestrates the driver acts without a click.** For the sync box
 this reverses the earlier "only by a click" rule for the box's own settings
-(rule 5 and B24 of `edge-cases-syncbox.md`), O4 ("the driver never switches
-back") and O11 wherever the last word differs from the state before the
-sync. The amended rules are listed in 2.6; the questions as asked and each
-answer are in section 15.
+(rule 5 and B24 of `edge-cases-syncbox.md`) and O4 ("the driver never
+switches back"). O11 (commands during a sync are not applied; the lamps go
+back to their state from before it) was reversed on 2026-12-04 by the first
+answer to AQ4 and stands again since 2026-12-05, amended only by "always
+send", the fade and R8 (10.2). The amended rules are listed in 2.6; the
+questions as asked and each answer are in section 15.
 
 ### 2.2 What they mean here
 
@@ -294,7 +322,7 @@ answer are in section 15.
 | AD6 | AQ1: once the box is paired, the driver turns the box's own power-save triggers off by itself and keeps them off for as long as the box is deployed in Control4: it writes them again whenever a read shows one on. No click. The values the box had are recorded once, so that Forget Pairing, and on a best-effort basis the device's removal, can put them back | 4.9 |
 | AD7 | AQ2: the box never rests asleep. No sleep path: the driver never sends power save to rest the box, programming's Power Save command is kept for old programming but refused, no property lets the box sleep, and a box that sleeps anyway is woken. The one power save the driver sends is the cure's (a reading, R7, for his eye): 3 to 5 s asleep on the wired input, on a sync with no picture, ended by its own wake (held only where R5 holds a wake in the display wirings) | 3.4, 4.4 to 4.6, 7 |
 | AD8 | AQ3: during a video or audio session through the box, an input Control4 did not select is put back at once, whatever the other input holds, in every wiring. No port conditions and no hourly cap; one bound against a fight loop, stated as engineering | 8.2 |
-| AD9 | AQ4: the last word wins. What is asked of a lamp during a sync, from Control4 or from Hue (a Hue automation's change included: **confirmed 2026-12-04, #606**), is applied when the sync ends; when nothing was asked, the lamp gets its state from before the sync. The put-back always sends | 10.2 |
+| AD9 | AQ4, **reversed 2026-12-05** (the first answer, "the last word wins", 2026-12-04, is withdrawn): the state from before the sync wins. When a sync ends, the bridge sends every lamp that streamed its state from before the sync, captured while it still read normal (PB2), whatever was asked of it during the sync, from Control4 or from Hue (the Hue app, a switch, a scene, a Hue automation): what was asked is overridden. The put-back always sends (the lamp keeps the TV's last frame otherwise, AF10) and fades, in one PUT with a transition of `PUT_BACK_FADE_MS` (3 s, 12). A Control4 command to a streaming lamp is refused as before #602 (D21) and says so; the one exception is a command given in the last seconds as the sync ends (R8) | 10.2 |
 | AD10 | AQ5: the driver turns the box's own automations off by itself and keeps them off, as AD6 (auto-sync on link, CEC and hot-plug input switching; `linkAutoSync` under W2 is N4). A sync whose last Control4 word is not a start, while Control4's plan says off or Do not sync, is stopped by the driver (**confirmed 2026-12-04, #606**); a Control4 start is never stopped | 4.9, 8.4 |
 | AD11 | The owner's polling constraint: events trigger the reads wherever one exists; the timer reads only where none can, each cadence stated with its rule and the reason no event replaces it; at rest the box is read every 60 s, fewer reads than a box resting in power save cost before | 4.8, AR11 |
 | AD12 | LQ1: step down (Intense, High, Moderate, Subtle, then Intense again) | the #603 contract |
@@ -302,7 +330,8 @@ answer are in section 15.
 **Readings the owner has not stated in his own words**, each the
 coordinator's, marked for him to see; each is built as written unless he
 says otherwise (R1 and R2 of the first revision, on AQ4 and AQ5, are now in
-AD9 and AD10: the owner confirmed both). **R7 needs his eye first**: it is
+AD9 and AD10: the owner confirmed both, and reversed AQ4's on 2026-12-05).
+**R7 needs his eye first**: it is
 the one place where the driver sends the power save he said no to, read as
 the "reason that solves a problem" his AQ2 answer asked for:
 
@@ -313,6 +342,7 @@ the "reason that solves a problem" his AQ2 answer asked for:
 | R5 | In the display wirings a wake is held back where it could turn the TV or receiver on: the **sink watch**, latched per box once a wake was seen to wake the TV, holds the wakes while Control4 does not watch through the box until its Sync Box Settings choice clears it (the pre-flight wakes the box at each start); the **bypass hold**, while the room watches a source that skips the box, until Room Off or a start through the box; and a **`cec_usb` sleep** (the TV just went to standby), until Control4's next start-type intent; the last two also hold **a cure's wake** when Room Off (as a `cec_usb` sleep) or a source that skips the box (the bypass hold) comes during the cure's seconds of sleep (the sink watch cannot see a cure's wake, 4.6), until the next start through the box, which wakes it on the input it slept on (7.4). On a receiver's second output none of them applies | a wake that powers a TV on outside Control4 creates the problem AQ2's answer asks the driver not to create | 4.4, 4.6, 7.4, AC2, AC33, AC100 |
 | R6 | A stop from the Hue app or another client while Control4's plan says sync stands: the guard releases it `unexplained` and does not resume it (resync rule 4, "a deliberate stop wins"; section 9), as a person's stop always has | the owner decided what is undone (the input during a session, a sync against an off plan, a sleep, the box's settings); he did not name a person's stop, and undoing it would fight the person in the room | 2.5 AR12, section 9, AC46 |
 | R7 | **The cure sends power save** (new, 2026-12-04): on a sync with no picture that Control4 started, the driver puts the box in power save for 3 to 5 s on the wired input, wakes it and starts the sync again (the picture 8 to 9 s after the power save on the house). It is the one power save the driver sends: never a resting state (its wake goes even when the cure is interrupted, except where R5 holds a wake in the display wirings and while a firmware action runs), never from programming (Power Save stays refused), bounded (2 tries an episode, 6 an hour) and logged. In every wiring it runs on the no-picture verdict: 20 s without a picture, or 10 s after a start into an input at risk, the time AF20's stuck boxes had sat on it. On a receiver's second output it is automatic; whether the TV sees anything of it there is AM10, run before the house install (17.5), whose outcome is reported here for the owner. In line and behind a receiver it is automatic too, and it turns itself off for a box where it seems to turn the TV or receiver off (the cure watch, 7.2); that watch sees only the box's output link, so a TV or receiver that switches input or shows its own screen while it keeps the link is not seen, and it latches only after one such harm per box [assumed either way: unmeasured in those wirings]. The alternative there is OFFERED only until a tester's run. The alternative everywhere, one constant away (`seat.REMEDY`), is the re-seat | AQ2's "no" was about resting ("not for power saving reasons at least"), and AQ2 left a door open for "a reason that solves a problem": AM23 and four more runs gave the picture 5 times of 5, 10 of 10 with the ordinary wakes (AF20), where the re-seat gave it 8 times of 12 (AF19); the cure also needs no other input, so it works on HSB3 and on a box with every input used, and selects no picture Control4 did not route | 3.4, 7, AD7, AC97 to AC115 |
+| R8 | **A Control4 command given as the sync ends is applied** (new, 2026-12-05): a Control4 light command to a lamp that streams, refused at the time like any (PB12), is the lamp's state after the sync when it came at most `LATE_COMMAND_S` (10 s) before its area's stop, or after the stop while the lamp still read as syncing; the put-back carries it, with the fade (PB11). Older commands are not applied (AD9). `LATE_COMMAND_S = 0` builds the strict reading: every command during the sync refused and dropped | the owner's words are about "queued changes ... during an active sync" and "some color and level you may have set and aren't even thinking about any more"; a Goodnight button sends Room Off and the lights' off to Director at once, and the off reaches the bridge a second or more before the box's stop does, so under the strict reading the room would fade back up after Goodnight. A command in the last seconds is the person's word at the end of the film, not a change queued during it, and Control4's own dimmers end in the state of the last command they were given (L9) | 10.2 PB11, AC60, AC123 |
 
 **Nearest behaviours, for the owner's eye**: where an answer cannot be
 carried out exactly as said (the reviews of 2026-12-04 found each), what is
@@ -320,9 +350,9 @@ built instead and why. Each is built as written unless he says otherwise:
 
 | # | Answer | What cannot be done as said | What is built | Where |
 |---|---|---|---|---|
-| N1 | AQ4: "apply the end state" | whether the lights module **sees** a change to a streaming lamp's view at once is unmeasured: D21, L6 and `entertainment-areas-research.md` 5.2 say Hue reports nothing for a streamed lamp (AF10 measured the REST view only) | if AM26 shows the event stream carries it, as written; if not, the put-back reads the bridge's view with one GET before it sends, so the lamp still gets its last word, but the device shows a Hue-side change only when the sync ends, and a Control4 command from its own target | PB1, PB6b, 12 |
-| N2 | AQ4: "apply the before sync state" | the house lamp is a gradient lightstrip; a body of one colour flattens a gradient and stops an effect, and a dynamic or smart scene cannot be restarted from a still view | the body also carries the lamp's gradient points and its effect when nothing was asked of its colour [assumed shapes, AM26]; a dynamic scene comes back still (PB14) | PB3, PB14, 12 |
-| N3 | AQ4: "queue up whatever was asked" | if AM26 shows a command ends a lamp's stream, the bridge cannot hold it | PB12-F: the bridge driver keeps Control4's commands and applies them at the end; Hue-side changes still come through the view; the device shows a kept command only when the sync ends; a Hue Scene recall from Control4 is refused while one of its lamps is held (new) | PB12, 12 |
+| N1 | (withdrawn 2026-12-05 with the last word: the put-back sends the capture, not the bridge's view, so whether the lights module sees a streaming lamp's view at once no longer decides what the lamp gets; `RESTORE_FETCH` goes. What it still decides, what the device shows during the sync, is PB6b's follow-up on AM26) | | | PB6b |
+| N2 | AQ4 (2026-12-05): "what the original state was" | the house lamp is a gradient lightstrip; a body of one colour flattens a gradient and stops an effect, and a dynamic or smart scene running before the sync cannot be restarted from a still view | the capture carries the lamp's gradient points and its effect, and the put-back sends them with it [assumed shapes, AM26's GET]; a dynamic or smart scene that ran before the sync comes back as its colours at the capture, still, until #613 recalls the scene itself | PB3, PB14, 12 |
+| N3 | (withdrawn 2026-12-05: PB12-F, the bridge driver keeping refused commands for the end, served the last word; under AD9 nothing asked during the sync is kept, R8's last seconds aside) | | | |
 | N4 | AQ5: "turn all those things off" | on a receiver's second output with Follow Room None (W2) Control4 plans nothing for the box, and its own auto-sync is the only thing that starts it; off, that box never syncs again unless programming or an app starts it | there, `linkAutoSync` stays the box's own (and its recorded values go back when Follow Room is set to None); every other automation is kept off. Alternative: off there too, and the manual says to set Follow Room | 4.9, AC32 |
 | N5 | AQ5, with When Sync Ends By Itself = `Leave it` | `Leave it` was "today's behaviour exactly", which relied on the box healing every resync by its auto-sync (AF9); with auto-sync off, nothing heals it | `Leave it` now means a resync ends the sync and nothing resumes it; its help text says so. Alternative: leave `linkAutoSync` on under `Leave it` (an exception to AD10) | 9, 2.6 |
 | N6 | AQ5, in line after a Director restart or an Update Driver mid-film | the guard does not adopt in line (Director's plan is unknown until it routes again, W23), and the box no longer heals a resync | a resync then ends the sync; the next Control4 start (a source change, Room On) starts it again | 9, AC91 |
@@ -413,6 +443,17 @@ receiver or the TV. What ships instead:
   Director restart a resync ends the sync until the next Control4 start
   (N6); a second output with Follow Room None keeps the box's own auto-sync
   (N4).
+- **The lights after a film** (AD9, 2026-12-05). With After A Sync Ends =
+  Put the lights back, a few seconds after the sync ends every lamp that
+  synced fades over 3 s back to its state from before the sync (its
+  gradient's colours included), whatever was done to it during the film:
+  a Hue Light or zone light command is refused while the lamp syncs, as
+  before #602, and says so on Last Action; a change from the Hue app, a
+  switch, a scene or a Hue automation is undone at the end. A command
+  given in the last 10 s before the sync stops, or after, is applied as
+  the sync ends (R8: a Goodnight button's off). A scene that was running
+  before the film comes back as its colours, not as the scene; recalling
+  the room's own scene is #613.
 - **In line and behind a receiver ship partly assumed.** The stuck input,
   whether a woken box wakes the TV over CEC, what the TV shows from a box
   whose input is dark, and what a TV or receiver does when the box sleeps
@@ -547,9 +588,9 @@ stays as written.
 | `edge-cases-syncbox.md` §7 ("no writes to the power-save settings"); `offers.lua` header ("usbPowersave, inactivePowersave never written", "never written by itself", "Attention only for input switching") | | written by the driver itself (AQ1, 4.9); "Let Control4 choose inputs" and "Restore the box's input switching" leave Sync Box Settings; the wiring offer keeps its click |
 | `hdmi-sync-contracts.md` C1.5 (Sync Box Settings: Let Control4 choose inputs and its Restore), C1.6 (Power Save), C2 (`PUT /behavior` "only on the offers' clicks"; the state model's `behavior` row, "the input switching and auto-sync flags") | | C1.5: both choices gone (4.9); C1.6: Power Save kept and refused (3.4); C2: `PUT /behavior` by the driver itself for the automations (4.9), by a click for the wiring; the state model reads all seven keys of 4.9 |
 | `edge-cases-syncbox.md` C4, C5, recommendation 14 (at a delete only the bridge's tombstone; Forget Device only deletes the registration) | | C4: at `OnDriverRemovedFromProject` the box's own values are also sent back once, best effort (4.9, AC67), and the registration still stays; C5: Forget Pairing first puts the box's own values back and reads them (AC68) |
-| `hdmi-sync-design.md` 6.3; contracts C6 ("a lamp whose end state differs is set back"); `hdmi-sync-stage1-design.md` §2, §4.3; resync design V8 | the put-back only "wherever Hue's end state differs" | always, to every lamp that streamed (section 10) |
-| `hdmi-sync-design.md` O11, 6.3 ("commands that came during the stream are not applied"), O9, section 10 ("Commands during a sync are not applied"); contracts C6 ("Commands that arrived during the stream are not applied"), C7 ("a command is answered at once with the known state"); `hdmi-sync-stage1-design.md` §2 T3 ("they do not send one (O9)"), §4.3 ("Commands that came in during the stream are never applied"), §4.5, §5.1 (the bridge queues no `HUE_SET` or `HUE_DIM` for a streaming lamp, the light driver sends none, a zone light whose lamps all stream included); `lights-design.md` (its header, a streaming lamp's device "sends no commands"; its Messages paragraph on `HUE_STATE`'s `streaming`); `zone-light-design.md` §5 (a zone light whose lamps all stream behaves as a light whose lamp streams); `c4-lighting-guidelines.md` D21 ("commands that came during the stream are not applied"), L87's 2.0 note | | reversed by the owner (AQ4) where the last word differs from the state before the sync: with After A Sync Ends = Put the lights back a command to a streaming lamp, or to a zone light whose lamps all stream, is sent, the bridge keeps it in its view, and the put-back applies the last word (PB1, PB6, PB12); with As Hue decides the refusal stays (PB5). O9 stands in its first half: the sync keeps running and the device says so |
-| `entertainment-areas-research.md` 5.2 and 5.3 (a streamed lamp's device gets "no reports", "No events while the stream runs"; a command "not sent" by default) | | a research note, kept as history: with Put the lights back a command is sent (PB12); whether an event follows a change to a streaming lamp's view is measured by AM26 (PB1, N1) |
+| `hdmi-sync-design.md` 6.3; contracts C6 ("a lamp whose end state differs is set back"); `hdmi-sync-stage1-design.md` §2, §4.3; resync design V8 | the put-back only "wherever Hue's end state differs" | always, to every lamp that streamed, with its state from before the sync and a fade of `PUT_BACK_FADE_MS` in the same PUT (section 10, 2026-12-05) |
+| `hdmi-sync-design.md` O11, 6.3 ("commands that came during the stream are not applied"), O9, section 10 ("Commands during a sync are not applied"); contracts C6 ("Commands that arrived during the stream are not applied"), C7 ("a command is answered at once with the known state"); `hdmi-sync-stage1-design.md` §2 T3 ("they do not send one (O9)"), §4.3 ("Commands that came in during the stream are never applied"), §4.5, §5.1 (the bridge queues no `HUE_SET` or `HUE_DIM` for a streaming lamp, the light driver sends none, a zone light whose lamps all stream included); `lights-design.md` (its header, a streaming lamp's device "sends no commands"; its Messages paragraph on `HUE_STATE`'s `streaming`); `zone-light-design.md` §5 (a zone light whose lamps all stream behaves as a light whose lamp streams); `c4-lighting-guidelines.md` D21 ("commands that came during the stream are not applied"), L87's 2.0 note | | **stand again** (AQ4 reversed 2026-12-05): the reversal of 2026-12-04 (commands to a streaming lamp sent and kept in the bridge's view, the last word applied, `stream_keeps` in `HUE_STATE`) is withdrawn, and the coordinator's pointers of 2026-12-04 at each place are replaced by one of 2026-12-05. A command to a streaming lamp, or to a zone light whose lamps all stream, is refused again under both After A Sync Ends values (PB12), and what is asked during a stream is not applied (PB1, PB6). Three amendments remain: the put-back always sends (row above) and fades; the bridge driver itself now refuses a zone light's command while all its lamps stream (stage 1 §5.1 left that to the light driver), because the light driver passes a refused `HUE_SET` on to the bridge for R8; and a command given as the sync ends is applied (R8, PB11) |
+| `entertainment-areas-research.md` 5.2 and 5.3 (a streamed lamp's device gets "no reports", "No events while the stream runs"; a command "not sent" by default) | | a research note, kept as history; under 2026-12-05's rules a command to a streaming lamp is not sent to Hue (PB12); whether an event follows a Hue-side change to a streaming lamp's view is measured by AM26 and decides only what the device shows meanwhile (PB6b) |
 
 ## 3. Rest awake
 
@@ -1611,7 +1652,10 @@ from there (below).
   `CURE_WINDOW_MS` (20 s). The lamp keeps its last frame (AF10), the dark
   sync's dim white, until the stream returns: no flash to its state from
   before the sync, no change at all. A Control4 command to a lamp in those
-  seconds is kept for the sync's end like any other (PB12). A cure whose
+  seconds is refused like any while the lamp reads as syncing (PB12), and
+  noted for R8: if the cure's window closes with no sync and the put-back
+  runs, a command given in those seconds is the lamp's end state (PB11);
+  if the sync comes back, it is dropped at the final stop (2026-12-05). A cure whose
   window closes with no sync leaves the keep to the guard (above): one
   resume at once, then `keeping` false if it does not land, or the cap,
   whichever comes first; the put-back then runs (PB3). The bridge's own
@@ -1990,11 +2034,15 @@ resumed", "seven failed tries in ten minutes release `budget`" and "under
   state; the real defect is the chain. The first `off` probably undid a
   sunset smart scene that had lit the lamp while it streamed [assumed: a
   scene went inactive one second after it; the capture before it predates
-  the recorder]. That was O11 working as written against a Hue automation.
-  Under the owner's answer to AQ4 the last word wins (PB1; Hue automations
-  included, confirmed 2026-12-04): the sunset
-  scene would have stood, and the capture no longer decides what the lamp
-  gets, so the chain cannot form.
+  the recorder]. That was O11 working as written against a Hue automation,
+  and under the owner's decision of 2026-12-05 (AQ4 reversed) it is again
+  what he wants: a change made during the film is undone at the end. The
+  chain is cut by the capture rules (PB2), not by the view: one capture per
+  held period, taken while the lamp still reads normal, never replaced by a
+  fetch, an event or a command while it streams, with a put-back or a
+  Control4 PUT still on its way to the lamp on top of the view. (The
+  last-word rule of 2026-12-04 cut it by sending the view instead; it is
+  withdrawn.)
 - **Also found:** `keep_lamps` keeps a state for every lamp of the area,
   and the restore puts back every lamp that is not streaming now, so a lamp
   of the area that never streamed (unreachable, say) loses a command it
@@ -2002,34 +2050,42 @@ resumed", "seven failed tries in ten minutes release `budget`" and "under
 
 ### 10.2 The rules
 
+Rewritten 2026-12-05 (AQ4 reversed, 2.1): the state from before the sync
+wins. No rule is renumbered; each row says what changed. The last-word rule
+of 2026-12-04 (the put-back sends the bridge's view; commands to a
+streaming lamp sent and kept there; `RESTORE_FETCH`, PB12-F and
+`stream_keeps`) is withdrawn.
+
 Terms: a lamp is **held** from the first of its area's active status or its
-own streaming report until its put-back is queued or dropped. Its **last
-word** is the bridge's REST view of it (on, brightness, colour; a
-gradient's points and an effect, PB3) as the lights module models it, under
-any Control4 PUT for it still queued or waiting for its echo. Its **capture** is `pre[rid]` with a `source` and a `streamed` flag
-added; under the owner's AQ4 answer it no longer decides what the lamp gets.
+own streaming report until its put-back is queued or dropped. Its
+**capture** is its state from before the sync, `pre[rid]` with a `source`
+and a `streamed` flag (PB2): on, brightness, colour, and a gradient's points
+and an effect (N2). It is what the put-back sends. A **late command** is a
+Control4 command for a held lamp that came, while the lamp still read as
+syncing, at most `LATE_COMMAND_S` before the stop of the area that puts it
+back, or after that stop (R8, PB11).
 
 | # | Rule | Status |
 |---|---|---|
-| PB1 | **The last word is the bridge's own view** (AQ4, decided): while a lamp streams, a PUT to it answers 200 and changes only the bridge's REST view (AF10), and the stream itself never changes that view (10.1). So the view holds whatever was asked of the lamp during the sync, from any source, field by field as the bridge keeps it (a brightness-only command keeps the colour); when nothing was asked, it still holds the state from before the sync. The put-back's body is the lamp's last word at the restore; a Control4 PUT for it queued, in flight, or sent less than `PUT_SETTLE_S` (3 s) ago without its echo yet [assumed: the echo comes within 3 s; AM16] wins over the model. **How the module learns the view** (N1): the lights model is fed by the event stream and by fetches only, and whether an event follows a change to a streaming lamp's view is [assumed: the event stream reports a streaming lamp's view changes; D21, L6 and `entertainment-areas-research.md` 5.2 say Hue reports nothing for a streamed lamp, which was said of the stream's frames; AM26 records it]. If AM26 shows no such event, the restore first reads the view with one GET of the light collection (the request `lights:fetch_all` makes [code: `bridge/lights.lua:144, 719`]) and sends what it reads, with a Control4 PUT still queued or in flight on top; `PUT_SETTLE_S` is then not needed, since a PUT answered before the GET is in what it reads (`entertainment.RESTORE_FETCH`, a constant agent F builds both ways behind, as PB12-F) | AF10 for one light PUT (n=1); a zone's group command, a scene recall and a Hue automation [assumed alike: AM26]; the events [assumed: AM26] |
-| PB2 | **The capture**, kept for each held period and never replaced: (a) `before`, the REST view while the lamp still reads normal at the start of its held period (the area's status precedes the lamp's mode by about 1.0 s, AF10); after an event-stream outage, `lamp_mode`'s `before`; (c) `first_sight`, the REST view when the lamp already streams at its first report, logged as such. It serves Last Action (`their state from before the sync` or `what was asked during the sync`) and PB4 only. The first draft's (b) `put_back` read is now PB1's in-flight rule | AF10 |
-| PB3 | **Always send, only to lamps that streamed**: at the restore, every lamp of the area that reported streaming in its held period (or was held by a keep), does not stream now, and is held by no other active or kept area, gets one PUT of its last word (`entertainment.body` as today: a bare off, or on with brightness and colour in one body). **A gradient or an effect** (N2): a body of one colour flattens a gradient lamp's points [assumed: a single `color.xy` sets every point] and ends an effect, and the house lamp is a gradient lightstrip (1.1). So for a lamp whose view reports gradient points or an active effect, the body also carries them, as the view holds them, while the view's colour still equals its capture's (nothing was asked of its colour during the sync); a colour asked during the sync wins alone. The normalised light gains both fields, which `hue_model.lua` does not read today [code: `bridge/hue_model.lua` header, "Shapes consumed"; `bridge/entertainment.lua:167`, `PRE_FIELDS`] [assumed: the CLIP v2 shapes of a light's `gradient` points and its effect; agent F checks them against a GET of the house strip recorded with AM26]. A lamp that never streamed gets nothing. `differs`, its margins and its specs go | the lamp keeps the last frame (AF10); **before code, AM14**, which now decides every put-back, since its body always equals the bridge's view: does the bridge pass on a PUT equal to its REST view? It runs twice, with the view on and with the view off (a Control4 off sent during the stream, then the stop: the lamp that was off before the film, or Goodnight). If the bridge drops a PUT equal to its view, PB3's fallback for an on word: one PUT one brightness step (0.4 %) away, then the exact state 100 ms later; for an off word, the first off body AM14 shows reaching a lamp still showing the TV's last frame, tried in this order: a bare off, an off with `dynamics.duration`, then the step-away on and the off 100 ms later (a departure from BP's "no turn-on just to set a colour", 12, only if the first two fail) |
-| PB3b | **The wait**: `RESTORE_AFTER_S` (3 s) after the last lamp's normal report when a bound box names the area; `RESTORE_UNBOUND_S` (12 s) otherwise ("another app"), because nothing keeps those streams through a resync and PB3 would otherwise light the room for the rest of every pause. A stream that returns cancels the restore, as today | box resyncs pause 6 to 11 s (AF9); other streamers [assumed alike] |
-| PB4 | **A streamed lamp with no model at the restore** (the lights module never read it) is sent its capture, logged; with neither, nothing | departure, 12 |
-| PB5 | **As Hue decides**: no PUT, the capture dropped at the stop, as today; the log and the property's help say the lamps may keep the TV's last colours. A Control4 command to a streaming lamp is refused as today (D21), since no put-back would ever apply it; Hue-side changes still reach the bridge's view, and the device as PB6b says. Hue's "light state after streaming" is never written (H19) | departure, 12; AM15 reads the house area's `end_state` |
-| PB6 | **What is asked during the stream wins** (AQ4; reverses O11 where the two differ): a Control4 light command (PB12), a zone light's group command, a Hue Scene recall, the Hue app, a Hue switch or a Hue automation (confirmed 2026-12-04, #606); each lands in the bridge's view, and the last of them, field by field, is what the lamp gets at the end | AF10 for a light PUT; [assumed: a scene recall, a group command and a Hue automation change a streaming lamp's view as a light PUT does; AM26] |
-| PB6b | **What the device shows while held**: the bridge's view as Hue reports it, with no kept state put over it: the state the lamp will take when the sync ends. Status `Syncing with the TV (<stream_label>)`; a Control4 command's Last Action `Kept for after the sync: the lamp follows the TV while it syncs (<stream_label>)`. The put-back's echo then changes nothing the device shows, so the light's events fire when the word is given, not when the lamp takes it [code: the refusal answer of `hue_bridge/driver.lua:1838-1841, 1883-1885` stays only for PB5]. **If no event reports a streaming lamp's view** (PB1, N1): the device shows a Control4 command from its own target (the light driver takes a command as done after its ramp when no echo comes, `entertainment-areas-research.md` 5.2), and a Hue-side change only when the restore's GET or the put-back reports it, at the sync's end | [assumed: the event, AM26]; the device shows the last word at once, the lamp at the end: departure, 12; without the event, a further departure (12) |
-| PB7 | **The keep window** (#586) unchanged: no restore while the area is kept; the cap arms it; then PB3 always sends. A deliberate stop taken for a resync costs at most `KEEP_CAP_S` + `RESTORE_AFTER_S` (28 s) of the TV's last frame (24.2 s measured, 21:53); telling the two apart is the guard's job (section 9). **The cure's stop** (7.6, new) is kept the same way: the box says `keeping` true through the cure's window, so its few seconds of stop put no lamp back and the stream's return cancels nothing that was armed; the bridge driver changes nothing for it | the keep [house #586]; the cure's stop: 6 to 7 s from the sleep's PUT to the start's by the probe's log, the bridge's area not recorded that night [house #602, AF20], well inside `KEEP_CAP_S`; a cure whose window closes with no sync is the guard's (7.6), and its put-back may come at the cap |
-| PB8 | **Several areas sharing a lamp**: one held period across areas, the capture from the first area's start; put back once, when the last area holding it stops, with its last word then; equal bodies merge in the light queue (latest wins) | [assumed: one stream per bridge at a time] |
-| PB9 | **A lamp not imported into Control4**: as any lamp; no device hears it; Last Action counts it | AF10 (the house lamp was not imported) |
-| PB10 | **A driver reload mid-sync**: a lamp that streams at the first fetch is held and put back with its last word at its stop, which is exact under AQ4 (the bridge kept its view through the reload); a lamp that reads normal at the first fetch is never put back (the module did not see its stop). Gap: a reload inside the keep window or the wait leaves the lamp in the TV's last frame. Nothing is persisted | departure for the gap only, 12 |
-| PB11 | **As the sync ends** (the Goodnight race, Room Off and lights-off together): a Control4 command then is sent like any other (PB12); if it reached a lamp that still streamed, it is in the view and the put-back carries it; if the lamp already read normal, it reached the lamp itself and PB13 applies. A Hue Scene recall in that window is no exception. The first draft's `LATE_COMMAND_S` merge window goes | AM17 checks the race on the house |
-| PB12 | **Control4 commands to a streaming lamp are sent** while After A Sync Ends is `Put the lights back`: the light driver's refusal (`send_light` while syncing [code: `hue_light/driver.lua:366-368, 397-415`]), for a Hue Light and for a zone or room light whose lamps all stream (a zone light reads `streaming` "true" then [code: `bridge/zone_lights.lua:514-523`]; stage 1 §5.1, D21), and the bridge driver's (`hue_bridge/driver.lua:1838-1841, 1883-1885`) step aside, and `HUE_SET` and `HUE_DIM` go out for a held lamp as for any lamp. A zone light with only some lamps streaming already sends (stage 1 §5.1), and a Hue Scene recall is sent as today (stage 1 §5.2, "Recall is unchanged"). **Relative dims and ramps** wait for AM26 (e) and (f): until they are measured, the bridge driver sends a held lamp's hold or tap ramp as its end state, dropping the hold's `dimming_delta` start and sending the stop's level as one state PUT [code: a stop carries its level, `hue_bridge/driver.lua:1857-1885`], and a `HUE_SET` with no `dynamics.duration`; a zone light whose lamps all stream likewise. The answer reaches the device as any change (PB6b). With `As Hue decides` the refusal stays (PB5). The bridge tells its lights and zone lights which applies in `HUE_STATE` (`stream_keeps` `"true"` or `"false"` while `streaming` is `"true"`), so the light driver knows whether to send a command and which Last Action to write | AF10 (n=1); **AM26 before PB12 is coded**: does a command to a streaming lamp leave the stream alone? If not, fallback PB12-F (N3): the refusal stays, and the bridge driver keeps each refused Control4 command per lamp, field by field, merged over the bridge's view at the put-back (the first draft's PB11 merge, over the whole held period); a Hue Scene recall from Control4 is then refused too (new under PB12-F, a departure, 12); Hue-side changes still come through the view; the device shows the bridge's view as D21 does today, a kept command's Last Action reads `Kept for after the sync ...`, and the device takes the command's state only when the put-back lands (a departure, 12) |
-| PB13 | **A change that reached the lamp after its stream**: when a lamp's view changes after its own streaming-false report and before its put-back is sent, by anything but its own put-back (a Goodnight off, a scene recalled as the sync ends, a Hue automation at that moment), the change reached the lamp itself; its put-back is dropped, since it would only repeat the change or stop a dynamic scene. Not for the late echo of a Control4 PUT the bridge driver sent before that report: that command reached only the view, so the put-back goes. **Hue's own end state**: where AM15 shows the area's "light state after streaming" applies a state, the bridge's change lands after the lamp's normal report and is no word of anyone's; then the last word is taken from the view at that report, and a view change in the first `RESTORE_AFTER_S` after it neither drops the put-back nor becomes its body (a Control4 command then still wins through the in-flight rule of PB1) | [assumed: a command reaches a lamp that reads normal, AF10's "until a command reaches it"; a Hue-side change's echo arrives within about a second, so a late echo of a change made during the stream is rare: AM16, AM17]; AF10's "no end-state report" was one area, hence AM15 |
-| PB14 | **A scene recalled during the stream**: the view holds each lamp's state from the scene, and the put-back sends that state per lamp (PB3). A dynamic scene or a Hue smart scene recalled during the sync comes back as its colours at the recall, not moving, and the bridge may then read the scene inactive. If AM26 shows the scene still reads active at the restore, the coordinator may instead recall the scene again for its held lamps (the same last word; no owner question) | departure, 12; [assumed; AM26] |
+| PB1 | **The capture wins** (rewritten 2026-12-05; AQ4 reversed, AD9): the put-back sends each lamp its capture, whatever the bridge's REST view reads and whatever was asked of the lamp during the sync, from Control4 (refused, PB12), a zone light's group command or a Hue Scene recall that reached its view, the Hue app, a Hue switch or a Hue automation (PB6). R8's late commands are the one exception (PB11). The view decides nothing at the restore: the restore's GET (`RESTORE_FETCH`) and the in-flight overlay at the restore go | the owner, 2026-12-05; AF10 |
+| PB2 | **The capture, one per held period, never replaced** (rewritten 2026-12-05: the first draft's PB1 and PB2 back, with its read (b) generalised). Which read counts, in order: (a) `before`, the REST view while the lamp still reads normal at the start of its held period (the area's status precedes the lamp's mode by about 1.0 s, AF10); after an event-stream outage, `lamp_mode`'s `before`. (b) **What was on its way to the lamp then goes on top**, field by field: a light PUT for it still queued or in flight in the light queue, or answered less than `PUT_SETTLE_S` (3 s) ago without its echo, and the fields of a group command noted for it (`e:asked`) less than `PUT_SETTLE_S` ago without its echo, at the moment of the capture (`ctx.queued`, `e:sent`, `e:asked`): a Control4 command given just before the sync (a Watch scene that dims the room and starts the film, AC116), or the bridge's own put-back of the sync before (a new sync within seconds of the last, AC118), so a capture never takes a stale view that a PUT of ours had not reached yet (the first draft's read (b), the put-back's state, widened to a Control4 PUT); they go on in the order they went to Hue (a light PUT where it went out, `e:sending`, not where its answer came; the queue's pending PUT last); a command refused before it reached Hue is not among them; a colour among them drops the view's gradient points and effect, and a put-back's own points and effect (in its body, or kept beside a pending put-back's fields) come back with its colour (review fixes 2026-12-05). (c) `first_sight`, the REST view when the lamp already streams at its first report (a reload mid-sync, a stream that began during an event-stream outage), logged as such: the only record there is, and it carries any change made to the view during the sync before the reload (departure, 12; the alternative, nothing, leaves the TV's last frame, #598 fault 2). **Never replaced** (#598 fault 1, where a fetch during the stream copied a view a PUT had changed into the capture): no fetch, no event, no Control4 or Hue change while the lamp streams or a kept area holds it (#586), between its stop and its put-back, and no echo of a PUT (the put-back's own included) touches it; across a resync's flaps, a cure's stop (7.6) and a second area that streams it (PB8). It serves PB3's body, Last Action and PB4 | AF10; (b) [assumed: the echo comes within 3 s; AM16]; (c) departure, 12 |
+| PB3 | **Always send, only to lamps that streamed, in one faded PUT** (rewritten 2026-12-05): at the restore, every lamp of the area that reported streaming in its held period (or was held by a keep), does not stream now, is held by no other active or kept area and is not dropped by PB13, gets one PUT of its capture, R8's late commands merged over it (PB11), whatever its REST view reads: the stream leaves the lamp in the TV's last frame (AF10), and a view that already reads the capture is no reason to skip it (#598 fault 2). The body (`entertainment.state_body`): a bare off, or on with brightness and colour together; for a lamp whose capture holds gradient points or an active effect, those too (N2: always, since they are the lamp's own state from before; a colour merged from a late command drops them, as an asked colour would outside a sync); and in that same PUT `dynamics.duration` = `PUT_BACK_FADE_MS` (3000 ms), the fade (12), on an on body and an off body alike. A lamp that never streamed gets nothing. `differs`, its margins and its specs stay gone | the lamp keeps the last frame (AF10); **before code, AM14**: does the bridge pass on a faded PUT equal to its REST view, for an on capture and an off capture, does the lamp fade from the TV's last frame, and does a gradient come back with it? If the bridge drops a PUT equal to its view: for an on capture, one PUT one brightness step (0.4 %) away with the fade, then the exact state with the fade 100 ms later; for an off capture, the first that reaches a lamp still in the TV's last frame, in this order: the faded off, a bare off, then the step-away on and the faded off 100 ms later (a departure from BP's "no turn-on just to set a colour", 12, only if the first two fail). [assumed: the CLIP v2 shapes of a light's `gradient` points and its effect, checked by agent F against AM26's GET of the house strip; that a duration beside an effect is taken as the transition: if AM14 shows the effect run for the duration and stop, a body with an effect goes without the fade] |
+| PB3b | **The wait**: `RESTORE_AFTER_S` (3 s) after the last lamp's normal report when a bound box names the area; `RESTORE_UNBOUND_S` (12 s) otherwise ("another app"), because nothing keeps those streams through a resync and PB3 would otherwise light the room for the rest of every pause. A stream that returns cancels the restore, as today (unchanged 2026-12-05; the fade starts when the wait ends) | box resyncs pause 6 to 11 s (AF9); other streamers [assumed alike] |
+| PB4 | **A streamed lamp with no capture** (the lights module had no model of it when its held period began, nor at its first report) gets nothing, logged; a lamp with a capture and no model at the restore is sent its capture, its colour temperature kept within Hue's 153 to 500 mirek (rewritten 2026-12-05: the capture is now every lamp's body, so only its absence is a case) | departure for the lamp with no capture, 12 |
+| PB5 | **As Hue decides**: no PUT, the capture and any late command dropped at the stop, as before #602; the log and the property's help say the lamps may keep the TV's last colours. A Control4 command to a streaming lamp is refused, as under Put the lights back (PB12): the two values differ only in the put-back. Hue's "light state after streaming" is never written (H19) (rewritten 2026-12-05) | departure, 12; AM15 reads the house area's `end_state` |
+| PB6 | **What is asked during the stream is not applied** (rewritten 2026-12-05; O11 restored, the owner's "override their changes in deference to what the original state was"): a Control4 light command (refused, PB12), a zone light's group command that reached a streaming lamp's view (a zone or room light with only some lamps streaming sends, PB12), a Hue Scene recall (PB14), the Hue app, a Hue switch or a Hue automation: whatever reached the bridge's view of a streaming lamp, the capture goes back at the end (PB1), R8's late commands aside (PB11) | AF10 for a light PUT; [assumed: a group command, a scene recall and a Hue automation change only a streaming lamp's view, as a light PUT does; AM26 (b) to (d) check whether one ends the lamp's stream instead, in which case the lamp left the sync, reads normal, and PB13 lets it keep that change] |
+| PB6b | **What the device shows while held** (rewritten 2026-12-05: D21 as before #602): the bridge's view as Hue reports it, which reads the lamp's state from before the sync, since the stream never changes it (AF10). Status `Syncing with the TV (<stream_label>)`. A Control4 command is refused and answered at once with that state (CHANGING closed by CHANGED at the known level, a colour target at the known colour), Last Action `Not changed: the lamp follows the TV while it syncs (<stream_label>)` (`Not changed: the lamps follow the TV while they sync (<stream_label>)` on a zone light) [code: main's `hue_light/driver.lua` `send_light` and `refused`; main's `hue_bridge/driver.lua` refusal answer `send_state(rid, "streaming")`]. The put-back's echo then changes nothing the device shows, so no light event fires for the put-back, except: a late command's state (PB11) reaches the device with the put-back's echo; and a Hue-side change that reached the view during the sync shows on the device only if Hue reports it [assumed: AM26 (d) records whether an event follows], until the put-back's echo returns it to the capture (a departure, 12). If AM26 shows that such an event comes, the coordinator puts the capture over the view in a held lamp's `HUE_STATE` (the first draft's PB6b), so the device keeps the state the lamp returns to all through the sync; no owner question | D21; [assumed: AM26 (d)] |
+| PB7 | **The keep window** (#586) unchanged: no restore while the area is kept; the cap arms it; then PB3 always sends. A deliberate stop taken for a resync costs at most `KEEP_CAP_S` + `RESTORE_AFTER_S` (28 s) of the TV's last frame (24.2 s measured, 21:53), then the fade; telling the two apart is the guard's job (section 9). **The cure's stop** (7.6) is kept the same way: the box says `keeping` true through the cure's window, so its few seconds of stop put no lamp back and the stream's return cancels nothing that was armed; the bridge driver changes nothing for it | the keep [house #586]; the cure's stop: 6 to 7 s from the sleep's PUT to the start's by the probe's log, the bridge's area not recorded that night [house #602, AF20], well inside `KEEP_CAP_S`; a cure whose window closes with no sync is the guard's (7.6), and its put-back may come at the cap |
+| PB8 | **Several areas sharing a lamp**: one held period across areas, the capture from the first area's start; put back once, when the last area holding it stops, with that capture and the late commands of that last area's stop (rewritten 2026-12-05); equal bodies merge in the light queue (latest wins) | [assumed: one stream per bridge at a time] |
+| PB9 | **A lamp not imported into Control4**: as any lamp (its capture goes back); no device hears it; Last Action counts it | AF10 (the house lamp was not imported) |
+| PB10 | **A driver reload mid-sync** (rewritten 2026-12-05): a lamp that streams at the first fetch is held with its `first_sight` capture (PB2 (c)) and put back at its stop: exact, unless something changed its view during the sync before the reload, which the put-back then carries back; a lamp that reads normal at the first fetch is never put back (the module did not see its stop); the late commands noted before the reload are lost. Gap: a reload inside the keep window or the wait leaves the lamp in the TV's last frame. Nothing is persisted (18) | departure, 12 |
+| PB11 | **As the sync ends: the late window** (rewritten 2026-12-05; R8, for the owner's eye; the first draft's PB11 back, with the stop taken at the area's own stop). A Control4 command for a held lamp that comes, while the lamp still reads as syncing, at most `LATE_COMMAND_S` (10 s) before the stop of the area that puts it back, or after that stop (during the second before the lamp's normal report, or a keep), is the person's word at the end of the film, not a change queued during it: the Goodnight race, where Room Off and the lights' off reach Director together and the off reaches the bridge a second or more before the box's stop does. It is refused at the time like any (PB12); the light driver passes a refused `HUE_SET` on to the bridge, which never sends it to Hue but notes it for the lamp with its time (`e:asked(rid, fields)`), and so for a zone or room light's command (each of its lamps that stream), a load group's request for a streaming member and a Hue Scene's Off (`{ on = false }` for each lamp of its room or zone). At the restore the late commands merge over the capture in the order given (`overlay`: the colour, then the brightness, then an explicit on), and the put-back carries them with the fade. A Hue Scene recall counts as well (`e:asked(rid, { scene = rid })` for each lamp of its room or zone): when the latest late command for a lamp is a recall, that lamp gets no put-back and the scene is recalled again once after the stream (`ctx.recall`, one recall per scene for all its lamps), so a dynamic scene moves. A hold (`HUE_DIM`), a Hue Scene's dim or level and a ramp's time are not carried (their end is unknown; the fade replaces the time). Older commands are dropped (PB6), and so is everything under As Hue decides (PB5). A command after the lamp's normal report is sent to the lamp and is PB13's. `LATE_COMMAND_S = 0` builds the strict reading (every command during the sync refused and dropped). The notes are memory only, at most `LATE_KEEP` (16) per lamp, oldest dropped | R8; [assumed: 10 s covers a Goodnight press to the area's stop, a slow box request included (AF11); AM17 measures it] |
+| PB12 | **Control4 commands to a streaming lamp are refused, as before #602** (rewritten 2026-12-05: stage 1 §5.1 and D21 restored; the sending of 2026-12-04 and its PB12-F withdrawn), under both After A Sync Ends values: the light driver's refusal for a Hue Light and for a zone or room light whose lamps all stream (`send_light` while syncing; a zone light reads `streaming` "true" then [code: `bridge/zone_lights.lua`, `stream_fields`]), and the bridge driver's for a light (`HUE_SET`, `HUE_DIM`: nothing queued, answered with the known state, `send_state(rid, "streaming")`, as on `main`) and, new, for a zone light whose lamps all stream (no grouped_light PUT; answered the same way), because the light driver passes a refused `HUE_SET` on to the bridge for PB11. `HUE_STATE` carries no `stream_keeps` (withdrawn). A zone or room light with only some lamps streaming sends as before (stage 1 §5.1): its other lamps obey, and its streaming lamps' views take it and are overridden at the end (PB6). A load group's member that streams is left out of the batch, as on `main`. A Hue Scene recall is sent as before (stage 1 §5.2, "Recall is unchanged"; PB12-F's refusal withdrawn), its streaming lamps overridden at the end (PB14) | the owner, 2026-12-05; D21 |
+| PB13 | **A change that reached the lamp after its stream** (rewritten 2026-12-05): after the lamp's own streaming-false report and before its put-back is sent, (a) a Control4 command for it reaches the bridge (`e:asked` on a held lamp that no longer streams: a light command, a group command, a Hue Scene recall or Off, a hold; the lamp obeys it, since it no longer streams), or (b) its view changes by anything but its own put-back (a Hue automation, the Hue app or a switch at that moment): the change reached the lamp itself, and its put-back is dropped, since it would undo a word given after the sync ended. At the restore a lamp whose light-queue PUT is still pending or in flight (`ctx.queued`) is dropped the same way. Not for (b) the late echo of a group command or a Hue Scene recall noted while the lamp still streamed (`e:asked`'s "group": one that went to Hue; a light command refused during the sync never reached Hue, so no echo of it follows and it excuses nothing, review fix 2026-12-05): a view change less than `PUT_SETTLE_S` after such a note reached only the view, so the put-back goes (it replaces the light queue's in-flight test of 2026-12-04, since no light PUT goes to a streaming lamp now). **Hue's own end state**: where AM15 shows the area applies a "light state after streaming", that change lands after the lamp's normal report and is no word of anyone's: a view change in the first `RESTORE_AFTER_S` after the report does not drop the put-back (`HUE_END_STATE`), so the put-back overrides Hue's end state as it overrides any change during the sync (its other use of 2026-12-04, the last word taken from the view at the report, goes) | [assumed: a command reaches a lamp that reads normal, AF10's "until a command reaches it"; an echo arrives within about a second: AM16, AM17]; AF10's "no end-state report" was one area, hence AM15 |
+| PB14 | **A scene recalled during the stream** (rewritten 2026-12-05), from Control4 or the Hue app, is overridden at the end like any change (PB1, PB6): its lamps that streamed get their capture back; its lamps that did not stream keep it (PB3 never touches them), so a room can end half in the scene; a Control4 recall as the sync ends is recalled again after the stream (PB11). A dynamic or smart scene that ran **before** the sync comes back as its colours at the capture, not moving (N2). Recalling the room's or zone's own scene from before the sync is #613 (18) | departure for the scene before the sync, 12; [assumed: a recall changes only a streaming lamp's view; AM26 (c), (d)] |
 
 An undelivered put-back is unchanged: the queue retries for up to 30 s,
-then `on_undelivered` gives the device the bridge's last word.
+then `on_undelivered` gives the device the state the bridge knows (#428 D8).
 
 ## 11. Corner cases
 
@@ -2140,24 +2196,39 @@ Room Sync Box, 10.0.2.150.
 
 ### 11.5 The bridge's put-back
 
+Rewritten 2026-12-05 (AQ4 reversed): the rows keep their numbers; AC84 is
+withdrawn; AC116 to AC126 are new. Placeholders as above; the lamp is the
+Living Room TV's gradient strip.
+
 | # | Case | What the bridge driver does | Class | Never without a click | The owner sees |
 |---|---|---|---|---|---|
-| AC57 | A stream ends, After A Sync Ends = Put the lights back, nothing asked during it | each streamed lamp gets its last word, which is its state from before the sync (PB1, PB3) | AUTOMATIC | skipping a lamp because the view matches | Last Action `Lights put back after the sync (their state from before the sync)` |
-| AC58 | As Hue decides | nothing sent (PB5); Control4 commands during the stream refused as today | AUTOMATIC | writing the area's end state | the help text |
+| AC57 | A stream ends, After A Sync Ends = Put the lights back, nothing asked during it | each streamed lamp gets its capture in one PUT with the 3 s fade, though its view already reads it (PB1, PB3) | AUTOMATIC | skipping a lamp because the view matches; a put-back with no fade | Last Action `Lights put back after the sync: Living Room TV (1 lamp, their state from before the sync)` |
+| AC58 | As Hue decides | nothing sent after the sync, late commands included (PB5); Control4 commands during the stream refused, as under Put the lights back | AUTOMATIC | writing the area's end state | the help text |
 | AC59 | A lamp of the area that never streamed | nothing sent | AUTOMATIC | reverting it | |
-| AC60 | Goodnight: Room Off and lights-off together | the off is sent; it is the last word whether it reached the streaming lamp's view or the lamp itself (PB11, PB13) | AUTOMATIC | putting the lamp back on | |
-| AC61 | A Control4 command to a lamp during the stream (a light, a zone or room light whose lamps all stream, a keypad) | sent; the bridge keeps it in its view; the device shows it (from its own target if no event comes, N1); applied when the sync ends (PB6, PB12, AQ4) | AUTOMATIC | dropping it | Last Action `Kept for after the sync: the lamp follows the TV ...` (`the lamps follow the TV ...` on a zone light) |
+| AC60 | Goodnight: Room Off and the room's lights off together | the off is refused while the lamp streams, noted, and comes at most `LATE_COMMAND_S` before the area's stop, so the put-back carries it: the lamp fades out (PB11, R8); an off that comes after the lamp's normal report is sent and reaches the lamp, and its put-back is dropped (PB13) | AUTOMATIC (R8) | fading the lamp back up after Goodnight | the device's `Not changed: ...` at the press, then the off when the put-back lands; the bridge's `(1 lamp, the command given as the sync ended)` |
+| AC61 | A Control4 command to a lamp during the stream (a light, a zone or room light whose lamps all stream, a keypad), more than `LATE_COMMAND_S` before the sync ends | refused and answered with the known state; not sent to Hue; not applied at the end: the capture goes (PB6, PB12) | AUTOMATIC | applying it at the end; showing it as done | Last Action `Not changed: the lamp follows the TV while it syncs (Living Room Sync Box)` (`the lamps follow the TV while they sync ...` on a zone light) |
 | AC62 | A stop the module did not see (a reload) | PB10 | AUTOMATIC | putting back after an unseen stop | |
 | AC63 | A lamp not imported into Control4 | put back like any lamp | AUTOMATIC | | Last Action counts it |
-| AC64 | An unbound stream pauses (another app) | 12 s wait (PB3b) | AUTOMATIC | lighting the room per pause | |
-| AC79 | A Hue automation, the Hue app or a Hue switch changes a lamp during the stream (the sunset smart scene of #598) | in the bridge's view; the device shows it [assumed: an event comes, AM26; else at the sync's end, N1]; applied when the sync ends (PB6, AQ4 confirmed) | AUTOMATIC | undoing it at the end | Last Action `Lights put back after the sync (what was asked during the sync)` |
-| AC80 | A Control4 command and a Hue automation both during one stream | the later wins field by field, as the bridge keeps its view (PB1) | AUTOMATIC | | |
-| AC81 | A Hue Scene recalled during the stream (from Control4 or the Hue app) | the scene's state per lamp in the view; sent per lamp at the end; a dynamic or smart scene comes back still (PB14) | AUTOMATIC | | |
-| AC82 | A scene recalled as the sync ends, after the lamp read normal | it reached the lamp; that lamp's put-back is dropped (PB13), so a dynamic scene keeps moving | AUTOMATIC | a put-back over it | |
-| AC83 | A Control4 command to a streaming lamp under As Hue decides | refused as today (PB5) | AUTOMATIC | a command that would never be applied looking kept | Last Action `Not changed: the lamp follows the TV ...` |
-| AC84 | A command to a streaming lamp turns out to reach the lamp after all (AM26 fails) | PB12-F (N3): refused and kept by the bridge driver, merged over the view at the put-back; the device shows the bridge's view until then and takes the command's state when the put-back lands; a Hue Scene recall from Control4 refused during the sync | AUTOMATIC | | Last Action `Kept for after the sync ...`; on a scene, `Not recalled: its lamps follow the TV while they sync (<stream_label>)` |
-| AC92 | A gradient lamp, or a lamp with an effect, before the sync; nothing asked of its colour during it | put back with its gradient points or its effect as the view holds them (PB3, N2) [assumed shapes] | AUTOMATIC | flattening a gradient to one colour | |
-| AC93 | A keypad hold or a tap ramp on a held lamp | its end level kept in the bridge's view as one state PUT at the stop, no `dimming_delta`, until AM26 (e) and (f) (PB12) | AUTOMATIC | a relative dim of unknown effect on the view | |
+| AC64 | An unbound stream pauses (another app) | 12 s wait, then the fade (PB3b) | AUTOMATIC | lighting the room per pause | |
+| AC79 | A Hue automation, the Hue app or a Hue switch changes a lamp during the stream (the sunset smart scene of #598) | it reaches only the bridge's view; overridden at the end: the capture goes (PB1, PB6, the owner's 2026-12-05 decision); the device shows the change meanwhile only if Hue reports it (PB6b, AM26) | AUTOMATIC | keeping it after the film | Last Action `... (their state from before the sync)` |
+| AC80 | A Control4 command and a Hue automation both during one stream | neither is applied; the capture goes; a Control4 command in the late window is (PB11) | AUTOMATIC | | |
+| AC81 | A Hue Scene recalled during the stream (from Control4 or the Hue app) | its streaming lamps get their capture at the end; its lamps that do not stream keep the scene (PB14); a Control4 recall in the late window is recalled again after the stream (PB11) | AUTOMATIC | | |
+| AC82 | A scene recalled as the sync ends, after the lamp read normal | it reached the lamp; that lamp's put-back is dropped (PB13 (a) for a Control4 recall, (b) for the Hue app's), so a dynamic scene keeps moving | AUTOMATIC | a put-back over it | |
+| AC83 | A Control4 command to a streaming lamp under As Hue decides | refused, as under Put the lights back (PB5, PB12); nothing sent after the sync | AUTOMATIC | a command that would never be applied looking kept | Last Action `Not changed: the lamp follows the TV ...` |
+| AC84 | (withdrawn 2026-12-05 with PB12-F: no command is sent to a streaming lamp, so whether one would end its stream decides nothing) | | | | |
+| AC92 | A gradient lamp, or a lamp with an effect, before the sync | put back with its gradient points or its effect as the capture holds them, with the fade (PB3, N2) [assumed shapes, AM26's GET]; a late command's colour flattens it, as it would outside a sync | AUTOMATIC | flattening a gradient to one colour | |
+| AC93 | A keypad hold or a tap ramp on a held lamp | refused like any command (PB12); a tap ramp's target as the sync ends counts as a late command with the fade in place of its ramp time, a hold does not count (PB11) | AUTOMATIC | a relative dim of unknown end merged into the put-back | |
+| AC116 | A Watch scene dims the room and starts the film at once | the dim's PUT, still queued, in flight or unechoed when the area goes active, is part of the capture (PB2 (b)): after the film the lamp comes back to the dimmed level, the room as the scene left it, not as it was before the scene | AUTOMATIC | capturing the stale view under the dim | |
+| AC117 | A Control4 command in the second between the area going active and the lamp's own streaming report | the lamp does not stream yet, so the command is sent and the lamp obeys it until the stream takes it; it came after the capture, so it is overridden at the end like any change during the sync (PB2, PB6) | AUTOMATIC | replacing the capture with it | |
+| AC118 | A new sync starts within seconds of the last put-back | the put-back still queued, in flight or unechoed is the new capture (PB2 (b)), never the view it had not reached | AUTOMATIC | capturing the TV's last frame or a stale view (#598 fault 1) | |
+| AC119 | A person's command, the Hue app or a motion sensor changes the lamp after the sync ended but before its put-back | the change reached the lamp; its put-back is dropped (PB13), so the person's word stands | AUTOMATIC | fading the lamp over a word given after the film | |
+| AC120 | A zone or room light with only some lamps streaming, commanded during the film | sent as before: its other lamps obey at once and keep it; its streaming lamps get their capture at the end (PB6, PB12); a command in the late window reaches them too, through the put-back (PB11) | AUTOMATIC | refusing the lamps that do not stream | Status `2 of 6 lamps syncing with the TV` |
+| AC121 | A Control4 command while the put-back fades | the command goes as usual (the lamp no longer streams and is no longer held); Hue takes the newer PUT from where the fade has reached; if the put-back is still in the light queue, the queue merges them, the command's fields winning (bridge/commands.lua) | AUTOMATIC | finishing the fade over the command | |
+| AC122 | A dynamic or smart scene ran before the film | it comes back as its colours at the capture, still (N2, PB14) | AUTOMATIC | | the manual; #613 recalls the scene itself |
+| AC123 | A command given more than `LATE_COMMAND_S` before the sync ends that the person still meant as the room's state after the film (a Goodnight that programming delays, or a dim at the credits that the film then outlasts) | dropped: the capture goes (PB6, PB11) | AUTOMATIC | | the device's `Not changed: ...` at the time; the manual says a command during a sync is not applied afterwards |
+| AC124 | After A Sync Ends changed during a sync | read when the restore runs (`after_sync()` in `run_restore`, as today); devices hear nothing new, since both values refuse commands (no `stream_keeps`) | AUTOMATIC | | |
+| AC125 | The bridge restarts or reloads between a refused late command and the stop | the note is lost with the memory; the capture goes (or first sight, PB10) | none | persisting notes | |
+| AC126 | Mixed builds for a moment (an Update Driver that reaches the drivers one at a time) | a light driver of 2.0 beta 6 refuses locally and passes nothing on, so a late command has no note and the capture goes; this light driver on a beta 6 bridge passes a refused `HUE_SET` on, which that bridge refuses for a light but sends as a group PUT for a zone light whose lamps all stream (its views change; that bridge's put-back decides); the five packages install together (`deploy.py`), so it lasts seconds | none | | |
 
 ### 11.6 The cure (R7, new 2026-12-04)
 
@@ -2168,7 +2239,7 @@ Room Sync Box, 10.0.2.150.
 | AC99 | In line or behind a receiver: after the cure's wake the box's output does not read `linked` again within 15 s (the TV or receiver may have turned off) | the cure watch latches: the cure is OFFERED only for that box until its Sync Box Settings choice clears it (7.2) | AUTOMATIC latch | another automatic cure on that box | Attention the cure watch (6.4) |
 | AC100 | Room Off, a source that leaves the box, a Follow Room change, a Control4 input write or a Control4 stop during a cure | the cure ends at its next step and sends no start; a sleep not yet out is cancelled; once the sleep is out its wake goes alone and the Control4 write follows at the first read after it, except in the display wirings after Room Off or a source that skips the box, where the box stays asleep under R5's hold until Control4's next start through it, which wakes it on the input it slept on; a Control4 start after the wake is planned from the seat record (7.4 step 10) | AUTOMATIC | a wake in one PUT with an input or a start; leaving the box asleep on a second output | Last Action of the Control4 act; Status held (4.10) |
 | AC101 | The cure's wake lost, refused, or the box silent after the sleep | keep-awake wakes it at the first read after the window, at once (class `cure`, its gates applying); the guard keeps rung 0 off until that wake lands and then resumes once (7.6); the try counts as failed; a silence of 20 s is a contact (4.7) | AUTOMATIC | waiting for `OUTSIDE_SETTLE_MS` or two asleep reads | Last Action `... (it stayed asleep after the picture repair)` |
-| AC102 | The cure's stop at the bridge, for a cure that brings the sync back | `keeping` true through the window: no put-back, the label and the lamps' streaming flag held; a Control4 command in those seconds kept for the sync's end (7.6, PB7, PB12) | AUTOMATIC | a lamp flashed to its pre-sync state for the cure's seconds | nothing on the lamps' devices |
+| AC102 | The cure's stop at the bridge, for a cure that brings the sync back | `keeping` true through the window: no put-back, the label and the lamps' streaming flag held; a Control4 command in those seconds refused like any during the sync, and dropped at the final stop since the sync came back (7.6, PB7, PB11, PB12; 2026-12-05) | AUTOMATIC | a lamp flashed to its pre-sync state for the cure's seconds | `Not changed: ...` for such a command; nothing else on the lamps' devices |
 | AC103 | The cure's stop seen by the guard, keep-awake, the put-back, the plan stop and programming, for a cure that brings the sync back | none of them acts or counts inside the window; the sync box's events 1 to 3, 9, 10, 13, 14, 16 and 17 do not fire and `SYNC_READY` does not move (7.5, 7.6, section 9); the Hue Bridge's own Sync Stopped and Sync Started fire, as for a resync | AUTOMATIC | an interruption, a Power Save event or a budget try for the driver's own step | the log and Last Action keep it |
 | AC104 | Two cures in an episode give no picture (a source asleep with +5 V, a fault the cure does not reach), or six in an hour | give up until the plan changes or the click (7.4) | AUTOMATIC bound | an unbounded cycle of sleeps | Status give-up and Attention (6.4) |
 | AC105 | A gate at the trigger: a firmware action or a build change in the last 120 s, overheating, undervolt, a take-over, a Control4 write waiting | the cure waits for the gate; once the sleep is out the wake goes, a firmware action (AC114) and R5's holds (AC100) excepted (7.4) | AUTOMATIC | a sleep during a firmware action or under the box's own protection | Status dark |
@@ -2190,93 +2261,149 @@ The lighting sources are the light_v2 best practice and extras (BP
 protocol (LV2) and the checklist
 [`c4-lighting-guidelines.md`](c4-lighting-guidelines.md). Every brief for
 agents C, E, F and I names them as required reading (16.1), and the
-coordinator reads them for the light driver's change (PB12). The sync box
-itself is an AV switch with UI Buttons; L58 puts the UI Button outside the
-Lighting menu.
+coordinator reads them for the light driver's change (PB12, PB11). The sync
+box itself is an AV switch with UI Buttons; L58 puts the UI Button outside
+the Lighting menu. The put-back's rows were rewritten on 2026-12-05 (AQ4
+reversed): this is close to the original O11, with "always send", the fade
+and R8 added.
+
+**The fade, `PUT_BACK_FADE_MS` = 3000 ms.** One PUT per lamp carries the
+capture and `dynamics.duration` = 3000 (PB3). Why a fade, and why 3 s:
+
+- **Control4's lighting moves, it does not jump.** BP "Brightness Target
+  API" describes a dimmer's change as a transition to a target over a rate,
+  which the proxy is told of (`LIGHT_BRIGHTNESS_CHANGING`) and Customer
+  Interfaces animate; LV2's `brightness_rate_min` and `brightness_rate_max`
+  (LV2 caps `_1.5-BRIGHTNESSRATEMIN`, `_1-BRIGHTNESSRATEMAX`) give every
+  light a ramp range, which these drivers declare as 0 to 6 000 000 ms (L11,
+  `turn-on-design.md` D20). A put-back that snaps a lamp from the TV's
+  colour to its evening state in Hue's own short default transition is not
+  what a Control4 dimmer does; the owner asked for the lights to "come back
+  up like they do at the movies. Or in the case of a bright room just fade
+  away".
+- **3 s is these drivers' Control4 feel for a change over the whole
+  range.** Control4 publishes no default rates [assumed, L16]; #421 D3 set
+  the default click rate to 3000 ms for the whole range, "slow enough to
+  catch with a second tap" (L15, L16, verified on the house). The put-back
+  usually changes colour and brightness at once, often over most of the
+  range (a saturated frame to warm white, or to off), so it takes the time a
+  person's tap on these drivers takes to cross the whole range: never
+  faster than Control4 would move the light, and over within a few seconds
+  of the restore's own wait (PB3b), the room as it was about 6 s after the
+  last lamp left the sync.
+- **Not the proxy's default rate.** LV2's `SET_BRIGHTNESS_RATE_DEFAULT`
+  (`_21.3-SETBRIGHTNESSRATEDEFAULT`, L23) is a rate per Control4 device for
+  generic on and off, Navigators and customer scenes, kept by the light
+  driver: the bridge does not know it, a lamp not imported (PB9) has none,
+  and it reads 0 until the proxy sends one, which would give no fade at all.
+- **Within Hue's limits.** A CLIP v2 light PUT has one `dynamics.duration`
+  for colour and brightness together (D9), so one PUT carries both and the
+  fade (BP "Handling Consecutive Brightness and Color commands"); the bridge
+  accepts `dynamics.duration` on a light and honours it there
+  (`lights-design.md`, verified 2026-10-21, 2026-10-23 and #249), up to the
+  6 000 000 ms these drivers already use as Hue's ceiling (#430 D20
+  [assumed for a light]); an off with a duration fades a light out before
+  it goes off (L18: the bottom tap's timed off, `on` false with
+  `dynamics.duration`, verified on the house 2026-10-22) [assumed for a
+  lamp leaving a stream, and for a gradient's points: AM14 checks both with
+  the owner's eyes]. The light queue's
+  token bucket (10 a second, burst 10) sends a whole area's put-backs within
+  about a second.
+
+The constant is the owner's to tune after AM14; nothing else depends on it.
 
 | Rule here | Guideline | How it meets it |
 |---|---|---|
-| PB3 (always send, one body) | BP "Handling Consecutive Brightness and Color commands": brightness and colour arriving together are combined | one PUT carries on, brightness and colour |
-| PB3 (a bare off) | BP "Setting Color while the Light is Off": no turn-on just to set a colour | an off last word goes as a bare off; no colour is pushed to a lamp that stays off |
-| PB1, PB6 (the last word) | L6, L9 and how Control4's own dimmers behave: a dimmer ends in the state of the last command it was given, whoever gave it | met in the end state: after the sync the lamp is in the state of the last word, Control4's or Hue's, exactly as a Control4 dimmer would be; closer to Control4's own behaviour than O11 was |
-| PB1, PB6 | L6 (Hue-side changes reach the proxy promptly) | met for the device if an event follows a change to a streaming lamp's view [assumed: AM26]: a Hue-side change during the stream then reaches the proxy at once; the lamp shows it only at the end (D21). If no event comes, a Hue-side change reaches the proxy only at the sync's end (departure, below) |
-| PB12, PB6b | L87, FUND `23_command_handling_and_dropped_connections/_1-COMMANDHANDLINGANDDROPPEDCONNECTIONS.md` | a command is not dropped and is not shown as done on the lamp: it is delivered to the bridge (200), kept there, and applied when the sync ends; Status says the lamp syncs and Last Action says the command is kept for after the sync. The device shows the state the lamp will take, which is a departure for the length of the stream (below) |
-| PB5 (As Hue decides) | L87 | a command that nothing would apply is refused as today and never looks kept |
-| PB3, PB6b | L68, D3 | Control4 changes during the stream reach the proxy as CHANGED when they are given (from the bridge's echo, or from the device's own target if no event comes), and Hue-side changes likewise if the event comes [assumed: AM26]; the put-back's echo then changes nothing on the device, so the events fire when the word is given, not when the lamp takes it (departure, below) |
-| PB3, PB6b | L9, L53 | after the sync the lamp matches its device; while held, the device and its LEDs show the state the lamp returns to (D21 as amended) |
+| PB3 (always send, one body) | BP "Handling Consecutive Brightness and Color commands": brightness and colour arriving together are combined | one PUT carries on, brightness, colour and the fade (one duration, D9) |
+| PB3 (a bare off) | BP "Setting Color while the Light is Off": no turn-on just to set a colour | an off capture goes as a bare off with the fade; no colour is pushed to a lamp that stays off |
+| PB3 (the fade) | BP "Brightness Target API"; LV2 caps `_1-BRIGHTNESSRATEMAX`, `_1.5-BRIGHTNESSRATEMIN`; L11, L15, L16, L23; D9 | the lamp moves to its state from before the sync over 3 s, the time a Control4 tap on these drivers takes over the whole range, in one PUT (above) |
+| PB1, PB6 (the capture wins) | L6, L9 and how Control4's own dimmers behave: a dimmer ends in the state of the last command it was given | **not met, by the owner's decision** (departure below): after the sync the lamp is in its state from before the sync, not in the state of a command given during it |
+| PB11 (R8, the late window) | L9 and the same dimmer behaviour, for a command given as the sync ends | met: a Goodnight's off, or any command in the last `LATE_COMMAND_S` before the stop, is the lamp's state after the sync |
+| PB12, PB6b | L87, FUND `23_command_handling_and_dropped_connections/_1-COMMANDHANDLINGANDDROPPEDCONNECTIONS.md` | a command to a streaming lamp never looks delivered: it is refused, answered at once with the known state, and Last Action says why (D21 as before #602); R8's note to the bridge never reaches Hue and changes nothing the device shows |
+| PB5 (As Hue decides) | L87 | refused as under Put the lights back; nothing is sent after the sync, so nothing looks kept |
+| PB3, PB6b | L68, D3 | the device keeps the state Hue reported from before the sync, so the put-back's echo usually changes nothing and fires no event; a late command's state fires its events when the put-back's echo comes, as CHANGED (D3) |
+| PB3, PB6b | L9, L53 | after the sync the lamp matches its device (its capture, or its late command); while held, the device and its LEDs show the state the lamp returns to (D21 as before #602) |
 | PB3 (never-streamed lamp) | L9, L53 | a command such a lamp obeyed stands, so it keeps matching its device |
-| PB13 | Control4's own lighting never repeats a command over a newer one | a change that reached the lamp after its stream is not overwritten by a put-back |
+| PB13 | Control4's own lighting never repeats a command over a newer one | a word given after the sync (a person, the Hue app, a motion sensor) is not overwritten by a put-back |
 | PB3b | Control4's own lighting never flickers its state (resync design section 14) | the 12 s wait spans another app's resync pauses |
-| The cure's stop of a few seconds (7.4, 7.6) | D21 as amended (below); the keep of #586 (resync design 7.5); Control4's own lighting never flickers its state (resync design section 14) | the area is kept, so no put-back runs and no Control4 command is applied early or lost (it waits in the bridge's view, PB12); the lamp holds its last streamed frame, the dark sync's dim white, until the stream returns (AF10): it neither flashes to its state from before the sync nor shows any other change; its device keeps `Syncing with the TV (<box name>)`; within D21. A cure whose sync does not come back ends as a resync the guard could not heal (7.6): the put-back then runs as after any stop |
-| The re-seat's away step (the alternative, 1 s) | D21 as amended (below): while a lamp streams it follows the TV, and Control4's commands wait in the bridge's view for the stream's end | the lamp shows what the box streams from the away input (dim white, 7.1), as dark as before; a re-seat ends no stream (7.1), so no command is applied early and none is lost; within D21 |
+| The cure's stop of a few seconds (7.4, 7.6) | D21; the keep of #586 (resync design 7.5); Control4's own lighting never flickers its state (resync design section 14) | the area is kept, so no put-back runs; a Control4 command in those seconds is refused as during any sync (PB12); the lamp holds its last streamed frame, the dark sync's dim white, until the stream returns (AF10): it neither flashes to its state from before the sync nor shows any other change; its device keeps `Syncing with the TV (<box name>)`; within D21. A cure whose sync does not come back ends as a resync the guard could not heal (7.6): the put-back then runs as after any stop |
+| The re-seat's away step (the alternative, 1 s) | D21: while a lamp streams it follows the TV, and Control4's commands to it are refused | the lamp shows what the box streams from the away input (dim white, 7.1), as dark as before; a re-seat ends no stream (7.1), so nothing is put back early; within D21 |
 | The box's Ready, events and command | LV2 not involved; UI Button icons (UIB `106_ui_button_protocol_notifications/_1-ICONCHANGED.md`) unchanged | no capabilities change |
 | The cure hidden from `POWER`, the sync, `SYNC_READY` and events 1 to 3, 9, 10, 13, 14, 16 and 17 (a cure that brings the sync back); the re-seat hidden from `HDMI_INPUT` and event 6 | `edge-cases-syncbox.md` rule 7, "report what is known" | a narrow exception: the driver's own bounded transient of seconds, always in the log and in Last Action; the Status row says the box is being woken again (6.4) |
 
-**Departures**, each forced by Hue and written under D21 by the coordinator:
+**Departures**, written under D21 by the coordinator. All but the first are
+forced by Hue; the first is the owner's own exception (as D20 is, in the
+checklist's departures table):
 
-- **PB6b, PB12 (the device shows the last word while the lamp streams):**
-  for the length of the stream a device, its tile and its LEDs show the
-  state the lamp will take, not the TV's light it shows; a command looks
-  done on the device before the lamp takes it (L9, L53, L87 for that time).
-  Hue gives Control4 no way to change a streamed lamp before the stream ends
-  (AF10), and the owner chose to keep what was asked rather than drop it
-  (AQ4); Status and Last Action say so.
-- **PB6b (events at the word, not at the lamp):** Light On, Light Off and
-  Brightness Changed fire when the command or the Hue-side change is given,
-  during the stream, and not again when the put-back reaches the lamp (L68
-  timing). Firing them twice would report a change the device already
-  showed.
+- **PB1, PB6 (what was asked during the sync is not applied):** a command
+  given during the film, from Control4 or from Hue, does not decide the
+  lamp's state after it, where a Control4 dimmer ends in its last command
+  (L6, L9 for that case). Hue would allow keeping it (the bridge's view
+  holds it, AF10; the build of 2026-12-04 did); the owner chose a coherent
+  end of the film over it on 2026-12-05 (2.1). R8 keeps the one case where
+  the command is the person's word at the end (PB11).
+- **PB12, PB6b (a command refused while the lamp streams):** as D21 before
+  #602: Hue gives Control4 no way to change a streamed lamp before the
+  stream ends (AF10), and with the capture winning a kept command would be
+  applied nowhere, so it is refused and said.
+- **PB6b (a Hue-side change shown during the sync):** only if AM26 shows
+  that Hue reports a streaming lamp's view change: the device shows the
+  change until the put-back's echo returns it (L9, L53, L68 for that time),
+  until the coordinator holds the capture over the view (PB6b).
+- **PB3 (the fade's events):** Hue reports where a light is, never where it
+  is going (D3); where the device's state changes at the put-back (a late
+  command, a Hue-side change it showed), the proxy hears CHANGED when the
+  echo comes, with no CHANGING for the fade.
 - **PB5 (As Hue decides):** the lamp keeps the TV's last colours and its
   device shows the bridge's view until the next command; L6, L9 and L53 are
   not met for that time. Hue reports nothing about what a stream leaves on
   the lamp (AF10).
-- **PB4 (no model at the restore):** the capture goes instead, which may
-  miss a change made during the stream; nothing better is known.
-- **PB10 (a reload in the keep window or the wait):** the lamp keeps the TV's
-  last frame until a command.
-- **PB14 (a dynamic or smart scene recalled during the stream):** it comes
-  back as its colours at the recall, not moving; Hue reports no per-lamp
-  motion for a scene.
-- **PB1, PB6b without the event (N1, if AM26 shows none):** a Hue-side
-  change to a streaming lamp reaches its device only when the sync ends
-  (the restore's GET or the put-back), and a Control4 command shows from
-  the device's own target (L6, L68 for that time). Hue reports nothing
-  else to read.
+- **PB4 (no capture):** the lamp keeps the TV's last frame until a command;
+  nothing better is known.
+- **PB10 (a reload mid-sync):** the capture is the view at first sight,
+  which carries any change made during the sync before the reload; a reload
+  in the keep window or the wait leaves the lamp in the TV's last frame
+  until a command.
+- **PB14, N2 (a scene and the put-back):** a scene recalled during the film
+  is undone on the lamps that synced and kept on the others, so a room can
+  end half in it; a dynamic or smart scene that ran before the film comes
+  back as its colours, not moving. Hue reports no per-lamp motion for a
+  scene; #613 recalls the scene itself.
 - **PB3 (a gradient or an effect, N2):** until agent F's fields are checked
-  against the house strip (AM26), a gradient lamp may come back in one
-  colour and an effect may stop; with the fields, only a colour asked
-  during the sync flattens a gradient, as it would outside a sync.
-- **PB3 (the off fallback):** only if AM14 shows the bridge drops both a
-  bare off and an off with `dynamics.duration` equal to its view, an off
-  last word goes as a step-away on and the off 100 ms later, a brief
-  turn-on BP advises against; nothing else reaches a lamp still showing the
-  TV's last frame.
-- **PB12 (holds and ramps on a held lamp):** until AM26 (e) and (f), the
-  view takes a hold's or a ramp's end level in one step (L42's ramp is not
-  carried); the lamp shows nothing of it until the sync ends anyway.
-- **PB12-F (N3, only if AM26 shows a command ends the stream):** a kept
-  Control4 command shows on its device only when the put-back lands (L9,
-  L53, L87 for the length of the stream), and a Hue Scene recall from
-  Control4 is refused while one of its lamps is held, since it would end
-  that lamp's stream; the refusal says so on Last Action and does not look
-  delivered (L87).
+  against the house strip (AM26's GET), a gradient lamp may come back in one
+  colour and an effect may stop.
+- **PB3 (the off fallback):** only if AM14 shows the bridge drops both the
+  faded off and a bare off equal to its view, an off capture goes as a
+  step-away on and the faded off 100 ms later, a brief turn-on BP advises
+  against; nothing else reaches a lamp still showing the TV's last frame.
+- **PB11 (the window's edges):** a command given more than
+  `LATE_COMMAND_S` before the sync ends is not applied though the person
+  may have meant it for after the film, and a hold given as the sync ends
+  is not carried (L42's hold has no known end).
 - **PB3b (an unbound stream):** for up to 12 s after another app's stream
   ends the lamp keeps the TV's last colour.
 
-The first draft's departure for PB2(c) (first sight) goes: under the last
-word the bridge's view at a reload is exactly what the lamp should get.
+Withdrawn with the last word (2026-12-05): the departures for PB12's holds
+and ramps on a held lamp, for PB12-F, and for PB1 and PB6b without the event
+(N1). PB2 (c), first sight, is a departure again (PB10).
 
-The coordinator adds a dated "Current (#602)" note under D21 and on L6, L9,
-L53, L68 and L87 in `c4-lighting-guidelines.md`, in this sense: Hue reports
-nothing when a stream ends; the bridge always sends every streamed lamp its
-last word; with Put the lights back a Control4 command to a streaming lamp,
-or to a zone light whose lamps all stream, is sent and kept by the bridge
-for the stream's end, and its device shows it at once (a Hue-side change
-too, if AM26 shows the event); whatever was asked last, from Control4 or Hue, is the lamp's
-state after the sync, and with nothing asked its state from before; As Hue
-decides refuses such commands as before and leaves the TV's last colours.
-D21's sentence "commands that came during the stream are not applied"
-changes accordingly. No row changes status.
+The coordinator replaces the dated "Current (#602, 2026-12-04)" note under
+D21, and its pointers on L6, L9, L53, L68 and L87, in
+`c4-lighting-guidelines.md` with one of 2026-12-05, in this sense: Hue
+reports nothing when a stream ends and a lamp keeps the TV's last frame
+until a command reaches it (AF10); the bridge always sends every streamed
+lamp its state from before the sync, in one PUT that fades over 3 s,
+whatever was asked during the sync, from Control4 or Hue; a Control4
+command to a streaming lamp, or to a zone light whose lamps all stream, is
+refused under both After A Sync Ends values and answered with the known
+state, as D21 says; a command given in the last 10 s before the sync ends,
+or after, is the lamp's state after it (R8); As Hue decides sends nothing
+afterwards and leaves the TV's last colours. D21's sentences "the bridge
+puts each streamed lamp back to its state from before it" and "commands
+that came during the stream are not applied" are true again, with "always"
+and the fade added and R8 as the one exception; its "Superseded 2026-12-04"
+marker becomes "Amended 2026-12-05". The owner's exception (the first
+departure above) is written there as D20's is. No row changes status.
 
 ## 13. SDK facts used
 
@@ -2341,8 +2468,10 @@ to 8 of 12.
 
 **Before the code that depends on them** (AM30 and AM6 choose SR3 and
 SR4 of 5.3; AM32 checks the cure under the driver's own settings; AM24 and
-AM25 the settings write of 4.9; AM14 and AM26 the put-back of section 10;
-AM10 the cure's class on a second output, before the house install, 17.5):
+AM25 the settings write of 4.9; AM14 the put-back's faded body of section
+10 and AM26 what Hue does with a change to a streaming lamp, both
+rewritten 2026-12-05; AM10 the cure's class on a second output, before
+the house install, 17.5):
 
 | # | What | Who | Time | Decides |
 |---|---|---|---|---|
@@ -2352,8 +2481,8 @@ AM10 the cure's class on a second output, before the house install, 17.5):
 | AM10 | During play on the house (second output): one cure (the sleep, 3 to 4 s, the wake, the start), then one re-seat; does the TV's picture blank or resync, and does the receiver show anything? | VM probe and owner's eyes | 2 x 20 s | **before the prerelease is installed on the house** (17.5): the AUTOMATIC cure on a second output (7.2), on the house the usual case. U2's open cause, the receiver's output-2 handshake, is how a box's sleep could make a mirror receiver re-negotiate its main output: if the TV blanks, the cure there is visible, and it takes the display wirings' cure watch or is OFFERED only, the owner's call with R7, where its outcome is reported; the same for the re-seat |
 | AM30 | Receiver playing: power save on input 2; the wake alone; `{"hdmiSource": "input1"}`; a read that shows it; then at once the cure's sleep, 3 s, the wake, the start; picture within 15 s? Twice | VM probe | 2 x 50 s | SR3 (5.3): whether a box only a read on B before the sleep wakes with the picture, as AF20's boxes, 10 s or more on B, did; and so whether SR0's at-risk bound (10 s, 6.2) may be shortened |
 | AM6 | Room off (receiver off): power save on input 2; the wake; input 1 with no signal; then (a) nothing more, (b) the cure's sleep and wake on input 1 with no start (SR4), (c) the one-PUT start into input 1 at Room On and the cure 10 s after it, while the receiver boots (SR0); then Room On (for a and b); picture without a remedy? | VM probe and owner (the room) | 3 x 60 s | SR4; whether a box that woke on B links a signal that comes later (it did once, 1.2's 22:14:04, with the wake during the receiver's boot, a box that had slept after a picture); SR0's cure during the receiver's boot; whether the dealer gate pays (5.4) |
-| AM14 | As Hue decides; run twice: (1) the view on: stop a sync from Control4, then one PUT of the lamp's exact REST view; (2) the view off: a VM PUT `off` to the streaming lamp during the sync, the stop, then a bare off; if the lamp keeps the TV's last frame, an off with `dynamics.duration`; then the step-away on and the off 100 ms later. Each time: does the lamp leave the TV's last frame? | VM probe on the bridge (the recorder's key) and owner's eyes | 2 x 30 s | PB3 or its fallback for every put-back (the body always equals the view), the on body and the off body apart; moved here from the build list: **before PB3 is coded** |
-| AM26 | After A Sync Ends set to As Hue decides for the run (so the release build sends no put-back), a gradient scene set on the strip, then a sync running on the house area, the recorder on: (a) one light PUT to the streaming lamp (brightness and colour), (b) one `grouped_light` PUT to its room, (c) one scene recall that includes it, (d) the Hue app's scene recall (owner), (e) a `dimming_delta` up for 2 s, then its stop, (f) one light PUT with `dynamics.duration`: after each, does the lamp keep following the TV (owner's eyes), what does its REST view read, and **did an `update` event for the lamp follow** in the recorder? Then a GET of the strip (its gradient points and effect as the bridge gives them, for agent F); after (c), does the scene still read active once the sync stops? Then After A Sync Ends back as it was | VM probe on the bridge with the recorder, owner's eyes | 6 x 15 s | PB12 or its fallback PB12-F; PB1's event or `RESTORE_FETCH` (N1); PB6's "alike" for group commands and recalls; how holds and ramps go to a held lamp (PB12); the gradient fields (PB3, N2); PB14's re-recall option; **before PB12 and PB1's restore are coded** |
+| AM14 | Rewritten 2026-12-05: the put-back now always sends the capture with a fade. After A Sync Ends set to As Hue decides for the run (so no build sends a put-back), a sync running on the house area, the recorder on; each run stops the sync from Control4 (Room Off) and waits for the lamp's normal report. (1) **On capture:** the strip on before the sync, then one PUT of its exact REST view with `dynamics.duration` 3000 (the gradient's points and effect as its view holds them); (2) **off capture:** the strip off before the sync (a VM PUT off before the start), then the faded bare off; (3) after (2), a bare `on` from the VM: which colour does the strip come on in (the TV's last frame or its colour from before)? Each time: does the strip leave the TV's last frame, does it fade over about 3 s (owner's eyes), does its gradient come back, and did an `update` event follow? If (1) or (2) leaves the TV's last frame, PB3's fallbacks in order, each once | VM probe on the bridge (the recorder's key) and owner's eyes | 3 x 30 s | PB3's faded body, or its fallback, for every put-back (the body always equals the view when nothing changed it), the on body and the off body apart; whether a gradient fades with it; `PUT_BACK_FADE_MS` as the owner sees it; (3) whether an off capture should carry its colour (a finding for #613, not a change here): **before PB3's body is coded** |
+| AM26 | Rewritten 2026-12-05: no command goes to a streaming lamp now, so (a), (e) and (f) of 2026-12-04 (a light PUT, a relative dim and a timed PUT to a streaming lamp) go. After A Sync Ends set to As Hue decides for the run, a gradient scene set on the strip, then a sync running on the house area, the recorder on: (b) one `grouped_light` PUT to its room (a zone light with only some lamps streaming sends one, PB12), (c) one scene recall that includes it, (d) the Hue app's scene recall (owner): after each, does the lamp keep following the TV (owner's eyes), what does its REST view read, and **did an `update` event for the lamp follow** in the recorder? Then a GET of the strip (its gradient points and effect as the bridge gives them, for agent F). Then After A Sync Ends back as it was | VM probe on the bridge with the recorder, owner's eyes | 3 x 15 s | PB6's "alike" for a group command and a recall (if one ends the lamp's stream instead, the lamp leaves the sync and PB13 lets it keep the change); PB6b's follow-up (an event: the capture over the view in `HUE_STATE`); the gradient fields (PB3, N2); **before PB3's gradient body and PB6b are final** (the build does not wait, 17.2) |
 
 **During the build** (they tune constants and settle assumptions):
 
@@ -2366,15 +2495,15 @@ AM10 the cure's class on a second output, before the house install, 17.5):
 | AM12 | In the Hue app: the box's power off, then separately its sync toggle off, then its sync toggle on; mode, `hdmiActive` and every registration's `lastUsed` before and after | owner and VM probe | 3 x 30 s | `outside` attribution and the two-registrations Attention (4.4); the "started by another app" text of 8.4 (R3); resync Q6 and Q11 |
 | AM13 | `PUT /behavior` with the box-wide keys at 0 (the probe's own write); the Hue app's restart of the box: the silence, then mode, input and `behavior`: did the 0 values persist? Then every key back at its first value | owner and VM probe | 60 s | AC9, SB120; how often AC65's re-assertion should be needed |
 | AM15 | Read the area's "light state after streaming" (`behavior_instance`, its `end_state`) | VM probe on the bridge, read only (the coordinator's script) | instant | PB5's help text; PB13's end-state clause |
-| AM16 | One PUT from the VM with the recorder on the same clock: time to its echo | VM probe on the bridge | 30 s | `PUT_SETTLE_S` |
-| AM17 | A sync running; Room Off and the room's lights off within 1 s (a Goodnight button); once more with a scene recall in place of the off | owner (keypad) or Composer, with the recorder | 2 x 30 s | PB11 and PB13: does an off or a recall sent as the sync ends reach the lamp, and when does the lamp read normal? |
+| AM16 | One PUT from the VM with the recorder on the same clock: time to its echo; once more as a `grouped_light` PUT to the strip's room | VM probe on the bridge | 2 x 30 s | `PUT_SETTLE_S`: PB2 (b)'s unechoed PUT at a capture and PB13's late echo of a group command (2026-12-05) |
+| AM17 | A sync running; Room Off and the room's lights off within 1 s (a Goodnight button); once more with a Hue Scene recall in place of the off; once more with the lights' off 15 s before Room Off (rewritten 2026-12-05) | owner (keypad) or Composer, with the recorder and the dev build's log | 3 x 30 s | PB11 (R8) and PB13: when the area's stop and the lamp's normal report come after the press, so `LATE_COMMAND_S` (10 s) covers a Goodnight with margin and no more; that the off fades the lamp out, the scene is recalled again after the stream, and the early off is dropped (the lamp fades back to its capture) |
 | AM18 | After "Add or Update Driver": both rows gone, no restart asked, no Lua error; the Sync Box Settings list without the two input-switching choices; programming that names Power Save (its new description), Wake, Powered On and the Power Save event still resolves; the house programming on events 9 and 10 and on Power Save listed; the driver's log shows no `OnDriverRemovedFromProject` line for the update; whether Composer programming offers a delay | Composer | 5 x 1 min | 3.3, 3.4, 4.9, 5.4, section 13's rows |
 | AM19 | The Composer log's box state line before 21:41:24 on 2026-12-03, if still there | Composer, read only | 1 min | U3 |
 | AM21 | The receiver in standby, then a source put to sleep by its own remote while syncing: what the box's input reads | owner and VM probe | 2 x 30 s | 6.3's two assumed rows |
 | AM31 | AM22's second half. With a source linked on input 1 and `linkAutoSync` 1: after the box auto-syncs at a wake (AF16), `{"syncActive": false}` (8.4's stop): passthrough, and does it start again on the same link? Then `linkAutoSync` 0 (AM25's write), power save, the same wake: no sync? Restore | VM probe | 60 s | AC55, AC76, SB73; whether 8.4's backstop is ever needed with the setting off; R3's "once per link" |
 | AM27 | A scratch sync box device in Composer paired with the VM's fake box (`tools/fakebox`, never the house box), its fake settings turned off by the driver; then the device deleted, once at rest and once with a read in flight (the fake box holding a `GET` for 3 s): does the fake box log the `PUT /behavior` from `OnDriverRemovedFromProject`? | Composer and the VM's fake box | 3 x 1 min | AC67's and AC95's best effort; the manual's wording |
 | AM28 | During a film on the house: one short press of the box's button (owner); the driver's Last Action and the box's log: time to the put-back, and to the picture on input 1 again | owner and the dev build's log | 30 s | 8.2's timing; that the put-back after a button press links at once (SB134) |
-| AM29 | On a dev build, a sync running on the house: one Control4 command to the lamp, then Room Off: does the lamp take the command's state at the end, and what did its Hue Light device show meanwhile? | owner's eyes and the dev build's log, with the recorder | 30 s | PB1 and PB6b end to end (the stop from Control4 that AM26 cannot run before PB12 is coded) |
+| AM29 | On a dev build, a sync running on the house: one Control4 command to the lamp (a level from its tile), then Room Off more than `LATE_COMMAND_S` later (rewritten 2026-12-05): does the lamp fade back to its state from before the sync, ignoring the command, and did its Hue Light device read `Not changed: the lamp follows the TV while it syncs (...)` and keep its state meanwhile? | owner's eyes and the dev build's log, with the recorder | 30 s | PB1, PB6b and PB12 end to end |
 
 **Parked** (longer than a minute, or other hardware): whether the box
 installs its auto-update while awake; whether an update resets `behavior`
@@ -2386,8 +2515,9 @@ new handshake, a switch to another input or the TV's own screen, which the
 cure watch would not see, or worse: the cure watch's 15 s, 7.2), what an input
 put-back looks like on the TV; HSB1 and other firmware (which keys each refuses, AC71);
 whether a real Hue automation (a timer, a smart scene's own transition)
-changes a streaming lamp's view as AM26's recalls do (AQ4, confirmed to
-count); whether the fault
+changes a streaming lamp's view as AM26's recalls do (since 2026-12-05 it
+is overridden at the end either way, PB6; it decides only what the device
+shows meanwhile, PB6b); whether the fault
 fades after hours awake. None blocks a build.
 
 ## 15. Decisions on the questions
@@ -2453,6 +2583,31 @@ it changed:
   the sync counts as asked (#606). On hardware, AM14 and AM26 decide the
   details before the code (PB3's fallback, the event or the restore's GET,
   PB12-F); what cannot be done exactly as said is N1 to N3.
+  **Reversed 2026-12-05** (the owner, recorded on #606 as AQ4 reversed and
+  on #613, verbatim as in 2.1): "The rule for retriggering a zone or room
+  if someone changed those lights during the film: override their changes
+  in deference to what the original state was. And in fact I'd like to do
+  that for queued changes to the sync lights during an active sync. I think
+  queueing them up doesn't make for a coherent user experience at the end
+  of the film. You want the lights to come back up like they do at the
+  movies. Or in the case of a bright room just fade away. That's a better
+  outcome in nearly any scenario I can think of as opposed to going g to
+  some color and level you may have set and aren't even thinking about any
+  more." **Decided (AD9, rewritten):** the bridge sends every
+  lamp that streamed its state from before the sync, captured while it
+  still read normal (PB2), whatever was asked during the sync, in one PUT
+  that fades over `PUT_BACK_FADE_MS` (3 s, 12); a Control4 command to a
+  streaming lamp is refused as before #602 under both After A Sync Ends
+  values (PB12); a Hue automation's change during the sync is overridden at
+  the end (PB6). The one exception is a command given as the sync ends (R8,
+  PB11), the coordinator's reading for his eye. What the first answer
+  added is withdrawn: the put-back from the bridge's view, the sending of
+  commands to a streaming lamp and their `Kept for after the sync` text,
+  `stream_keeps`, `RESTORE_FETCH`, PB12-F and `KEEP_COMMANDS`, N1 and N3.
+  The scene-aware restore his words also ask for is #613 (18). On
+  hardware, AM14 now decides the faded body and its fallback, AM26 only
+  what a group command or a recall does to a streaming lamp and the
+  gradient's fields, AM17 the late window.
 - **AQ5. A sync the box starts by itself** while Control4's plan says off or
   Do not sync. Recommended then: report and offer to turn auto-sync off; the
   alternative: stop it, once per link. **Answer:** "if the box starts a sync
@@ -2470,7 +2625,8 @@ it changed:
 **Decided since** (#606, 2026-12-04): **LQ1** (the Sync Intensity button's
 order), step down, carried by the #603 contract
 (`docs/syncbox-levels-design.md`, on its own branch); and the **polling
-constraint**, carried by 4.8 (AD11).
+constraint**, carried by 4.8 (AD11). On 2026-12-05 (#606, #613): **AQ4
+reversed**, above.
 
 **Settled by measurement** (2026-12-04, section 14): U1's two rules (both
 refuted), the recipes SR1 and SR2 (withdrawn), SR0's remedy (the cure)
@@ -2506,10 +2662,16 @@ them to #606):
 5. **R6**: a stop from the Hue app while Control4's plan says sync stands
    (resync rule 4); the driver undoes only what he decided.
 6. **N1 to N7**: where an answer cannot be carried out exactly as said,
-   the nearest behaviour (2.2): the device's view of a streaming lamp (N1),
-   gradients and effects (N2), PB12-F (N3), auto-sync under W2 (N4),
-   `Leave it` (N5), in line after a restart (N6), the baseline at driver
-   start (N7).
+   the nearest behaviour (2.2): gradients, effects and a dynamic scene from
+   before the sync (N2), auto-sync under W2 (N4), `Leave it` (N5), in line
+   after a restart (N6), the baseline at driver start (N7); N1 and N3 were
+   withdrawn on 2026-12-05 with the last word.
+7. **R8** (new, 2026-12-05): a Control4 command given in the last
+   `LATE_COMMAND_S` (10 s) before the sync ends, or after, is applied as
+   the sync ends (a Goodnight button's off); every earlier one is not. The
+   strict alternative, `LATE_COMMAND_S = 0`, would fade the room back up
+   after a Goodnight press. Also for his eye: `PUT_BACK_FADE_MS`, 3 s, seen
+   in AM14.
 
 ## 16. Implementation split
 
@@ -2529,17 +2691,19 @@ the fake C4 runtime (`tests/helpers/fake_c4.lua`), the fake box
 | **C** the seat: no picture, the cure (and the re-seat behind `seat.REMEDY`), its folds and aborts, the start recipes, input put-back, plan stop, the seat record, the window and the view | new `src/hue_syncbox/syncbox/seat.lua`, new `tests/spec/syncbox_seat_spec.lua` |
 | **D** guard, state, queue | `src/hue_syncbox/syncbox/guard.lua` (the cure's window and its close with no sync, section 9), `state.lua`, `queue.lua` (the `alone` write, AR2, 16.2); `tests/spec/syncbox_guard_spec.lua`, `syncbox_state_spec.lua`, `syncbox_queue_spec.lua` |
 | **E** programming, offers and the box's own settings | `src/hue_syncbox/syncbox/programming.lua` (Power Save refused), `offers.lua` (header included; the two input-switching choices removed, the wiring offer and Resume Sync Now kept), new `src/hue_syncbox/syncbox/own.lua` (4.9, the W2 exception included), `client.lua` (the `final` request of 4.9); `tests/spec/syncbox_programming_spec.lua`, `syncbox_offers_spec.lua`, new `tests/spec/syncbox_own_spec.lua`, `syncbox_client_spec.lua` |
-| **F** the bridge's put-back | `src/hue_bridge/bridge/entertainment.lua` (PB1's `RESTORE_FETCH`, PB3's bodies, PB13's end-state clause), `lights.lua` (`stream_keeps` in `HUE_STATE`, PB12), `zone_lights.lua` (`stream_keeps` in its `HUE_STATE` while all its lamps stream, PB12's group commands), `hue_model.lua` (the normalised light gains its gradient points and its effect, PB3); `tests/spec/entertainment_spec.lua`, `lights_streaming_spec.lua`, `lights_spec.lua`, `zone_lights_spec.lua`, `hue_model_spec.lua`; in its hand-back the snippets for the coordinator's `src/hue_bridge/driver.lua` (the refusal only under As Hue decides, PB5, PB12; a held lamp's hold or ramp as its end state; under PB12-F a Hue Scene recall refused while one of its lamps is held) and `src/hue_light/driver.lua` (`send_light` for a light and a zone light, and the Last Action of PB6b) |
+| **F** the bridge's put-back (rewritten 2026-12-05) | `src/hue_bridge/bridge/entertainment.lua` (PB1 to PB14 of 2026-12-05: the capture with PB2 (b)'s overlay, the faded body, `e:asked` and the late window, PB13 rewritten; `RESTORE_FETCH`, `KEEP_COMMANDS` and what served them withdrawn), `lights.lua` (`stream_keeps` withdrawn; `lamp_changed` kept for PB13), `zone_lights.lua` (`stream_keeps` and PB12's sending withdrawn; a zone light whose lamps all stream refused at the bridge; `e:asked` for each member lamp of a group command), `hue_model.lua` (unchanged: the gradient points and effect stay, N2); `tests/spec/entertainment_spec.lua`, `lights_streaming_spec.lua`, `lights_spec.lua`, `zone_lights_spec.lua`, `hue_model_spec.lua` (unchanged); in its hand-back the snippets for the coordinator's `src/hue_bridge/driver.lua` (the refusal of `main` for `HUE_SET` and `HUE_DIM` under both values, with `e:asked`; the load-group member hooks' `e:asked`; `HUE_SCENE_RECALL` and `HUE_SCENE_OFF` noting their lamps; `restore_fields` carrying the fade as `rate`; the entertainment ctx's `recall`; After A Sync Ends back to a log line) and `src/hue_light/driver.lua` (the refusal of `main`, and a refused `HUE_SET` passed on to the bridge for PB11) |
 | **G** fakes and the box's rules | `docs/syncbox-behaviour.md` (SB130 to SB140 below, SB34 and SB39 verified, SB74 and SB125 amended), `tests/helpers/fake_syncbox.lua`, `tools/fakebox/model.py` (also an option `reset_behavior` that puts `behavior` back to the defaults at a `firmware` event, for AC66; the `stuck_input` option cured by a sleep and wake on B, and a re-seat that heals as the option `reseat_heals` says), `tests/fixtures/hue_syncbox.lua`, `hue_syncbox.json`, `syncbox_scenarios.json`, `docs/fakebox-design.md` (its event list), `tests/spec/fake_syncbox_spec.lua`, `syncbox_scenarios_spec.lua`, `syncbox_fixtures_json_spec.lua`, `tools/tests/test_fakebox_model.py`, `test_fakebox_scenarios.py` |
 | **H** the probe | `tools/fakebox/conformance.py` (the restore ends with the box awake on its wired input with a picture, by the cure's sleep and wake there when it has none (AF20), never asleep on another input, and every `behavior` key at its first value: `plan_restore` and `c_powersave` today put it to sleep wherever it is; steps AM6, AM8, AM13's box half, AM24, AM25, AM30, AM31, AM32 as opt-in steps; AM2 to AM5, AM20, AM22's first half and AM23 ran on 2026-12-04 from one-off VM scripts and need no step), `tools/tests/test_fakebox_conformance.py` |
-| **I** end to end and manuals | `tests/e2e/syncbox_e2e.lua` (`BR.hue_follow` stops with no `lamp_state`, as the real bridge; the fake bridge keeps each lamp's real output and its REST view apart, and a PUT to a streaming lamp changes only the view, as AF10, with an option for whether an event follows that change (N1, both runs); "no PUT asks for power save but the cure's sleep, each followed by its wake" replaces the bad-pair check; scenarios for the put-back with nothing asked, a Control4 command and a Hue change during the sync, Goodnight, a scene as the sync ends, the cure on a stuck start (no lamp put back, no Sync Interrupted, no Power Save or Sync Ready event, the cure 10 s after an at-risk start) and Room Off during it (the wake alone on a second output, none in line), a brightness press folded into it, its start lost (one guard resume, then the put-back), the re-seat under `seat.REMEDY = "reseat"`, the button put-back, a setting turned back on, an auto-sync stopped), `tools/e2e_syncbox.sh` if needed, `src/hue_syncbox/www/documentation.html`, `src/hue_bridge/www/documentation.html`, `src/hue_light/www/documentation.html` (a command to a syncing lamp), `docs/composer-checklist.md` (section V), `CHANGELOG.md`, `README.md` (its power-save line); runs `tools/check_doc_tabs.py`; starts after B to G land |
-| **Coordinator** | this file; `src/hue_syncbox/driver.lua` (also the settings write's place in `route.on_read`, Forget Pairing's put-back, `OnDriverRemovedFromProject` and `OnDriverDestroyed` sparing its `final` request, Control4's last word in `tko.set`, `tko.set`'s cancel of a keep-awake wake not yet out and its hand-off to `s:fold` inside a cure window (7.5), `p:set_idle`, the bridge link's `keeping` true while the guard keeps or a cure window runs, the seat module's view composed over the guard's, the Sync Box Settings choices of the cure and the cure watch), `src/hue_syncbox/driver.xml` (Power Save's description, the When Sync Ends By Itself help text for `Leave it`), `src/hue_bridge/driver.lua`, `src/hue_bridge/driver.xml` (After A Sync Ends help text), `src/hue_light/driver.lua` (F's snippet), `tests/spec/syncbox_driver_spec.lua`, `tests/spec/light_driver_spec.lua`, `tests/fixtures/ledger.lua`, `tools/build.sh` (no change expected), `CLAUDE.md`, `docs/README.md` (the index), `docs/status.md`, and the amendments of 2.6 in `docs/hdmi-sync-contracts.md`, `hdmi-sync-design.md`, `hdmi-sync-stage4-design.md`, `edge-cases-syncbox.md`, `syncbox-resync-design.md`, `syncbox-wirings-research.md`, `hdmi-sync-stage1-design.md`, `lights-design.md`, `zone-light-design.md`, `entertainment-areas-research.md`, `c4-lighting-guidelines.md`; the VM scripts of AM14, AM15, AM16 and AM26 (never shipped); integration |
+| **I** end to end and manuals | `tests/e2e/syncbox_e2e.lua` (`BR.hue_follow` stops with no `lamp_state`, as the real bridge; the fake bridge keeps each lamp's real output and its REST view apart, and a PUT to a streaming lamp changes only the view, as AF10, with an option for whether an event follows that change (PB6b; both runs give the capture); "no PUT asks for power save but the cure's sleep, each followed by its wake" replaces the bad-pair check; scenarios for the put-back (rewritten 2026-12-05) with nothing asked (one faded PUT of the capture), a Control4 command during the sync (refused, `Not changed: ...`, not applied: the capture goes), a Hue change during the sync (overridden), Goodnight (the off within the late window applied, faded), an off 15 s before the stop (dropped), a zone light with some lamps streaming (its other lamps keep the command, the streaming lamp gets its capture), a scene recalled as the sync ends (recalled again after the stream), a Watch scene's dim just before the sync (in the capture), the cure on a stuck start (no lamp put back, no Sync Interrupted, no Power Save or Sync Ready event, the cure 10 s after an at-risk start) and Room Off during it (the wake alone on a second output, none in line), a brightness press folded into it, its start lost (one guard resume, then the put-back), the re-seat under `seat.REMEDY = "reseat"`, the button put-back, a setting turned back on, an auto-sync stopped), `tools/e2e_syncbox.sh` if needed, `src/hue_syncbox/www/documentation.html`, `src/hue_bridge/www/documentation.html`, `src/hue_light/www/documentation.html` (a command to a syncing lamp: refused as before #602, applied only as the sync ends), `docs/composer-checklist.md` (section V), `CHANGELOG.md`, `README.md` (its power-save line); runs `tools/check_doc_tabs.py`; starts after B to G land |
+| **Coordinator** | this file; `src/hue_syncbox/driver.lua` (also the settings write's place in `route.on_read`, Forget Pairing's put-back, `OnDriverRemovedFromProject` and `OnDriverDestroyed` sparing its `final` request, Control4's last word in `tko.set`, `tko.set`'s cancel of a keep-awake wake not yet out and its hand-off to `s:fold` inside a cure window (7.5), `p:set_idle`, the bridge link's `keeping` true while the guard keeps or a cure window runs, the seat module's view composed over the guard's, the Sync Box Settings choices of the cure and the cure watch), `src/hue_syncbox/driver.xml` (Power Save's description, the When Sync Ends By Itself help text for `Leave it`), `src/hue_bridge/driver.lua` (F's snippets, 2026-12-05), `src/hue_bridge/driver.xml` (After A Sync Ends comment and help, 2026-12-05), `src/hue_light/driver.lua` (F's snippet, 2026-12-05), `tests/spec/drivers_spec.lua` (the bridge driver's put-back hooks), `tests/spec/syncbox_driver_spec.lua`, `tests/spec/light_driver_spec.lua`, `tests/fixtures/ledger.lua`, `tools/build.sh` (no change expected), `CLAUDE.md`, `docs/README.md` (the index), `docs/status.md`, and the amendments of 2.6 in `docs/hdmi-sync-contracts.md`, `hdmi-sync-design.md`, `hdmi-sync-stage4-design.md`, `edge-cases-syncbox.md`, `syncbox-resync-design.md`, `syncbox-wirings-research.md`, `hdmi-sync-stage1-design.md`, `lights-design.md`, `zone-light-design.md`, `entertainment-areas-research.md`, `c4-lighting-guidelines.md`; the VM scripts of AM14, AM15, AM16 and AM26 (never shipped); integration |
 
 Briefs are self-contained: the paths of this file and the documents it builds
 on, the signatures of 16.2, the specs of 16.3 each agent owns, the facts of
-1.2, the owner's answers of 2.1 with the readings R3 to R7 and the nearest
+1.2, the owner's answers of 2.1 (AQ4's reversal of 2026-12-05 included,
+verbatim) with the readings R3 to R8 and the nearest
 behaviours N1 to N7 of 2.2, and for C, E, F
-and I the instruction to read the Control4 sources of section 12. `driver.lua` stays within the limits of
+and I the instruction to read the Control4 sources of section 12 (for F and
+I since 2026-12-05 also the fade's reasoning there). `driver.lua` stays within the limits of
 [`driver-locals-design.md`](driver-locals-design.md): the machines live in
 `awake.lua` and `seat.lua`, and the driver only wires.
 
@@ -2754,21 +2918,114 @@ now" under REMEDY "reseat"), "Repair a sync with no picture by itself again" (se
 watch, 7.2), "Wake the box while the room is off again" (awake's sink latch)
 -- removed from the first draft: offers.AWAKE and "Switch the box back to HDMI n" (8.2 does it)
 
--- hue_bridge/bridge/entertainment.lua (F)
-entertainment.RESTORE_UNBOUND_S = 12, PUT_SETTLE_S = 3
-entertainment.RESTORE_FETCH = false   -- true: the restore GETs the lights first (PB1, N1; AM26)
-entertainment.KEEP_COMMANDS = false   -- true: PB12-F (N3; AM26)
-e:keeps() -> true | false    -- After A Sync Ends is Put the lights back (PB12 sends; PB5 refuses)
-e:body(rid) -> fields        -- PB1's last word: the lights model under any PUT still in flight,
-                             --    with the gradient points and the effect of PB3 (N2)
--- removed from the first draft: LATE_COMMAND_S, e:shown_state, e:command (PB6b, PB11 rewritten)
+-- hue_bridge/bridge/entertainment.lua (F), rewritten 2026-12-05
+entertainment.RESTORE_AFTER_S = 3, RESTORE_UNBOUND_S = 12   -- PB3b, unchanged
+entertainment.PUT_SETTLE_S = 3        -- PB2 (b): an answered PUT without its echo; PB13's late echo (AM16)
+entertainment.PUT_BACK_FADE_MS = 3000 -- PB3: dynamics.duration of every put-back body (12; AM14)
+entertainment.LATE_COMMAND_S = 10     -- PB11 (R8): 0 builds the strict reading (AM17)
+entertainment.LATE_KEEP = 16          -- PB11: notes kept per held lamp, oldest dropped
+entertainment.HUE_END_STATE = false   -- PB13's end-state clause only (AM15)
+entertainment.state_body(state, model, extras, duration_ms) -> body
+                             -- PB3: duration_ms adds dynamics.duration to an on and an off body
+e:capture(rid, before)       -- PB2: (a) or (c), then (b): ctx.queued's pending and in-flight
+                             --    fields, an answer of e:sent younger than PUT_SETTLE_S and the
+                             --    notes of e:asked on top (overlay), in the order they went to Hue
+                             --    (a light PUT where it went out, e:sending; the pending one last);
+                             --    a colour among them drops gradient and effect, and a put-back's
+                             --    own points and effect come back with its colour (N2, AC118)
+e:sending(rid, body)         -- review fix 2026-12-05: the light queue put a PUT for the lamp on
+                             --    the wire (the driver's send, after carry_extra): its place in the
+                             --    order (a sequence number) and its body's fields, a put-back's
+                             --    gradient points and effect included, kept while ctx.queued says
+                             --    it is in flight and handed to its answer (e:sent)
+e:sent(rid, body)            -- the light queue answered a PUT for the lamp (Control4's or a
+                             --    put-back): recorded for every lamp, held or not, until its echo
+                             --    (lamp_changed) or PUT_SETTLE_S (PB2 (b)), ordered where it went
+                             --    out (e:sending), its gradient and effect included (N2, AC118)
+e:asked(rid, word, how)      -- a Control4 command for the lamp reached the bridge (PB11, PB13);
+                             --    word: light fields (on, brightness, x, y, mirek; a stop's
+                             --    level), { scene = scene_rid }, or nil (a hold, a dim, a level:
+                             --    not carried); how (review fix 2026-12-05): "group" for a group
+                             --    command or a Hue Scene's recall, off, dim or level that went to
+                             --    Hue, "refused" for one that never did (to a streaming lamp, or
+                             --    to a zone light whose lamps all stream), nil for a light command.
+                             --    Held and reading as syncing (is_streaming, a keep included):
+                             --    noted with its time (at most LATE_KEEP; a nil word is not
+                             --    carried), and, for "group" only, the time kept for PB13's late
+                             --    echo (no echo follows a refused command). Held, not syncing,
+                             --    after its normal report: the put-back is dropped (PB13 (a)), not
+                             --    for "refused". Held before its own streaming report: nothing.
+                             --    Not held: its fields kept as on their way to the lamp until its
+                             --    echo or PUT_SETTLE_S (PB2 (b); a scene word has none, nor a
+                             --    "refused" one)
+e:body(rid) -> body, word    -- what the restore would send now: the capture with the late
+                             --    commands so far merged (PB3, PB11), the fade included; nil for
+                             --    a lamp with no capture
+ctx.recall(scene_rid)        -- new, optional: recall a Hue Scene again after the stream (PB11);
+                             --    the driver's state.scenes:recall({ rid = scene_rid })
+ctx.queued(rid)              -- kept: the light queue's pending and in-flight fields (PB2 (b),
+                             --    and PB13 at the restore); a pending put-back's gradient and
+                             --    effect beside its fields as `extra` (the body's shapes; the
+                             --    driver's carry_extra keeps them out of the queue, AC118)
+ctx.on_restored(area, count, how)   -- how: "before" (every lamp its capture), "late" (a late
+                             --    command merged for every lamp sent), "mixed"; RESTORED_HOW's
+                             --    texts: "their state from before the sync", "the command given as
+                             --    the sync ended", "their state from before the sync, or the
+                             --    command given as it ended"
+-- withdrawn 2026-12-05 with the last word: RESTORE_FETCH, LIGHT_PATH, fetch_view and its
+-- fetching, taking and gen; KEEP_COMMANDS, e:keep_command, e:held, e:keeps(), apply_kept and the
+-- capture's `kept`; e:unechoed and the capture's echo_due from the light queue (PB13 reads
+-- e:asked's times instead); the capture's `word` at the normal report; the restore's overlay of
+-- the view, an answer and the queue (moved to the capture, PB2 (b)); RESTORED_HOW "asked";
+-- ctx.lights' on_container use. Kept: e:lamp_changed, e:lamp_mode, e:settle, e:pre_sync,
+-- the keep window, overlay, snapshot, the gradient and effect helpers.
+-- removed from the first draft: e:shown_state, e:command (LATE_COMMAND_S is back, PB11)
 
--- hue_bridge/bridge/lights.lua, zone_lights.lua (F)
--- HUE_STATE gains stream_keeps ("true" | "false") while streaming is "true" (PB12); for a zone
--- light while all its lamps stream
+-- hue_bridge/bridge/lights.lua (F), 2026-12-05
+-- HUE_STATE carries no stream_keeps (withdrawn with lights:stream_keeps and
+-- lights:tell_stream_keeps); lights:view_changed still tells e:lamp_changed (PB13 (b))
+
+-- hue_bridge/bridge/zone_lights.lua (F), 2026-12-05
+-- HUE_STATE carries no stream_keeps (withdrawn with zone_lights:stream_keeps,
+-- tell_stream_keeps, kept_lamps, keep_for_lamps and kept_hold)
+zl:set(params)               -- every lamp of the group streams (all_stream): no grouped_light
+                             --    PUT; e:asked(light_rid, fields without rate, urgent or group,
+                             --    "refused") for each member; the device answered with its known
+                             --    state (send_state(rid, "streaming")); true. Otherwise as on main,
+                             --    then e:asked(light_rid, fields, "group") for each member lamp
+zl:dim(params)               -- every lamp streams: refused, answered with the known state, nothing
+                             --    noted; otherwise as on main, then e:asked(light_rid, nil, "group")
+                             --    for each member lamp
 
 -- hue_bridge/bridge/hue_model.lua (F)
--- the normalised light gains gradient (its points) and effect, read only; HUE_STATE unchanged
+-- unchanged since 2026-12-04: the normalised light carries gradient (its points),
+-- gradient_mode and effect, read only, for the capture (N2); HUE_STATE unchanged
+
+-- hue_bridge/driver.lua (coordinator, F's snippets), 2026-12-05
+-- HUE_SET, HUE_DIM for a lamp that reads as syncing: nothing queued, answered with
+--    lights:send_state(rid, "streaming"), as on main, under both After A Sync Ends values;
+--    HUE_SET first e:asked(rid, set_fields without rate, urgent or group, "refused");
+--    otherwise as on main, HUE_SET's e:asked(rid, fields) before batching (HUE_DIM:
+--    e:asked(rid, nil), after its refusal and before batching)
+-- the two load-group set_light hooks (amended at review, 2026-12-05): no e:asked of their
+--    own, since the HUE_SET and HUE_DIM handlers note every request before batching (a load
+--    group's request for a streaming member included); a streaming member left out as on main
+-- HUE_SCENE_RECALL: e:asked(lamp, { scene = rid }, "group") for each lamp of the scene's
+--    room or zone (scenes:group_lamps of scenes:group_rid_of; `all`: every lamp the lights
+--    module models), after the recall as on main (PB12-F's refusal withdrawn); HUE_SCENE_OFF
+--    the same with { on = false }; HUE_SCENE_DIM, HUE_SCENE_LEVEL with nil
+-- the light queue's send: e:sending(rid, body) as the PUT goes out (after carry_extra adds
+--    a put-back's gradient and effect), e:sent(rid, body) on its answer; carry_extra's
+--    q.extra_of(rid) gives ctx.queued a pending put-back's `extra` (review fix 2026-12-05)
+-- restore_fields(body): also body.dynamics.duration -> fields.rate (the fade)
+-- the entertainment ctx: recall = function(scene_rid) ... state.scenes:recall({ rid = scene_rid })
+-- After A Sync Ends: a log line, as on main (no tell_stream_keeps)
+
+-- hue_light/driver.lua (coordinator, F's snippet), 2026-12-05
+-- send_light while syncing(): as on main (refused(name): Last Action `Not changed: ...`, the
+--    caller's failed-send path), and before that, for a HUE_SET only, send(name, params without
+--    `group`) so the bridge notes it (PB11); a HUE_DIM passes nothing on. st.stream_keeps,
+--    refusing() and kept_text() withdrawn
 
 -- hue_syncbox/driver.lua (coordinator)
 -- tko.set keeps st.c4_word = "start" | "stop" | nil beside st.own_start (8.4); cancels a
@@ -2897,22 +3154,40 @@ today's behaviour, and never breaks a read or a write.
   lists the two input-switching choices. `client.lua`: a `final` request
   cancels the one in flight and those waiting, starts at once, and survives
   `cancel_all`.
-- **F:** PB1 to PB14 each, among them: every streamed lamp put back though
-  its REST view already reads its last word; the body is the view at the
-  restore, with a PUT still in flight on top; nothing asked during the
-  stream gives the state from before it; a Control4 command and a REST change
-  from Hue during the stream both win, the later field by field; a bare off
-  though the view reads off; a never-streamed lamp untouched; a change after
-  the lamp read normal drops its put-back (PB13), unless the area applies an
-  end state of its own; a scene recalled during the stream goes back per
-  lamp; the 12 s wait for an unbound area; with `RESTORE_FETCH` the restore
-  GETs the lights once and sends what it reads, a PUT in flight on top;
-  a gradient lamp's points and an effect carried while nothing was asked of
-  its colour, and not after a colour was asked; `HUE_STATE` carries the view
-  and `stream_keeps`, for a light and for a zone light whose lamps all
-  stream; under As Hue decides a command to a streaming lamp is refused as
-  today; with `KEEP_COMMANDS` (PB12-F) a refused command is kept and merged
-  over the view at the put-back.
+- **F** (rewritten 2026-12-05): PB1 to PB14 each, among them: every
+  streamed lamp put back with its capture though its REST view already
+  reads it, in one PUT with `dynamics.duration` 3000, an on body and a bare
+  off alike; the capture goes though the view changed during the stream (a
+  Hue-side change, a group command, a scene recall: each overridden); a
+  never-streamed lamp untouched; the capture never replaced by a fetch, an
+  event, a keep, a cure's stop or a put-back's echo; PB2 (b): a Control4 PUT
+  queued, in flight, or answered without its echo when the area goes active
+  is in the capture, and so are a zone light's command noted for the lamp
+  less than `PUT_SETTLE_S` before and the last sync's put-back still on its
+  way, a colour among them dropping the gradient and the effect; first sight after
+  a reload; PB4's lamp with no capture; a gradient lamp's points and an
+  effect sent from the capture, with the fade; the late window: a light
+  command noted 5 s before the area's stop merged (a bare off fades out),
+  one noted 15 s before dropped, one noted after the stop during a keep
+  merged, several merged in order, a colour among them dropping the
+  gradient and the effect, a scene as the latest late command recalled
+  again once through `ctx.recall` with no put-back for its lamps, a hold
+  (`nil`) not carried, `LATE_COMMAND_S = 0` merging nothing, at most
+  `LATE_KEEP` notes; PB13: `e:asked` after the lamp's normal report drops
+  its put-back, a view change after it drops it, a view change less than
+  `PUT_SETTLE_S` after a group note made while the lamp streamed does not,
+  a light-queue PUT pending or in flight at the restore drops it,
+  `HUE_END_STATE` exempts the first `RESTORE_AFTER_S`; `e:asked` on a lamp
+  held before its own streaming report does nothing; As Hue decides sends
+  nothing, late commands included; the 12 s wait for an unbound area;
+  `on_restored`'s `how` ("before", "late", "mixed"). Withdrawn with the last
+  word: the specs of `RESTORE_FETCH`, `KEEP_COMMANDS`, `keeps()`,
+  `keep_command`, `held`, the view as the body, and `stream_keeps` in
+  `HUE_STATE` for a light and a zone light (each asserts the field is
+  absent now). `zone_lights`: a set on a zone whose lamps all stream sends
+  no grouped_light PUT, notes the fields for each lamp and answers the
+  known state; a dim there is refused; a zone with some lamps streaming
+  sends as on `main` and notes each member.
 - **G:** the fakes gain SB130 to SB140 and the options `stuck_input`
   (SB132), set per scenario, off by default, on in the house's second-output
   scenarios, cured by a sleep and wake on B (SB138), `reseat_heals` (SB133:
@@ -2940,11 +3215,19 @@ today's behaviour, and never breaks a read or a write.
   built with the fakes sends power save only as a cure's sleep, each
   followed by its wake (or, in the display wirings after Room Off inside
   the cure, by the next start's), and never a wake in one PUT with
-  `hdmiSource` or a start. The bridge driver spec: a held lamp's hold
-  goes as one state PUT at the stop's level, no `dimming_delta`. The light
-  driver spec: with `stream_keeps` true a command to a syncing lamp, and to
-  a zone light whose lamps all stream, is sent and Last Action reads `Kept
-  for after the sync ...`; with false it is refused as today.
+  `hdmiSource` or a start. The bridge driver spec (`drivers_spec.lua`,
+  rewritten 2026-12-05): `HUE_SET` and `HUE_DIM` to a streaming lamp queue
+  nothing and answer the known state under both After A Sync Ends values,
+  a `HUE_SET` noted through `e:asked`; a load group's streaming member left
+  out and noted; `HUE_SCENE_RECALL` and `HUE_SCENE_OFF` note their lamps and
+  still go to Hue; a put-back leaves the light queue with
+  `dynamics.duration` 3000 and its gradient points; After A Sync Ends sends
+  the devices nothing. The light driver spec (rewritten 2026-12-05): a
+  command to a syncing lamp, and to a zone light whose lamps all stream, is
+  refused with `Not changed: ...` and the device keeps its state, whatever
+  the bridge's After A Sync Ends; a refused `HUE_SET` is passed on to the
+  bridge without `group`, a `HUE_DIM` is not; a `HUE_STATE` with a
+  `stream_keeps` field (a bridge of the 2026-12-04 build) changes nothing.
 
 New rules for [`syncbox-behaviour.md`](syncbox-behaviour.md) (agent G), each
 [verified: house #598] or [verified: house #602] on one HSB2, firmware
@@ -3007,11 +3290,23 @@ runs changed them):
   the driver itself, 4.9; the state model's `behavior` row reads all seven
   keys; the plan stop), C3 (`awake.lua`, `seat.lua`, `own.lua`), C4 (`OFF`,
   `DISCONNECT_OUTPUT`, the pre-flight, the input put-back, its last
-  paragraph), C6 and C7 (the last word, `stream_keeps` for lights and zone
-  lights, commands to a streaming lamp sent under Put the lights back).
-- `docs/lights-design.md` and `docs/zone-light-design.md` (coordinator):
-  `HUE_STATE`'s `stream_keeps`; a command to a streaming lamp, or to a zone
-  light whose lamps all stream, sent under Put the lights back.
+  paragraph), C6 and C7 (rewritten 2026-12-05: the put-back always sends
+  the state from before the sync with the fade, and R8's late commands; no
+  `stream_keeps`; a command to a streaming lamp refused as before #602, a
+  zone light's whose lamps all stream refused by the bridge too; the
+  2026-12-04 text on the last word replaced).
+- `docs/lights-design.md` and `docs/zone-light-design.md` (coordinator,
+  rewritten 2026-12-05): the 2026-12-04 paragraphs on `stream_keeps` and on
+  commands sent to a streaming lamp go; a command to a streaming lamp, or to
+  a zone light whose lamps all stream, is refused as before #602, a refused
+  `HUE_SET` passed on to the bridge for R8; the zone light's bridge-side
+  refusal and its notes (`e:asked`).
+- `docs/hdmi-sync-design.md` (O11, 6.3), `docs/hdmi-sync-stage1-design.md`
+  (§2, §4.3, §5.1, §5.2), `docs/entertainment-areas-research.md` (5.2,
+  5.3), `docs/edge-cases-syncbox.md` and `docs/syncbox-resync-design.md`
+  (V8 and the rows that name the last word) (coordinator, 2026-12-05): each
+  pointer of 2026-12-04 to the last word becomes one of 2026-12-05 to AD9
+  and 10.2 (2.6).
 - `docs/hdmi-sync-stage4-design.md` (coordinator): §1 item 4 and §5 point
   at 4.9 (the box's own settings kept off by the driver).
 - `docs/syncbox-behaviour.md` (agent G): SB63 and SB121's notes point at
@@ -3051,16 +3346,37 @@ runs changed them):
   the repaired sync), the input put-back during a film (a person's pick on the box is
   undone), the plan stop (a Control4
   start is never stopped), `Leave it` after #602, Follow Room None keeping
-  the box's auto-sync, the LED; on the bridge, the put-back rules (the last
-  word), As Hue decides; on the light, a command to a syncing lamp is kept
-  for after the sync.
+  the box's auto-sync, the LED; on the bridge (rewritten 2026-12-05), the
+  put-back rules: every lamp that synced fades over 3 s back to its state
+  from before the sync, whatever was done to it during the film; a command
+  given as the sync ends is applied (R8, with Goodnight as the example);
+  a scene recalled during the film stays only on the lamps that did not
+  sync; As Hue decides; the `Lights put back ...` texts; on the light, a
+  command to a syncing lamp is refused as before #602 (`Not changed: ...`)
+  and not applied afterwards, except in the last seconds before the sync
+  ends. The 2026-12-04 texts on the last word and `Kept for after the sync`
+  go from all three tabs and from the glossary.
 
 ### 16.5 The CHANGELOG line
 
 Under `## Unreleased` (agent I), and the 2.0 lines that say Room Off puts
-the box in power save, or that commands to a syncing lamp are not applied,
-are edited in place (they are unreleased). Written to the owner's answers
-of 2026-12-04:
+the box in power save are edited in place (they are unreleased). Written
+to the owner's answers of 2026-12-04, and since 2026-12-05 to AQ4's
+reversal: the sentences on the lights after a sync are replaced (the
+"last word" text of 2026-12-04 goes). The two 2.0 entries the build of
+2026-12-04 edited for the last word go back to `main`'s text with the
+fade, "always" and R8 added, as follows: the Added entry on After A Sync
+Ends reads "With `Put the lights back`, the default, the bridge fades
+every lamp that synced back to the state it had just before the sync, a
+few seconds after it ends, whatever was asked of it during the sync (a
+command given in the last seconds before the sync ends is applied); with
+`As Hue decides` it leaves them as Hue's own setting for the area leaves
+them. Hue's setting is never changed (#514, #602)."; and the Changed entry
+on Hue Lights says, in place of its "with the Hue Bridge's After A Sync
+Ends = Put the lights back a command to it is sent and kept for after the
+sync ..." clause, `main`'s "a command to it is no longer shown as done but
+is answered at once with the state the light shows, and Last Action says
+why", with "(#514, #602)" at its end.
 
 ```markdown
 - The Hue Sync Box now rests awake in every wiring and Control4 runs it:
@@ -3106,15 +3422,19 @@ of 2026-12-04:
   bridge's own Sync Stopped and Sync Started still fire, as for an HDMI
   resync); a Sync Intensity or brightness press in those seconds is kept
   for the repaired sync. The Resume Guard no longer
-  takes a stop for an HDMI resync when the sync never had a picture. With After A Sync Ends =
-  Put the lights back, the last word now wins: a Control4 command to a lamp
-  that syncs with the TV is kept by the Hue Bridge and applied when the sync
-  ends, as is a change made in the Hue app or by a Hue automation, and the
-  light's device shows a Control4 command at once; with nothing asked the
-  lamp goes back to its state from before the sync, a gradient's colours
-  included. The bridge now puts every lamp that
-  streamed back every time (it skipped a lamp whose Hue view already
-  matched, which then kept the TV's last colour) (#602).
+  takes a stop for an HDMI resync when the sync never had a picture. With
+  After A Sync Ends = Put the lights back, the lights come back up like
+  they do at the movies: a few seconds after a sync ends, every lamp that
+  synced fades over 3 seconds back to its state from before the sync, a
+  gradient's colours included, whatever was done to it during the film. A
+  Control4 command to a lamp that syncs is not applied, as before, and says
+  so on Last Action; a change made in the Hue app or by a Hue automation
+  during the film is undone at the end; a command given in the last 10
+  seconds before the sync ends, such as a Goodnight button's off, is
+  applied as it ends. The bridge now puts every lamp that synced back every
+  time (it skipped a lamp whose Hue view already matched, which then kept
+  the TV's last colour), and no longer takes a change made to a lamp during
+  one sync for its state before the next (#602).
 ```
 
 ## 17. Order, release and done
@@ -3122,8 +3442,10 @@ of 2026-12-04:
 1. This contract on the branch; the PR opened with "Closes #602" at the first
    integrated commit; the `question` issue with AQ1 to AQ5 (#606, answered
    2026-12-04, the readings of AQ4 and AQ5 confirmed and LQ1 decided the
-   same day; the readings R3 to R7 and the nearest behaviours N1 to N7
-   posted there for the owner's look, R7 first).
+   same day; AQ4 reversed on 2026-12-05, recorded there and on #613; the
+   readings R3 to R8 and the nearest behaviours N2 and N4 to N7
+   posted there for the owner's look, R7 first, R8 and the fade's 3 s with
+   the reversal).
 2. **Before the code that depends on them:** AM6, AM14, AM24, AM25, AM26,
    AM30 and AM32 (about fifteen minutes of the VM probe, a few of them with
    the owner for the receiver and his eyes on the lamp), and AM10 before the
@@ -3133,8 +3455,10 @@ of 2026-12-04:
    SR4 behind `seat.RECIPE` and `seat.SEAT_AT_REST`, the re-seat behind
    `seat.REMEDY`; agent E
    builds the per-input write as 4.9 assumes, with the whole-object fallback
-   behind `own.WHOLE_INPUT`; agent F builds PB12 with PB12-F behind
-   `KEEP_COMMANDS` and PB1 with the restore's GET behind `RESTORE_FETCH`.
+   behind `own.WHOLE_INPUT`; agent F builds PB3's faded body with its
+   fallbacks named and PB11 behind `LATE_COMMAND_S` (since 2026-12-05;
+   PB12-F behind `KEEP_COMMANDS` and the restore's GET behind
+   `RESTORE_FETCH` are withdrawn with the last word, and their code goes).
 3. **Wave 1**, in parallel: A, B, C, D, E, F, G, H (the signatures of 16.2
    are fixed here, so none waits for another's interface). **Wave 2:** I,
    once B to G have landed. The coordinator integrates `driver.lua`,
@@ -3167,10 +3491,13 @@ of 2026-12-04:
    Ready events, puts no lamp back and leaves the box awake; no wake shares
    a PUT with an input or a start; the driver sends no other power save; a dark sync shows
    on Status within 20 s and is cured; a Hue-app stop of a dark sync is
-   released `unexplained`; every Room Off puts the lamp in its last word
-   (its pre-sync state when nothing was asked; Goodnight's off; a Control4
-   or Hue change made during the film); the Hue Light device shows that last
-   word while the lamp streams.
+   released `unexplained`; every Room Off fades the lamp back over about
+   3 s to its state from before the film, whatever was asked of it during
+   the film (a Control4 command, refused at the time; a change from the Hue
+   app or a Hue automation, undone), and a Goodnight's off given with Room
+   Off fades it out instead (R8); the Hue Light device reads `Not changed:
+   the lamp follows the TV while it syncs (...)` for a command during the
+   film and keeps showing the lamp's state from before it (2026-12-05).
 
 ## 18. Out of scope
 
@@ -3196,8 +3523,22 @@ of 2026-12-04:
   "no questions" (AQ3) and "maintained throughout the lifespan" (AQ1).
 - **`ledMode`**, `/ir`, `/presets`, the firmware actions, Bluetooth, the
   bridge link, the picture settings (4.9).
-- **Persisting the bridge's captures** (PB10): under the last word the
-  bridge's own view survives a reload, so only the keep-window gap is left.
+- **Persisting the bridge's captures and late commands** (PB10): since
+  2026-12-05 a reload mid-sync falls back to the view at first sight (PB2
+  (c), a departure), exact unless the view changed during the sync before
+  the reload; persisting would improve only that rare case and the
+  keep-window gap.
+- **The scene-aware restore** (#613, the owner's 2026-12-05 words): after
+  a sync, recalling the scene that was on before it (for a lamp, a room or a
+  zone), overriding changes made during the film, off or warm white by the
+  room's light (a local Hue motion sensor's light level, never the
+  internet), fading up or away. It needs its own corner-case research and
+  contract and builds on this one; #602 only fades each lamp back to its own
+  state from before the sync (PB3), so a dynamic or smart scene comes back
+  still (N2, PB14).
+- **A CHANGING for the put-back's fade** on the lamp's device (PB3's
+  departure): the device keeps its state through the sync, so the fade
+  changes nothing it shows in the usual case.
 - **The Hue Bridge's automation audit** (#280): it keeps its click; AQ1 and
   AQ5 are about the sync box's own settings.
 - **Healing by the box** (`linkAutoSync` as an intent, the resync design's
@@ -3213,14 +3554,17 @@ of 2026-12-04:
 | The box's power-save settings: a default-Yes property (sleep paths) against one offered click (inventory, lifecycle, both critiques) | offered, AQ1; **re-decided 2026-12-04 by the owner: the driver turns them off by itself (AD6)** | then: rule 5 and B24; now: Control4 is the orchestrator |
 | Re-applying them on drift | FORBIDDEN; **re-decided 2026-12-04: AUTOMATIC, for the box's whole deployment, with a back-off (4.9)** | then: a later manual change in the Hue app must win; now: "maintained throughout the lifespan" |
 | A "Keep The Box Awake: No" property | not built, AQ2; **2026-12-04: no sleep path at all (AD7)** | it would bring power save back as a supported mode and double the test matrix |
-| The last word (2026-12-04, AQ4): the bridge driver keeps refused Control4 commands and merges them, or Control4's commands are sent and the bridge's own view holds every word | the bridge's view (PB1, PB12), the merge as PB12-F behind a constant | the bridge already keeps the last word field by field for every source, Hue Scene recalls included, and keeps it through a reload; one PUT measured (AF10), the rest by AM26 |
+| The last word (2026-12-04, AQ4): the bridge driver keeps refused Control4 commands and merges them, or Control4's commands are sent and the bridge's own view holds every word | the bridge's view (PB1, PB12), the merge as PB12-F behind a constant; **re-decided 2026-12-05 by the owner (AQ4 reversed): neither; the capture wins, commands to a streaming lamp are refused as before #602, and the view, PB12-F, `RESTORE_FETCH` and `stream_keeps` go** | then: the bridge already kept the last word field by field for every source; now: "queueing them up doesn't make for a coherent user experience at the end of the film" |
+| The Goodnight race under the capture rule (2026-12-05): strict (every command during the sync refused and dropped), or a window as the sync ends | a window: `LATE_COMMAND_S` (10 s) before the area's own stop, or after it, R8 for the owner's eye; strict one constant away | Room Off and the lights' off reach Director together and the off reaches the bridge before the box's stop, so the strict rule fades the room back up after Goodnight; a command in the last seconds is no change "you aren't even thinking about any more". The area's stop rather than the box's `keeping` and `syncing` (the first draft's PB11): the bridge sees it for every streamer, at the cost of a longer window |
+| Where R8's command waits (2026-12-05): replayed by the light driver at the device's sync end, or noted at the bridge and merged into the put-back | noted at the bridge (`e:asked`), merged into the put-back | a replay races the put-back, and on a zone light with only some lamps streaming its repeat changes no view, so the put-back would undo it; the bridge already sees every group command and scene recall, and the merge needs no new message to Hue |
+| The fade's length (2026-12-05): the proxy's default rate per device, Hue's own default transition, or a constant | a constant, 3 s (12) | the bridge does not know a device's default rate, a lamp not imported has none and it reads 0 until set; Hue's default is a snap; 3 s is these drivers' Control4 tap over the whole range (L16) |
 | AQ5's stop (2026-12-04): every time, or once per link | once per link (8.4, R3) | the box's auto-sync fires on a link (SB73); a start again on the same link came from something else, likely a person |
 | The plan stop's test (reviews, 2026-12-04): "the guard holds no intent and no Control4 start in the last 10 s", or Control4's last word | Control4's last word (8.4) | the guard releases a Control4 start whose plan reads off and holds none under `Leave it`, so the first test stopped Control4's own starts |
 | `linkAutoSync` off everywhere, or left alone where nothing else starts the box (reviews, 2026-12-04) | off, except under W2 (N4); `Leave it` changes meaning (N5); both for the owner's eye | AQ5's "turn all those things off"; under W2 Control4 plans nothing, so off would leave the box inert |
 | The guard's budget with auto-sync off: unchanged, or failures only | a confirmed resume is off the budget (section 9) | every resync became a try, so a source that changes format often would give up |
 | Writes at the contact reads (reviews, 2026-12-04) | the wake and the settings only; the input and the sync seen then are a baseline (4.7, N7) | W15 forbids replaying the room at start; nothing Control4 saw move |
-| The device's view of a streaming lamp: assumed from AF10, or a GET at the restore | built both ways behind `RESTORE_FETCH`, chosen by AM26 (N1) | AF10 measured the REST view, not the event stream; D21 and L6 say Hue reports nothing for a streamed lamp |
-| A gradient lamp under "always send" | the body carries its points and effect while nothing was asked of its colour (N2) | the house lamp is a gradient strip; one colour would flatten it at every sync end |
+| The device's view of a streaming lamp: assumed from AF10, or a GET at the restore | built both ways behind `RESTORE_FETCH`, chosen by AM26 (N1); **withdrawn 2026-12-05**: the put-back sends the capture, and what the device shows meanwhile is PB6b's follow-up on AM26 | AF10 measured the REST view, not the event stream; D21 and L6 say Hue reports nothing for a streamed lamp |
+| A gradient lamp under "always send" | the body carries its points and effect while nothing was asked of its colour (N2); **since 2026-12-05 always, from the capture** | the house lamp is a gradient strip; one colour would flatten it at every sync end |
 | The blind restore at a delete: through the client's queue, or a final request | a final request that cancels the one in flight (4.9) | `OnDriverDestroyed` cancels the queue, and a read may be in flight |
 | The input outside a session (2026-12-04; the owner spoke of sessions only) | put back on a receiver's second output; nothing at rest in the display wirings (R4) | invisible on a second output; a switch at rest could reach the TV in the display wirings (AR9) |
 | Power Save redefined as "stop syncing, stay awake" (inventory D1) | rejected | a command named power save must not do something else |

@@ -271,19 +271,21 @@ changed: the lamps follow the TV while they sync (<stream_label>)`; with
 some streaming, Status reads `<streaming_lamps> of <lamps> lamps syncing
 with the TV` and commands go out as before.
 
-Current (#602, 2026-12-04; [`syncbox-awake-design.md`](syncbox-awake-design.md)
-AD9, PB12; [`lights-design.md`](lights-design.md), "Messages"): while every
-lamp streams, the group's `HUE_STATE` also carries `stream_keeps`
-("true"/"false", part of its change signature), "true" while the bridge's
-After A Sync Ends is `Put the lights back`. Then the zone light no longer
-behaves as a refusing light: its command **is sent** and lands in each
-lamp's view at the bridge, and the put-back applies the last word when the
-sync ends. A `set` goes with no ramp time; a hold sends nothing at its
-start and its level as one state PUT at its stop (until AM26). Last Action
-reads `Kept for after the sync: the lamps follow the TV while they sync
-(<stream_label>)`. While `stream_keeps` is "false" (`As Hue decides`), the
-refusal above stands. A zone light with only some lamps streaming is
-unchanged.
+Current (#602, 2026-12-05; [`syncbox-awake-design.md`](syncbox-awake-design.md)
+AD9, PB11, PB12; [`lights-design.md`](lights-design.md), "Messages"): while
+every lamp streams, the refusal above stands under both values of the
+bridge's After A Sync Ends, and the bridge refuses the command too
+(`zl:set`, `zl:dim`: no grouped_light PUT, the device answered with the
+state the bridge knows). The device passes a refused `HUE_SET` on, and the
+bridge notes its light fields for each member lamp (`e:asked`, "refused"):
+one given in the last 10 s before the sync ends, or after, is merged into
+each lamp's put-back (R8). A zone light with only some lamps streaming sends
+as before, its other lamps obey, and the bridge notes the command for each
+member (`e:asked`, "group"); its streaming lamps' views take it and are put
+back to their state from before the sync at the end (PB6). `HUE_STATE`
+carries no `stream_keeps`: the amendment of 2026-12-04 (the last word: a
+command sent and kept for the sync's end, `Kept for after the sync: ...`)
+is withdrawn.
 
 ### Naming
 
