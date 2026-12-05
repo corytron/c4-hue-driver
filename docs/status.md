@@ -42,6 +42,11 @@ present, this page and the code win. Brought up to date on 2026-11-13
   the measurements and the install are in the beta 7 entry below. The older
   2.0 documents carry dated notes where the contract changed them (its
   2.6).
+- **2.0 "Luthen" beta 8, build 760** (2026-12-05; #603, PR #607): the
+  time-of-day periods are gone; the sync box's brightness 200 and Intense
+  are written once each time the room turns on, and a change from the Hue
+  app or programming then stays until the next room session. Sync
+  Intensity steps down (Intense, High, Moderate, Subtle).
 - **2.0 "Luthen" beta 7, build 755** (2026-12-05; #602, PR #605): the
   sync box rests awake (no power save; the box's own power-save and
   automations kept off), a sync with no picture is cured by the input
