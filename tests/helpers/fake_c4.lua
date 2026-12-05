@@ -666,9 +666,9 @@ local function new_c4(env)
 	-- name asked for (exactly as asked: "Latitude" and "latitude" are two
 	-- names here), nil for one never set. What Director answers for an unset
 	-- location, and the values' form, are not documented [assumed: decimal
-	-- degrees as text, north and east positive]; the Sync Box driver's
-	-- sunset (syncbox/periods.lua) reads Latitude and Longitude. Placeholders
-	-- only: never a house's own location.
+	-- degrees as text, north and east positive]; no driver reads it since
+	-- #603 removed the Sync Box's periods, but the runtime has it.
+	-- Placeholders only: never a house's own location.
 	c4.project_properties = {}
 	function c4:GetProjectProperty(name)
 		record("GetProjectProperty", name)

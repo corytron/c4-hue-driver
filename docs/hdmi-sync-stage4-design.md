@@ -6,6 +6,15 @@ The coordinator's contract for the last of the four beta stages of #514
 C1.9, C5), issue #568. Every builder works against this text; a change goes
 through the coordinator.
 
+**Amended 2026-12-04 (#603).** The periods of this stage's title are
+removed ([`syncbox-levels-design.md`](syncbox-levels-design.md) LD1, LD5,
+2.1): the owner removed the time-of-day periods, so what this stage built
+for them goes (§1 item 3, §4, and their traces in §3's `p:manual`, §7's
+period properties, §8's periods suite and §9's agent B), and Sync
+Intensity steps down (§1 item 2). Programming, the four UI Buttons and the
+offers stay. Each room session now gets full brightness and intensity
+once.
+
 Six agents edit disjoint files at the same time (§9). The coordinator
 integrates, runs `tools/check.sh` (with the end-to-end run against the fake
 box) and `tools/build.sh`, and commits.
@@ -25,11 +34,24 @@ box) and `tools/build.sh`, and commits.
    2.0 frame's last capability change**, so this beta's install needs one
    controller reboot from System Manager (the owner's hands), and the frame
    is final from then.
+   **Amended 2026-12-04** (#603,
+   [`syncbox-levels-design.md`](syncbox-levels-design.md) LD5): Sync
+   Intensity and Next Intensity step down, Intense → High → Moderate →
+   Subtle → Intense; the buttons, their icon states and `<capabilities>`
+   are unchanged.
 3. **The periods** (design 5.3): Day, Evening and Night with their
    intensity and brightness; Day and Night start at clock times, Evening at
    an offset from the controller's sunset; applied at sync start and at
    each boundary while syncing; a manual change holds until the source
    changes or sync stops.
+   **Superseded 2026-12-04** (#603,
+   [`syncbox-levels-design.md`](syncbox-levels-design.md) LD1 to LD3, 3.2
+   to 3.5): the periods are removed whole, with no property in their place:
+   their ten rows, the sunset look-up, the boundary timer and the holds.
+   When a room turns on and Control4 syncs, the driver writes brightness
+   200 and `intense` for video, game and music once, and sends neither
+   again until the room has been off and comes on again; a change from the
+   Hue app, the box or programming stays for the session.
 4. **The offers** (design 5.4, O4, O18): the box's own input switching and
    CEC power behaviours are shown, put on Attention while Control4 routes
    through the box, and turned off or restored only by a click (Sync Box
@@ -103,6 +125,15 @@ timers that survive a Director restart (re-armed at start; none fires for a
 boundary passed while down). The fake runtime gains whatever the sunset
 source needs (agent B owns that addition). Spec:
 `tests/spec/syncbox_periods_spec.lua`.
+
+**Superseded 2026-12-04** (#603,
+[`syncbox-levels-design.md`](syncbox-levels-design.md) LD1, 2.1, 2.2):
+`syncbox/periods.lua` and `tests/spec/syncbox_periods_spec.lua` are
+deleted, and so are the holds' PersistData key `syncbox_period_holds`
+(deleted once at late init) and the fake runtime's note that the periods
+read the project's location (its `GetProjectProperty` stays). The new
+module `syncbox/levels.lua` keeps one record per box for the session's
+write (3.1, 9.2).
 
 ## 5. Offers, area and name (agent C)
 

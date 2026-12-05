@@ -15,6 +15,15 @@ wired input (the cure), and the owner reversed "never switch back"
 9). The rows and rules that contract changes keep their text and carry a
 dated note.
 
+**Amended 2026-12-04 (#603).** The time-of-day periods are removed
+([`syncbox-levels-design.md`](syncbox-levels-design.md) LD1 to LD3): no
+period boundary, no `per.fill` and no hold remain, so what this contract
+says of them (3.1's period boundary, 3.3's confirm row, 3.6, 6.2's
+`rearmed` and `released`, 7.6, S13, K15, K20, K28, K44) is history, with a
+dated note where it is written out. The session's levels are written once
+per room session, after the first Control4 start lands, and never by a
+resume (that contract's LC7).
+
 It builds on the 2.0 design ([`hdmi-sync-design.md`](hdmi-sync-design.md) 5.2
 to 5.8, O1 to O18), the contracts ([`hdmi-sync-contracts.md`](hdmi-sync-contracts.md)
 C1 to C5), the stage contracts for routing and for programming
@@ -550,7 +559,13 @@ needed.
   guard, which treats it as in section 10 and never sends `STOP_AREA`.
 - **Period fields.** `per.fill` fills follow-owned starts only
   (`follow.owns` accepts string tags; a guard tag is a table); the contract
-  adds a spec for it.
+  adds a spec for it. **Superseded 2026-12-04** (#603,
+  [`syncbox-levels-design.md`](syncbox-levels-design.md) 2.1, 3.5): `per.fill`
+  is gone with the periods. The resume still carries no intensity or
+  brightness, and a resume never writes the session's levels again (LC7):
+  the house box kept each mode's intensity across its own restart of a
+  sync after a resync (LF8, house #598), and across the guard's resume it
+  is [assumed] until that contract's LM3.
 - **Attribution.** `written` and `landed` ignore guard-tagged writes: a
   guard write neither clears nor arms; the read that shows syncing moves
   the guard to ARMED.
@@ -788,6 +803,9 @@ notify(what, a, b):
   "interruption", kind   -> programming:interruption(kind); kind is "interrupted",
                             "resumed", "given_up" or "released"
   "rearmed"              -> per.boundary(the current period, nil, "resume")
+                            (removed 2026-12-04, #603, syncbox-levels-design.md
+                            2.1: the driver's branch for it goes, since no
+                            period is left to apply)
   "say", text, attention -> Last Action; an attention text is kept in
                             g:status().attention and ends Status (V11)
 
@@ -803,6 +821,8 @@ p:interruption(kind)    -- "interrupted": variable SYNC_INTERRUPTED "1", then ev
                         --             SYNC_INTERRUPTED was 1 (7.2)
                         -- "released": variable "0", no event; when SYNC_ACTIVE then
                         --             reads 0, the periods' holds are released
+                        --             (no holds since #603, 2026-12-04: nothing is
+                        --             released, syncbox-levels-design.md 2.1)
 programming.EVENTS.SYNC_INTERRUPTED = 13, SYNC_RESUMED = 14, SYNC_RESUME_GIVEN_UP = 15
 programming.VARIABLES: { name = "SYNC_INTERRUPTED", type = "BOOL", default = "0",
                          volatile = true }   -- added last, never in _save
@@ -988,11 +1008,19 @@ every resync darkens or changes the lamps for its duration.
   1 (the honest stop of SUSPENDED), and `p:interruption("released")` releases
   the holds when the guard releases with sync off. `per.av_settings` reads
   the view, so a same-input `SET_INPUT` during a hold does not release a
-  hold on the raw passthrough reading.
+  hold on the raw passthrough reading. **Superseded 2026-12-04** (#603,
+  [`syncbox-levels-design.md`](syncbox-levels-design.md) 2.1, 3.5): there
+  are no holds and no `per.av_settings`; `programming:_after` and
+  `p:interruption("released")` release nothing. A level a person set stays
+  for the room session whatever the guard does, since the session's levels
+  are written once and never by a resume (LC7, LC10).
 - **A boundary during a pause** is not lost. `per.boundary` returns while the
   raw model does not sync (V10), so when the guard returns to ARMED
   (`notify("rearmed")`) the driver applies the current period unless a hold
-  is set.
+  is set. **Superseded 2026-12-04** (#603,
+  [`syncbox-levels-design.md`](syncbox-levels-design.md) LD1, 2.1): there
+  is no boundary to lose, and the driver does nothing at
+  `notify("rearmed")`.
 - **No proxy notification.** The guard sends no `INPUT_OUTPUT_CHANGED`,
   `ON` or `OFF`; Director's route is never touched.
 
@@ -1092,7 +1120,7 @@ research of 2026-12-03.
 | S10 | `linkAutoSync` starts a sync Control4 means off | no intent | offered, outside this contract (17); not guarded. **Decided 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD10, 4.9, 8.4, R3): the box's auto-sync is turned off by the driver, and a sync whose last Control4 word is not a start, while Control4's plan says off or Do not sync, is stopped once per link (the seat module, not the guard) | auto-stop (the guard; the seat module's plan stop is the owner's decision) |
 | S11 | The box resumes by itself | back to syncing | auto: adopt, no start sent | race the box |
 | S12 | The box switched input itself (I1) | the box's input is not the intent's, at any read | none: release `input_changed`; report. **Superseded 2026-12-04** in its "switch back" (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD8, 8.2): reversed by the owner (AQ3). The guard still releases `input_changed`; during a session the seat module then puts Control4's input back at once, whatever the other input holds, and calls `guard:adopt("input_fix")`, or starts the route again when the move ended the sync; one Last Action line replaces the guard's | resume on the wrong input; switch back (the guard; since #602 the seat module does, AQ3); let the intent's input follow the box |
-| S13 | A period boundary during the pause | | auto: applied after the resume, unless held | overwrite a hand hold |
+| S13 | A period boundary during the pause | | auto: applied after the resume, unless held. **Superseded 2026-12-04** (#603, [`syncbox-levels-design.md`](syncbox-levels-design.md) LD1, LC7, LC10): no period boundary exists; nothing is applied after a resume, and a level a person set stays for the room session | overwrite a hand hold |
 | S14 | Hue's end state at each stop (E13) | not ours | none | write it |
 | S15 | The box unreachable past five minutes | the poller's offline rule | release `offline` | resume on return without the identity check |
 | S16 | The box's token revoked in the Hue app (SB87, 401 or 403) | the poller's refusal | click: release `refused`; pair again | resume with a refused token |
@@ -1183,12 +1211,12 @@ Each case names what must happen.
 | K12 | A peer box syncs the area | `busy`: waits; `other_app` after 12 s; Last Action |
 | K13 | The box heals itself (SB127 `fires`) | zero guard PUTs; Sync Resumed once; probation starts |
 | K14 | A Director restart while syncing | second output and behind a receiver adopt the intent from the first read with both known and send nothing; in line it is not adopted and the row says so |
-| K15 | A hand-set intensity hold, a resync | the hold survives; the PUT has no period fields (`per.fill` ignores a guard tag); `_after` skips the release while `SYNC_INTERRUPTED` is 1 |
+| K15 | A hand-set intensity hold, a resync | the hold survives; the PUT has no period fields (`per.fill` ignores a guard tag); `_after` skips the release while `SYNC_INTERRUPTED` is 1. **Amended 2026-12-04** (#603, [`syncbox-levels-design.md`](syncbox-levels-design.md) 9.4): no hold and no `per.fill`; the resume's PUT carries no intensity or brightness, and nothing writes the session's levels again after it (LC7); the period assertions leave the driver spec |
 | K16 | Toggle (the Hue Sync button) while HOLDING | stops; no `syncActive=true` follows |
 | K17 | An output-only flap (in line); on a second output, SB129 | HOLDING and a resume; the second output resumes on the input alone |
 | K18 | Music route; video not supported | resume as music by audio; unsupported content waits and resumes when supported |
 | K19 | A write that reverts inside `CONFIRM_MS` with evidence | a failed try; Sync Resumed does not fire |
-| K20 | A period boundary during the pause | applied after the resume unless held |
+| K20 | A period boundary during the pause | applied after the resume unless held. **Withdrawn 2026-12-04** (#603, [`syncbox-levels-design.md`](syncbox-levels-design.md) LD1, 9.4): no boundary exists; its assertions leave the driver spec |
 | K21 | The property "Leave it" | today's behaviour exactly, including `syncbox_driver_spec.lua`'s Last Action check. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) N5): with the box's auto-sync off, a resync under `Leave it` ends the sync and nothing resumes it |
 | K22 | Power save in the hold | released, no wake |
 | K23 | The box switched input itself | released, no switch back. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD8, 8.2): no switch back by the guard; during a session the seat module puts the input back and the guard adopts it (`input_fix`) |
@@ -1196,7 +1224,7 @@ Each case names what must happen.
 | K25 | Lint: the one raw-queue path | the source scan and the raw-queue double of 3.1 |
 | K26 | `poller:hurry` | 2 s armed, 1 s holding, never under 1 s, ignored in power save, hint gap 1 s |
 | K27 | `state.lua` fields | absent on an older level (HSB3, API level 7) read nil without an error; `contentSpecs` parsing |
-| K28 | `tko.set` and the guard tag | no take-over on code 16; `per.fill` ignores it |
+| K28 | `tko.set` and the guard tag | no take-over on code 16; `per.fill` ignores it. **Amended 2026-12-04** (#603, [`syncbox-levels-design.md`](syncbox-levels-design.md) 2.1): `per.fill` is gone; the take-over half stands |
 | K29 | Order of effects | variables set before events; `SYNC_INTERRUPTED` before Sync Interrupted; nothing at start |
 | K30 | A person's stop inside `CONFIRM_MS` with the link steady | released `probation`; no PUT; Sync Resumed does not fire |
 | K31 | A start that lands through a take-over (`tko.retry`) | the guard arms through the callback wrapper; a later resync is resumed |
@@ -1212,7 +1240,7 @@ Each case names what must happen.
 | K41 | `HOLD_MS`, `WAIT_MS`, `GIVE_UP_MS`, `BUSY_RELEASE_MS` and `UNKNOWN_MS` fire with no read | the view goes honest, `programming:observe` runs, the icon and rows update |
 | K42 | `p:hurry` through failures | HOLDING keeps the hurried cadence after three failed reads, for at most `HOLD_MS`; the slow cadence returns after |
 | K43 | A second try while one guard write is pending | none: identical writes do not conflict in the queue, so `resuming` gates it; the delay counts from the callback |
-| K44 | A start whose period field the box rounds | armed from the read that shows syncing |
+| K44 | A start whose period field the box rounds | armed from the read that shows syncing. **Amended 2026-12-04** (#603, [`syncbox-levels-design.md`](syncbox-levels-design.md) 2.1, 3.2, 3.8, section 8): no start carries a period field; the session's levels go in a write of their own after the start lands, tagged `levels`, a driver kind the guard ignores. Arming from the read that shows syncing (3.1 item 1) stays for a start that also carries a level, which after #603 only Apply Sync Settings with Start and a level does |
 | K45 | The TV's power-cycle puts the box in power save | released `power`, no wake |
 | K46 | `follow.differs` skips a start plan | `adopt`: a sync started on the plan's source is kept; on another source it is not |
 | K47 | A nil `bridge.state`, nil output status or nil specs; empty specs | nil passes the gates; "no signal" blocks gate 3 |

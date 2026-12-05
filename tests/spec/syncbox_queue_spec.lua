@@ -3,11 +3,15 @@
 -- burst merged to its latest values, one PUT at a time with the fields the
 -- box applies in its own order (docs/syncbox-behaviour.md SB55), a write
 -- answered only when a read after its PUT shows it, 4 tries 2 s apart, code
--- 16 reported busy and not retried. The first part drives the queue with a
--- stand-in client and poller on the fake clock (tests/helpers/fake_c4.lua,
--- c4.advance); the last part runs it with the real client and poller
--- against the Lua fake box (tests/helpers/fake_syncbox.lua). Placeholders
--- only: box 10.0.2.150, id 0A1B2C3D4E5F, token TEST-TOKEN-NOT-REAL.
+-- 16 reported busy and not retried. #603 (docs/syncbox-levels-design.md 3.3,
+-- 3.6, 9.2) adds the mode objects video, game and music ({ intensity } only)
+-- and opts.once, the session's levels write that ends at the first read
+-- after its 2xx and never rides a later PUT. The first part drives the queue
+-- with a stand-in client and poller on the fake clock
+-- (tests/helpers/fake_c4.lua, c4.advance); the last part runs it with the
+-- real client and poller against the Lua fake box
+-- (tests/helpers/fake_syncbox.lua). Placeholders only: box 10.0.2.150, id
+-- 0A1B2C3D4E5F, token TEST-TOKEN-NOT-REAL.
 
 if not package.path:find("src/hue_syncbox/?.lua", 1, true) then
 	package.path = "src/hue_syncbox/?.lua;" .. package.path
@@ -85,6 +89,26 @@ describe("syncbox/queue.lua (#557)", function()
 		for _, d in ipairs(done) do out[#out + 1] = tostring(d.tag) .. ":" .. (d.ok and "ok" or tostring(d.why)) end
 		return out
 	end
+
+	-- The same, a table tag named by its kind and part ("levels.brightness").
+	local function names()
+		local out = {}
+		for _, d in ipairs(done) do
+			local t = d.tag
+			local name = type(t) == "table" and (tostring(t.kind) .. (t.part and ("." .. t.part) or "")) or tostring(t)
+			out[#out + 1] = name .. ":" .. (d.ok and "ok" or tostring(d.why))
+		end
+		return out
+	end
+
+	-- The session's levels write (#603, docs/syncbox-levels-design.md 3.3): two entries, both once.
+	local LB = { kind = "levels", part = "brightness" }
+	local LI = { kind = "levels", part = "intensity" }
+	local ONCE = { once = true }
+	local function full()
+		return { video = { intensity = "intense" }, game = { intensity = "intense" }, music = { intensity = "intense" } }
+	end
+	local ALL_INTENSE = { video = "intense", game = "intense", music = "intense" }
 
 	local function gaps()
 		local out = {}
@@ -742,6 +766,356 @@ describe("syncbox/queue.lua (#557)", function()
 		end)
 	end)
 
+	-- #603 (docs/syncbox-levels-design.md 3.3, 9.2): a sync mode's own object, which sets that mode's
+	-- intensity whether it is current or not and changes no mode (SB47, LF4).
+	describe("the mode objects video, game and music (#603)", function()
+		it("takes each only as { intensity } with a known level, and refuses anything else whole", function()
+			for _, bad in ipairs({
+				{ video = "intense" }, { video = {} }, { video = { intensity = "loud" } }, { video = { intensity = 3 } },
+				{ game = { intensity = "high", backgroundLighting = true } }, { music = { palette = "neutral" } },
+				{ music = { intensity = "high" }, colour = 1 }, { passthrough = { intensity = "high" } },
+				{ powersave = { intensity = "high" } }, { video = { intensity = "high" }, brightness = 201 },
+			}) do
+				local ok, why = q:set(bad, "bad")
+				assert.is_false(ok)
+				assert.is_string(why)
+			end
+			assert.is_true(logged("refused video={intensity=loud}"), "the log names the object, not a table address")
+			assert.equal(0, q:pending())
+			c4.advance(1000)
+			assert.equal(0, #client.puts)
+			assert.is_true(q:set({ game = { intensity = "subtle" } }, "fine"))
+			assert.equal(1, q:pending())
+		end)
+
+		it("keeps a copy: the caller's table changed afterwards changes nothing, nor does a change to target()'s",
+			function()
+				local mine = { intensity = "intense" }
+				q:set({ video = mine }, "levels")
+				mine.intensity = "subtle"
+				local t = q:target()
+				assert.same({ intensity = "intense" }, t.video)
+				t.video.intensity = "high"
+				assert.same({ video = { intensity = "intense" } }, q:target())
+				c4.advance(queue.COALESCE_MS)
+				assert.same({ video = { intensity = "intense" } }, client.puts[1].body)
+				assert.is_false(rawequal(mine, client.puts[1].body.video))
+			end)
+
+		it("compares them by content: the same level stands beside, another one supersedes, other modes never",
+			function()
+				q:set({ video = { intensity = "intense" } }, "a")
+				q:set({ video = { intensity = "intense" } }, "b")
+				q:set({ game = { intensity = "subtle" } }, "c")
+				q:set({ intensity = "high" }, "bare")
+				assert.same({}, ended(), "a bare intensity shares no key with a mode object")
+				q:set({ video = { intensity = "high" } }, "d")
+				assert.same({ "a:superseded", "b:superseded" }, ended())
+				c4.advance(queue.COALESCE_MS)
+				assert.same({ video = { intensity = "high" }, game = { intensity = "subtle" }, intensity = "high" },
+					client.puts[1].body)
+			end)
+
+		it("places them at their slot of queue.ORDER and logs each as mode.intensity=level", function()
+			local body, parts = queue.body_of({ brightness = 200, music = { intensity = "intense" },
+				video = { intensity = "intense" }, game = { intensity = "intense" } })
+			assert.same({ video = { intensity = "intense" }, game = { intensity = "intense" },
+				music = { intensity = "intense" }, brightness = 200 }, body)
+			assert.same({ "video.intensity=intense", "game.intensity=intense", "music.intensity=intense", "brightness=200" },
+				parts)
+			body, parts = queue.body_of({ hdmiActive = true, mode = "game", syncActive = true, intensity = "subtle",
+				music = { intensity = "high" }, video = { intensity = "moderate" }, brightness = 150 })
+			assert.same({ "hdmiActive=true", "mode=game", "syncActive=true", "video.intensity=moderate",
+				"game.intensity=subtle", "music.intensity=high", "brightness=150" }, parts)
+			assert.is_nil(body.intensity)
+			assert.same({ intensity = "subtle" }, body.game)
+			-- A bare intensity, no sync mode named: on its own after the mode objects.
+			body, parts = queue.body_of({ intensity = "high", game = { intensity = "intense" } })
+			assert.same({ game = { intensity = "intense" }, intensity = "high" }, body)
+			assert.same({ "game.intensity=intense", "intensity=high" }, parts)
+			q:set({ brightness = 200 }, LB, nil, ONCE)
+			q:set(full(), LI, nil, ONCE)
+			c4.advance(queue.COALESCE_MS)
+			assert.same({ video = { intensity = "intense" }, game = { intensity = "intense" },
+				music = { intensity = "intense" }, brightness = 200 }, client.puts[1].body)
+			assert.is_true(logged("PUT /execution video.intensity=intense, game.intensity=intense, "
+				.. "music.intensity=intense, brightness=200"))
+		end)
+
+		it("puts an intensity sent with its sync mode into that mode's object, over a waiting one of the same mode",
+			function()
+				local body, parts = queue.body_of({ mode = "video", intensity = "high", video = { intensity = "intense" },
+					game = { intensity = "intense" } })
+				assert.same({ mode = "video", video = { intensity = "high" }, game = { intensity = "intense" } }, body)
+				assert.same({ "mode=video", "video.intensity=high", "game.intensity=intense" }, parts)
+				-- In the queue: the session's levels wait, then Control4's mode with an intensity (LC13).
+				q:set(full(), LI, nil, ONCE)
+				q:set({ mode = "video", syncActive = true, intensity = "high" }, "apply")
+				assert.same({}, ended())
+				c4.advance(queue.COALESCE_MS)
+				assert.equal(1, #client.puts)
+				assert.same({ mode = "video", syncActive = true, video = { intensity = "high" },
+					game = { intensity = "intense" }, music = { intensity = "intense" } }, client.puts[1].body)
+				client:ok()
+				q:observe(model({ mode = "video", syncing = true, intensity = "high",
+					intensities = { video = "high", game = "intense", music = "intense" } }))
+				assert.same({ "levels.intensity:overridden", "apply:ok" }, names())
+			end)
+
+		it("keeps a bare intensity and the mode objects in one PUT: the box applies the bare one after (SB55)",
+			function()
+				q:set({ brightness = 200 }, LB, nil, ONCE)
+				q:set(full(), LI, nil, ONCE)
+				q:set({ intensity = "high" }, "c4")
+				c4.advance(queue.COALESCE_MS)
+				assert.equal(1, #client.puts)
+				assert.same({ video = { intensity = "intense" }, game = { intensity = "intense" },
+					music = { intensity = "intense" }, intensity = "high", brightness = 200 }, client.puts[1].body)
+				client:ok()
+				q:observe(model({ mode = "video", syncing = true, intensity = "high", brightness = 200,
+					intensities = { video = "high", game = "intense", music = "intense" } }))
+				assert.same({ "levels.brightness:ok", "levels.intensity:overridden", "c4:ok" }, names())
+				c4.advance(30000)
+				assert.equal(1, #client.puts)
+			end)
+
+		it("is shown by model.intensities, mode by mode, whatever the current mode", function()
+			q:set({ game = { intensity = "subtle" }, music = { intensity = "high" } }, "two")
+			c4.advance(queue.COALESCE_MS)
+			client:ok()
+			q:observe(model({ intensity = "subtle" }))
+			q:observe(model({ intensities = { game = "subtle" } }))
+			q:observe(model({ intensities = { game = "subtle", music = "unknown" } }))
+			assert.same({}, ended(), "no intensities, one mode missing, a level not known: not shown")
+			q:observe(model({ mode = "video", intensity = "high",
+				intensities = { video = "high", game = "subtle", music = "high" } }))
+			assert.same({ "two:ok" }, ended())
+		end)
+	end)
+
+	-- #603 (docs/syncbox-levels-design.md 3.6, 9.2): a write sent once. After the box's 2xx it rides no
+	-- later PUT and ends at the first read: ok when the read shows it, else queue.OVERRIDDEN.
+	describe("opts.once (#603)", function()
+		it("ends ok at the first read after its 2xx that shows it, and a read before the answer says nothing",
+			function()
+				q:set({ brightness = 200 }, LB, nil, ONCE)
+				c4.advance(queue.COALESCE_MS)
+				q:observe(model({ brightness = 200 }))
+				assert.same({}, names(), "a read before the answer says nothing about the PUT")
+				client:ok()
+				assert.equal(1, #poller.soons, "a read asked for, as for every write")
+				assert.is_false(q:idle())
+				q:observe(model({ brightness = 200 }))
+				assert.same({ "levels.brightness:ok" }, names())
+				assert.is_true(q:idle())
+				c4.advance(30000)
+				assert.equal(1, #client.puts)
+				assert.equal(0, #c4.active_timers())
+			end)
+
+		it("ends overridden at the first read after its 2xx that shows another value, and is never sent again",
+			function()
+				client.auto = function() return { true, 200, {} } end
+				q:set({ brightness = 200 }, LB, nil, ONCE)
+				q:set(full(), LI, nil, ONCE)
+				c4.advance(queue.COALESCE_MS + 1000)
+				local read = model({ brightness = 150, intensities = { video = "intense", game = "intense", music = "subtle" } })
+				q:observe(read)
+				assert.same({ "levels.brightness:overridden", "levels.intensity:overridden" }, names())
+				assert.equal("overridden", queue.OVERRIDDEN)
+				assert.equal(queue.OVERRIDDEN, done[1].why)
+				assert.is_false(done[1].ok)
+				assert.equal(read, done[1].model)
+				assert.is_true(q:idle())
+				c4.advance(30000)
+				assert.equal(1, #client.puts)
+			end)
+
+		it("rides no later PUT once the box took it, stays in target() and still ends at the first read", function()
+			q:set({ brightness = 200 }, LB, nil, ONCE)
+			c4.advance(queue.COALESCE_MS)
+			client:ok()
+			q:set({ hdmiSource = "input2" }, "input")
+			c4.advance(queue.COALESCE_MS)
+			assert.equal(2, #client.puts)
+			assert.same({ hdmiSource = "input2" }, client.puts[2].body)
+			assert.same({ brightness = 200, hdmiSource = "input2" }, q:target(), "still in the target until its read")
+			client:ok()
+			q:observe(model({ input = 2, brightness = 200 }))
+			assert.same({ "levels.brightness:ok", "input:ok" }, names())
+		end)
+
+		it("is sent again, as every write, while the box gives no answer (no status, a 5xx)", function()
+			local answers = { { false, nil, nil, TIMEOUT }, { false, 503, nil, "HTTP 503" }, { true, 200, {} } }
+			client.auto = function() return answers[#client.puts] end
+			q:set({ brightness = 200 }, LB, nil, ONCE)
+			c4.advance(queue.COALESCE_MS)
+			q:observe(model({ brightness = 100 }))
+			assert.same({}, names(), "no 2xx yet: a read that does not show it does not end it")
+			c4.advance(2 * queue.RETRY_MS)
+			assert.equal(3, #client.puts)
+			for i, put in ipairs(client.puts) do
+				assert.same({ brightness = 200 }, put.body, "PUT " .. i)
+			end
+			assert.same({ 2000, 2000 }, gaps())
+			c4.advance(1000)
+			q:observe(model({ brightness = 200 }))
+			assert.same({ "levels.brightness:ok" }, names())
+			c4.advance(30000)
+			assert.equal(3, #client.puts)
+		end)
+
+		it("ends 'not landed' after TRIES checks when the box took it and no read came, never sending it again",
+			function()
+				client.auto = function() return { true, 200, {} } end
+				q:set({ brightness = 200 }, LB, nil, ONCE)
+				c4.advance(queue.COALESCE_MS)
+				c4.advance(queue.TRIES * (queue.RETRY_MS + queue.READ_WAIT_MS) - 1)
+				assert.same({}, names())
+				c4.advance(1)
+				assert.same({ "levels.brightness:not landed" }, names())
+				assert.is_nil(done[1].detail, "the box answered")
+				assert.equal(1, #client.puts, "never sent again")
+				assert.equal(0, #c4.active_timers())
+				assert.is_true(q:idle())
+			end)
+
+		it("counts its misses at the checks of the PUTs after it, and is in none of them", function()
+			client.auto = function() return { true, 200, {} } end
+			q:set({ brightness = 200 }, LB, nil, ONCE)
+			c4.advance(queue.COALESCE_MS)
+			q:set({ hdmiSource = "input3" }, "input")
+			c4.advance(queue.COALESCE_MS)
+			for _ = 1, 40 do
+				c4.advance(500) -- no read ever comes
+			end
+			assert.equal(1 + queue.TRIES, #client.puts, "the input's TRIES tries after the levels' one")
+			for i = 2, #client.puts do
+				assert.same({ hdmiSource = "input3" }, client.puts[i].body, "PUT " .. i)
+			end
+			assert.same({ "levels.brightness:not landed", "input:not landed" }, names())
+		end)
+
+		it("keeps its checks when a later PUT is refused and nothing else is left to send", function()
+			client.auto = function(call)
+				if call.body.brightness then return { true, 200, {} } end
+				return { false, 400, { code = 15, message = "Invalid Value" }, "HTTP 400, box error 15: Invalid Value" }
+			end
+			q:set({ brightness = 200 }, LB, nil, ONCE)
+			c4.advance(queue.COALESCE_MS)
+			q:set({ hdmiSource = "input4" }, "input")
+			c4.advance(queue.COALESCE_MS)
+			assert.same({ "input:refused" }, names())
+			c4.advance(queue.TRIES * (queue.RETRY_MS + queue.READ_WAIT_MS) - 1)
+			assert.same({ "input:refused" }, names())
+			c4.advance(1)
+			assert.same({ "input:refused", "levels.brightness:not landed" }, names())
+			assert.equal(2, #client.puts)
+			assert.equal(0, #c4.active_timers())
+		end)
+
+		it("is superseded by a later write of the same field, before it goes or before its read (latest wins, LC13)",
+			function()
+				q:set({ brightness = 200 }, LB, nil, ONCE)
+				q:set(full(), LI, nil, ONCE)
+				q:set({ brightness = 150 }, "c4")
+				assert.same({ "levels.brightness:superseded" }, names())
+				c4.advance(queue.COALESCE_MS)
+				assert.same({ video = { intensity = "intense" }, game = { intensity = "intense" },
+					music = { intensity = "intense" }, brightness = 150 }, client.puts[1].body)
+				client:ok()
+				q:observe(model({ brightness = 150, intensities = ALL_INTENSE }))
+				-- Taken by the box, then Control4's game intensity before the read.
+				done = {}
+				q:set(full(), LI, nil, ONCE)
+				c4.advance(queue.COALESCE_MS)
+				client:ok()
+				q:set({ game = { intensity = "high" } }, "c4 game")
+				assert.same({ "levels.intensity:superseded" }, names())
+				c4.advance(queue.COALESCE_MS)
+				assert.same({ game = { intensity = "high" } }, client.puts[3].body)
+			end)
+
+		it("ends refused when the box refuses the PUT (code 13 or 15), and is not sent again", function()
+			client.auto = function()
+				return { false, 400, { code = 13, message = "Invalid Key" }, "HTTP 400, box error 13: Invalid Key" }
+			end
+			q:set({ brightness = 200 }, LB, nil, ONCE)
+			q:set(full(), LI, nil, ONCE)
+			c4.advance(queue.COALESCE_MS)
+			assert.same({ "levels.brightness:refused", "levels.intensity:refused" }, names())
+			assert.equal("HTTP 400, box error 13: Invalid Key", done[1].detail)
+			c4.advance(30000)
+			assert.equal(1, #client.puts)
+		end)
+
+		it("ends with cancel_kind('levels'), waiting or taken, nothing else, and nothing more is sent", function()
+			q:set({ brightness = 200 }, LB, nil, ONCE)
+			q:set(full(), LI, nil, ONCE)
+			q:set({ hdmiSource = "input2" }, "input")
+			assert.equal(2, q:cancel_kind("levels", "cancelled"))
+			assert.same({ "levels.brightness:cancelled", "levels.intensity:cancelled" }, names())
+			c4.advance(queue.COALESCE_MS)
+			assert.same({ hdmiSource = "input2" }, client.puts[1].body)
+			client:ok()
+			q:observe(model({ input = 2 }))
+			done = {}
+			-- Taken by the box and waiting for its read.
+			q:set({ brightness = 200 }, LB, nil, ONCE)
+			c4.advance(queue.COALESCE_MS)
+			client:ok()
+			assert.equal(1, q:cancel_kind("levels", "cancelled"))
+			assert.same({ "levels.brightness:cancelled" }, names())
+			assert.is_true(q:idle())
+			c4.advance(30000)
+			assert.equal(2, #client.puts)
+			assert.equal(0, #c4.active_timers())
+		end)
+
+		it("stays in target() until it ends, and the queue is not idle meanwhile", function()
+			q:set({ brightness = 200 }, LB, nil, ONCE)
+			q:set(full(), LI, nil, ONCE)
+			local all = { brightness = 200, video = { intensity = "intense" }, game = { intensity = "intense" },
+				music = { intensity = "intense" } }
+			assert.same(all, q:target())
+			c4.advance(queue.COALESCE_MS)
+			assert.same(all, q:target(), "out")
+			client:ok()
+			assert.same(all, q:target(), "taken, not yet read")
+			assert.is_false(q:idle())
+			q:observe(model({ brightness = 200, intensities = ALL_INTENSE }))
+			assert.same({ "levels.brightness:ok", "levels.intensity:ok" }, names())
+			assert.same({}, q:target())
+			assert.is_true(q:idle())
+		end)
+
+		it("takes once only when it is true: anything else is an ordinary write, sent again after a read", function()
+			client.auto = function() return { true, 200, {} } end
+			q:set({ brightness = 200 }, "b", nil, { once = 1 })
+			c4.advance(queue.COALESCE_MS + 1000)
+			q:observe(model({ brightness = 150 }))
+			assert.same({}, ended())
+			c4.advance(1000)
+			assert.equal(2, #client.puts)
+			assert.same({ brightness = 200 }, client.puts[2].body)
+		end)
+
+		it("goes alone and ends at its read when it is both alone and once", function()
+			q:set({ hdmiSource = "input2" }, "input")
+			q:set({ brightness = 200 }, LB, nil, { once = true, alone = true })
+			c4.advance(queue.COALESCE_MS)
+			assert.same({ brightness = 200 }, client.puts[1].body)
+			client:ok()
+			c4.advance(queue.COALESCE_MS)
+			assert.equal(1, #client.puts, "held until the first read after its answer")
+			q:observe(model({ brightness = 120 }))
+			assert.same({ "levels.brightness:overridden" }, names())
+			assert.is_false(q:held())
+			c4.advance(queue.COALESCE_MS)
+			assert.same({ hdmiSource = "input2" }, client.puts[2].body)
+		end)
+	end)
+
 	describe("against the Lua fake box (the real client and poller)", function()
 		local clientmod, pollermod, h, c, p
 
@@ -853,6 +1227,45 @@ describe("syncbox/queue.lua (#557)", function()
 			assert.is_true(done[1].ok and done[2].ok)
 			assert.equal("game", h:value("execution.mode"))
 		end)
+
+		it("#603: one PUT sets all three modes' intensity and the brightness, no mode changed (SB47, LM1)", function()
+			rig()
+			q:set({ brightness = 200 }, LB, nil, ONCE)
+			q:set(full(), LI, nil, ONCE)
+			c4.advance(queue.COALESCE_MS)
+			local puts = h:requests_of("PUT", "/api/v1/execution")
+			assert.equal(1, #puts)
+			assert.same({ video = { intensity = "intense" }, game = { intensity = "intense" },
+				music = { intensity = "intense" }, brightness = 200 }, puts[1].json)
+			assert.equal(200, puts[1].status)
+			c4.advance(1000) -- the read the queue asked for
+			assert.same({ "levels.brightness:ok", "levels.intensity:ok" }, names())
+			for _, mode in ipairs({ "video", "game", "music" }) do
+				assert.equal("intense", h:value("execution." .. mode .. ".intensity"), mode)
+			end
+			assert.equal(200, h:value("execution.brightness"))
+			assert.equal("video", h:value("execution.mode"), "no mode changed")
+			assert.is_true(h:value("execution.syncActive"))
+			assert.same(ALL_INTENSE, p:last_model().intensities)
+			c4.advance(30000)
+			assert.equal(1, #h:requests_of("PUT", "/api/v1/execution"))
+		end)
+
+		it("#603: Control4's intensity in the same PUT wins on the current mode (SB55); the levels' part is overridden",
+			function()
+				rig()
+				q:set({ brightness = 200 }, LB, nil, ONCE)
+				q:set(full(), LI, nil, ONCE)
+				q:set({ intensity = "moderate" }, "c4")
+				c4.advance(queue.COALESCE_MS + 1000)
+				assert.same({ "levels.brightness:ok", "levels.intensity:overridden", "c4:ok" }, names())
+				assert.equal("moderate", h:value("execution.video.intensity"), "the current mode: Control4's")
+				assert.equal("intense", h:value("execution.game.intensity"))
+				assert.equal("intense", h:value("execution.music.intensity"))
+				c4.advance(30000)
+				assert.equal(1, #h:requests_of("PUT", "/api/v1/execution"), "the levels never go again")
+				assert.equal("moderate", h:value("execution.video.intensity"))
+			end)
 
 		it("tries a PUT lost on the way again, and it lands", function()
 			rig()

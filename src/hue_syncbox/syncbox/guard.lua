@@ -32,8 +32,8 @@
 --
 -- #602 (docs/syncbox-awake-design.md section 9, 7.5, 7.6, 16.2) adds:
 --   - The tags of the driver's execution writes, kinds keep_awake, cure, reseat, input_fix and
---     plan_stop, are ignored by written, landed and refused, as the guard's own are; their
---     origin is "driver" (7.5).
+--     plan_stop, and since #603 levels (docs/syncbox-levels-design.md 3.8), are ignored by
+--     written, landed and refused, as the guard's own are; their origin is "driver" (7.5).
 --   - picture_seen and synced_at (section 9): rung 4's input-link clause counts only once the
 --     sync has had a picture (the selected input read linked, or the picture's fields: specs
 --     that are not "no signal" with videoSyncSupported true, AF5), or while the sync is younger
@@ -90,7 +90,8 @@
 --   queue's; target() -> the queue's pending fields; takeover() -> true while a
 --   take-over asks or waits; hurry(ms or nil, through_failures) -> poller:hurry;
 --   notify(what, a, b): "keeping", flag | "view" | "interruption", kind |
---   "rearmed" | "say", text, attention. Notifications are collected while an
+--   "rearmed" (a resume landed; since #603 the driver acts on it no more) |
+--   "say", text, attention. Notifications are collected while an
 --   entry point runs and delivered after it, in the order they happened,
 --   "keeping" and "view" last, so a callee that writes again finds the guard
 --   consistent. Every dependency is called under pcall: a guard error logs and
@@ -162,8 +163,11 @@ guard.CONSTANTS = {
 }
 
 -- The driver's own execution writes (#602 7.5): ignored by written, landed and refused, as the
--- guard's own are.
-local DRIVER_KINDS = { keep_awake = true, cure = true, reseat = true, input_fix = true, plan_stop = true }
+-- guard's own are. `levels` (#603, docs/syncbox-levels-design.md 3.8) is the room session's one
+-- brightness and intensity write, in two entries tagged { kind = "levels", part }.
+local DRIVER_KINDS = {
+	keep_awake = true, cure = true, reseat = true, input_fix = true, plan_stop = true, levels = true,
+}
 
 local SYNC_MODES = { video = true, game = true, music = true }
 
@@ -218,7 +222,7 @@ local function is_guard_tag(tag)
 end
 
 -- av's tags are tables, programming's `{ kind = "programming" }`, follow's strings
--- "follow:<what>[:<mode>]" (follow.TAG), the driver's own the kinds of DRIVER_KINDS (#602).
+-- "follow:<what>[:<mode>]" (follow.TAG), the driver's own the kinds of DRIVER_KINDS (#602, #603).
 local function origin_of(tag)
 	if type(tag) == "string" and tag:sub(1, 7) == "follow:" then
 		return "follow"
@@ -1859,8 +1863,9 @@ function G:_try_resume(model)
 	return self:_send_resume(model)
 end
 
--- The resume write (3.6): one shape, no period fields, no input, no hdmiActive, tagged so that
--- `written` and `landed` ignore it and tko.set never takes a code-16 refusal over.
+-- The resume write (3.6): one shape, { mode, syncActive = true }: no brightness or intensity (the
+-- box keeps each mode's own, #603 3.5), no input, no hdmiActive, tagged so that `written` and
+-- `landed` ignore it and tko.set never takes a code-16 refusal over.
 function G:_send_resume(model)
 	local intent = self.intent
 	local mode = is_sync_mode(intent.mode) and intent.mode or mode_of(model) or "video"

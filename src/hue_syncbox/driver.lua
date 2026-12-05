@@ -28,9 +28,7 @@
 -- C1.9) adds programming (syncbox/programming.lua: the commands, events,
 -- conditionals and variables, set from every read), the four UI Buttons
 -- (SELECT on 5002 to 5005 as programming's commands; Hue Sync's and Sync
--- Intensity's icons follow the box), the periods (syncbox/periods.lua: the
--- period's intensity and brightness at every sync start and at each
--- boundary while syncing, a manual change held), the offers
+-- Intensity's icons follow the box), the offers
 -- (syncbox/offers.lua: Sync Box Settings, Input Switching on Attention),
 -- the Entertainment Area (syncbox/areas.lua), the box's name both ways
 -- (syncbox/names.lua) and the take-over (O12): a sync start refused with
@@ -57,6 +55,13 @@
 -- 16.2): tko.set keeps Control4's last word and hands a write inside a cure
 -- to the seat, the views compose (the seat's over the guard's), and the
 -- bridge hears keeping through a cure.
+--
+-- #603 (docs/syncbox-levels-design.md, "L" below) removes stage 4's
+-- time-of-day periods: once per room session, when Control4's sync start
+-- lands, the box gets full brightness and intensity in every mode
+-- (syncbox/levels.lua, L 3), and a change from the Hue app, the box or
+-- programming stays until the room is off again. The driver wires it (L 9.3):
+-- the read, the landings, the off edges, the room's baselines, the resets.
 --
 -- The box's token never leaves syncbox/store.lua and syncbox/client.lua: no
 -- log line, row, Last Action or message here carries it (S2 §3.1), and the
@@ -105,7 +110,6 @@ local mod = {
 	follow = require("syncbox.follow"),
 	-- Stage 4 (#568, docs/hdmi-sync-stage4-design.md, "S4" below: §3 to §5).
 	programming = require("syncbox.programming"),
-	periods = require("syncbox.periods"),
 	offers = require("syncbox.offers"),
 	areas = require("syncbox.areas"),
 	names = require("syncbox.names"),
@@ -117,6 +121,8 @@ local mod = {
 	awake = require("syncbox.awake"),
 	seat = require("syncbox.seat"),
 	own = require("syncbox.own"),
+	-- #603 (L 3, 9.2): full sync levels once per room session.
+	levels = require("syncbox.levels"),
 }
 
 -- Dev builds only (#547, docs/fakebox-design.md §7): syncbox/devhooks.lua
@@ -207,8 +213,6 @@ local K = {
 	ICON_WORDS = { sync_on = "Hue Sync is on", sync_off = "Hue Sync is off",
 		intensity_subtle = "Sync intensity Subtle", intensity_moderate = "Sync intensity Moderate",
 		intensity_high = "Sync intensity High", intensity_intense = "Sync intensity Intense" },
-	-- The period rows (contracts C1.4; syncbox/periods.lua's PROPERTIES).
-	PERIODS = "Periods",
 	-- The take-over (O12): after the bridge's STOPPED the sync start goes
 	-- again at the first read that no longer shows the bridge busy, or this
 	-- long after at the latest; no STOPPED within TAKE_WAIT_MS ends it (the
@@ -315,7 +319,7 @@ local st = {
 	-- 2.0 beta 5 (#586)
 	keeping = nil,       -- the guard's keeping flag as it last said it (nil: no guard)
 	own_start = nil,     -- a Control4 sync start stands (no Control4 stop since): decision 1
-	av_view = nil,       -- Control4's view when the AV command being handled came (per.av_settings)
+	av_view = nil,       -- Control4's view when the AV command being handled came (views wait for it)
 	view_due = false,    -- the guard asked for its view while that command was handled
 }
 
@@ -329,8 +333,8 @@ local m = {}
 local route, fr, vis = {}, {}, {}
 
 -- Stage 4's parts (below, after the sources): programming and the buttons,
--- the take-over, the periods, the offers with the area and the name.
-local prg, tko, per, ofr = {}, {}, {}, {}
+-- the take-over, the offers with the area and the name.
+local prg, tko, ofr = {}, {}, {}
 
 -- The plumbing (common/device.lua) ---------------------------------------------------
 
@@ -1012,6 +1016,9 @@ dispatch.properties["Follow_Room"] = function(value)
 			tostring(why or "not in the list any more")))
 	end
 	fr.apply(true)
+	-- #603 (L 3.7, LC31): the dealer's pick arms the levels for its catch-up
+	-- start; that pick's own baseline changes nothing.
+	try(m.levels, "followed")
 	refresh_status()
 	local r = st.follow or {}
 	last_action(r.status or ("Follow Room: " .. value .. " (used behind a receiver and on a receiver's second "
@@ -1108,6 +1115,10 @@ function route.on_read(model)
 	-- modules above judged (A 5.2).
 	try(m.follow, "observe", model)
 	try(m.preflight, "observe", model)
+	-- #603 (L 3.2, 9.3 item 4): the last step that sees the read. A start
+	-- that landed above (av:confirm) or an adoption at the pre-flight's read
+	-- makes the session's levels due; they go here when the gates hold.
+	try(m.levels, "observe", model)
 	route.rest_awake_said(model)
 	route.set_idle()
 end
@@ -1206,6 +1217,8 @@ function route.room_baseline(state)
 	end
 	st.room_trouble = nil -- the room answers (W16 over)
 	route.saw(state)
+	-- #603 (L 3.7): the followed room's first state decides the levels' record.
+	try(m.levels, "baseline", type(state) == "table" and state.kind or "unknown")
 	call(m.follow, "baseline", state)
 	route.sources_row()
 	refresh_status()
@@ -1216,17 +1229,18 @@ function route.room_change(state, prev)
 		return
 	end
 	route.saw(state)
-	-- S4 §1.3: the room's new source ends a manual hold before the writes
-	-- it brings take the period's settings.
-	per.source_changed(state, prev)
 	call(m.follow, "changed", state, prev)
 	if route.wiring() == "behind_receiver" then
 		call(m.av, "room_changed", state, prev)
 	end
 	-- #602 (A 4.4, 4.6): the followed room's Room Off is keep-awake's (in
-	-- line Director's OFF says it, route.received).
-	if type(state) == "table" and state.kind == "off" and route.wiring() ~= "in_line" then
-		try(m.awake, "room_off")
+	-- line Director's OFF says it, route.received). #603 (L 3.4): the levels
+	-- hear it in every wiring and decide whether it ends the session.
+	if type(state) == "table" and state.kind == "off" then
+		if route.wiring() ~= "in_line" then
+			try(m.awake, "room_off")
+		end
+		try(m.levels, "room_off", "room")
 	end
 	route.sources_row()
 	route.set_idle()
@@ -1239,12 +1253,10 @@ function route.received(command, params)
 	if not m.av then
 		return
 	end
-	-- #586 (R 7.6, K50): the period's settings of a start this command
-	-- queues are judged against Control4's view as it was when the command
-	-- came, so a same-input SET_INPUT during a hold keeps a hand-set hold;
+	-- #586 (R 7.6, K50): Control4's view as it was when the command came;
 	-- the input write it queues first clears the guard's intent (R 3.1), and
 	-- the view that release makes is shown once the command has queued all
-	-- its writes (route.guard_notify).
+	-- its writes (route.guard_notify). Since #603 no start carries levels.
 	st.av_view, st.view_due = route.view(), false
 	local ok, err = pcall(m.av.received, m.av, command, params or {})
 	st.av_view = nil
@@ -1258,11 +1270,16 @@ function route.received(command, params)
 	if command == "BINDING_CHANGE_ACTION" then
 		call(m.follow, "refresh")
 		route.sources_row()
-	elseif (command == "SET_INPUT" or command == "SET_OUTPUT_INPUT") and route.wiring() == "behind_receiver" then
-		-- W20: once Director has set the rooms' paths.
-		arm("path_offer", K.PATH_OFFER_MS, route.path_offer)
+	elseif command == "ON" or command == "SET_INPUT" or command == "SET_OUTPUT_INPUT" then
+		-- #603 (L 3.1): the room on where Director's OFF is its off edge.
+		try(m.levels, "room_on", "director")
+		if command ~= "ON" and route.wiring() == "behind_receiver" then
+			-- W20: once Director has set the rooms' paths.
+			arm("path_offer", K.PATH_OFFER_MS, route.path_offer)
+		end
 	elseif command == "OFF" then
 		try(m.awake, "room_off") -- #602 A 4.4, 4.6: Control4's Room Off
+		try(m.levels, "room_off", "director") -- #603 L 3.4: an off edge where the wiring makes it one
 	end
 	route.set_idle()
 	refresh_status()
@@ -1307,9 +1324,11 @@ function route.forget()
 	call(m.av, "reset")
 	st.own_start, st.c4_word = nil, nil
 	route.guard_call("reset", "unpaired")
-	-- #602: keep-awake's and the seat's records of the box go with it.
+	-- #602: keep-awake's and the seat's records of the box go with it; #603
+	-- (L 3.7, LC32): the levels' record too.
 	try(m.seat, "reset", "forget")
 	try(m.awake, "reset", "forget")
+	try(m.levels, "reset", "forget")
 	st.wiring = nil
 	C4:PersistDeleteValue(K.WIRING_KEY)
 	fr.apply()
@@ -1556,7 +1575,7 @@ end
 -- and the conditionals; the driver hands it every read and every press.
 
 -- Made in OnDriverInit, where its eleven variables are added (C1.9); the parts
--- late init builds (the take-over's view of the queue, the periods, the
+-- late init builds (the take-over's view of the queue, the levels, the
 -- areas) are handed over as functions. PersistData without the encrypted
 -- flag (#547). Programming reads Control4's view of the box: while the
 -- Resume Guard holds a resync it shows the sync going on (#586, R 7.1), so
@@ -1565,8 +1584,9 @@ function prg.build()
 	m.programming = mod.programming.new({
 		queue = function() return m.tq end,
 		model_now = function() return route.view() end,
-		periods = function() return m.periods end,
-		period = per.settings,
+		-- #603 (L 4.2): a level command's write landed; the session's levels
+		-- leave that field (or that mode's intensity) out until Room Off.
+		claim = function(field, mode) try(m.levels, "claim", field, mode) end,
 		areas = ofr.programming_areas,
 		last_action = last_action,
 		changed = function() prg.icons() end,
@@ -1652,7 +1672,6 @@ function prg.on_read(model, before)
 	prg.ready(view)
 	prg.icons()
 	tko.on_read(model)
-	per.row()
 	ofr.on_read(model, before)
 end
 
@@ -1791,8 +1810,8 @@ end
 -- resume (tag kind "guard", R 3.6) passes none of these hooks, and a code
 -- 16 on it is never taken over: the guard hears it (section 10).
 --
--- #602 (A 7.5, 16.2): the driver's own five tag kinds (keep_awake, cure,
--- reseat, input_fix, plan_stop) pass none of these hooks: no take-over is
+-- #602 (A 7.5, 16.2): the driver's own tag kinds (keep_awake, cure, reseat,
+-- input_fix, plan_stop and, since #603, levels) pass none of these hooks: no take-over is
 -- cancelled for them or asked for them, and neither st.own_start nor
 -- Control4's last word moves; under SR3 the cure's start that stands for
 -- the plan's start ({ kind = "cure", step = "start", plan = true }) is the
@@ -1806,6 +1825,11 @@ end
 -- or a start). The keep-awake cancel is for a Control4 write that wakes the
 -- box (a wake or a start, which carries its own wake, 4.3); a Control4 write
 -- that names an input tells the seat module, whose fight hold it ends (8.2).
+-- #603 (L 3.2, 3.4, 9.3 item 5): a Control4 write that starts a sync and
+-- lands makes the session's levels due (its origin guard.origin_of's); one
+-- that stops a sync and lands is the off edge where the wiring has no other
+-- (the levels decide). A start folded into a cure's start counts when that
+-- start lands; the guard's own resume is no Control4 start.
 local function driver_tag(tag)
 	return mod.guard.origin_of(tag) == "driver" and not (tag.kind == "cure" and tag.plan == true)
 end
@@ -1824,6 +1848,28 @@ local function last_word(fields)
 	end
 end
 
+-- The writer's callback `cb`, wrapped so a landing tells the levels (L 3.2,
+-- 3.4): a start that does not stop, or a stop.
+local function levels_landing(fields, tag, cb)
+	local starts = starts_sync(fields) and not stops_sync(fields)
+	local stops = stops_sync(fields)
+	if not (starts or stops) then
+		return cb
+	end
+	return function(t, ok, model, why, detail)
+		if ok == true then
+			if starts then
+				try(m.levels, "started", mod.guard.origin_of(tag))
+			else
+				try(m.levels, "room_off", "stop")
+			end
+		end
+		if type(cb) == "function" then
+			return cb(t, ok, model, why, detail)
+		end
+	end
+end
+
 function tko.set(q, fields, tag, cb, opts)
 	local driver = driver_tag(tag)
 	if opts == nil and alone_of(tag) then
@@ -1835,12 +1881,10 @@ function tko.set(q, fields, tag, cb, opts)
 	if st.take and st.take.phase ~= "retrying" then
 		tko.cancel(st.take, "superseded")
 	end
-	if type(fields) == "table" then
-		fields = per.fill(fields, tag)
-	end
 	local guarded = type(fields) == "table" and not (type(tag) == "table" and tag.kind == "guard")
 	local original = cb or q.on_done
-	if guarded and route.cure_window() and try(m.seat, "fold", fields, tag, original) == true then
+	if guarded and route.cure_window()
+		and try(m.seat, "fold", fields, tag, levels_landing(fields, tag, original)) == true then
 		last_word(fields)
 		if starts_sync(fields) and not stops_sync(fields) then
 			st.own_start = true
@@ -1869,7 +1913,7 @@ function tko.set(q, fields, tag, cb, opts)
 			st.own_start = nil
 		end
 		route.guard_call("written", fields, tag)
-		local writer = original
+		local writer = levels_landing(fields, tag, original)
 		original = function(t, ok, model, why, detail)
 			route.guard_call("landed", fields, tag, ok, why)
 			if type(writer) == "function" then
@@ -2046,177 +2090,6 @@ end
 function tko.peer_syncing()
 	local area = st.model and st.model.area
 	return st.peer and st.peer.area == area and st.peer.by or nil
-end
-
--- The periods (S4 §1.3, §4; design 5.3; C1.4) ----------------------------------------------
--- syncbox/periods.lua knows Day, Evening and Night, their settings and the
--- holds; the driver hands it the rows and applies a boundary while the box
--- syncs. The settings rows are read at every use (periods.from_properties).
-
-local PERIOD_ROWS = { "Day Starts", "Evening Starts", "Night Starts", "Day Intensity", "Evening Intensity",
-	"Night Intensity", "Day Brightness", "Evening Brightness", "Night Brightness" }
-
-function per.props()
-	local out = {}
-	for _, name in ipairs(PERIOD_ROWS) do
-		out[name] = cfg[name]
-	end
-	return out
-end
-
-function per.build(timer)
-	m.periods = mod.periods.new({
-		timer = timer, now = now_ms, log = log,
-		settings = function()
-			return (mod.periods.from_properties(per.props()))
-		end,
-		on_boundary = per.boundary,
-		persist_get = function(name) return C4:PersistGetValue(name) end,
-		persist_set = function(name, value) return C4:PersistSetValue(name, value) end,
-	})
-end
-
--- The period's settings for a sync in `mode` (programming's `period`), the
--- held fields left out; nil before late init.
-function per.settings(mode)
-	if not m.periods then
-		return nil
-	end
-	local ok, s = pcall(m.periods.settings_for, m.periods, nil, mode)
-	if not ok then
-		log.warn("periods: %s", tostring(s))
-		return nil
-	end
-	return s
-end
-
--- av.lua's `period(n, mode)`: a route that syncs HDMI n. Another input, or
--- a box that does not sync, is a new source: a manual hold ends first
--- (design 5.3). Judged on Control4's view (#586, R 7.6): a box the Resume
--- Guard holds through a resync still syncs that source, so a same-input
--- SET_INPUT keeps a hand-set hold (K50).
-function per.av_settings(n, mode)
-	local model = st.av_view or route.view()
-	if not (model and model.syncing and model.input == n) then
-		per.release("source")
-	end
-	return per.settings(mode)
-end
-
--- Follow Room's sync starts (second output) take the period's settings
--- here, as av.lua's and programming.lua's do in their own writes.
-function per.fill(fields, tag)
-	if not (starts_sync(fields) and mod.follow.owns(tag)) or fields.intensity or fields.brightness then
-		return fields
-	end
-	local s = per.settings(fields.mode or (st.model and st.model.mode)) or {}
-	if s.intensity == nil and s.brightness == nil then
-		return fields
-	end
-	local out = {}
-	for k, v in pairs(fields) do
-		out[k] = v
-	end
-	out.intensity, out.brightness = s.intensity, s.brightness
-	return out
-end
-
-function per.release(reason)
-	if m.periods then
-		local ok, err = pcall(m.periods.release, m.periods, reason)
-		if not ok then
-			log.warn("periods: the release failed: %s", tostring(err))
-		end
-	end
-end
-
--- The followed room chose another source (behind a receiver, a second
--- output): a manual hold ends before the writes the change brings.
-function per.source_changed(state, prev)
-	if type(state) == "table" and type(prev) == "table"
-		and (state.selected ~= prev.selected or state.kind ~= prev.kind) then
-		per.release("source")
-	end
-end
-
--- A boundary while running (periods.lua's on_boundary): the new period's
--- settings while the box syncs, what differs from the box and is not held.
-function per.boundary(period, _, why)
-	per.row()
-	-- #602 A 7.6: a boundary inside a cure's window is applied at its close
-	-- (route.window_changed), so the cure's start keeps the levels it had.
-	if route.cure_window() then
-		st.boundary_due = { period = period, why = why }
-		return log.debug("periods: %s inside the picture repair: applied at its end", tostring(period))
-	end
-	local model = st.model
-	if not (st.paired and m.tq and model and model.syncing) then
-		return
-	end
-	local ok, fields = pcall(m.periods.settings_for, m.periods, period, model.mode)
-	if not ok or type(fields) ~= "table" then
-		return log.warn("periods: the settings of %s: %s", tostring(period), tostring(fields))
-	end
-	if fields.intensity == model.intensity then
-		fields.intensity = nil
-	end
-	if fields.brightness == model.brightness then
-		fields.brightness = nil
-	end
-	if next(fields) == nil then
-		return log.debug("periods: %s (%s): nothing to change", tostring(period), tostring(why))
-	end
-	local label = mod.periods.LABELS[period] or tostring(period)
-	local parts = {}
-	if fields.intensity then
-		parts[#parts + 1] = "intensity " .. fields.intensity
-	end
-	if fields.brightness then
-		parts[#parts + 1] = string.format("brightness %d %%", fields.brightness)
-	end
-	m.tq:set(fields, { kind = "period", period = period }, function(_, landed, _, reason)
-		if landed == true then
-			last_action(string.format("%s: %s", label, table.concat(parts, ", ")))
-		elseif reason ~= "superseded" and reason ~= "cancelled" then
-			last_action(string.format("%s: the period's settings did not reach the box (%s)", label,
-				tostring(reason)))
-		end
-	end)
-end
-
--- The Periods row: the period now and until when, a hold, where the sunset
--- comes from (or that a clock time stands in for it, S4 §2).
-function per.row()
-	if not (st.late and m.periods) then
-		return
-	end
-	local ok, now_text = pcall(m.periods.describe, m.periods)
-	local fine, source = pcall(function() return (m.periods.sunset.source(now_ms())) end)
-	if not ok then
-		return log.warn("periods: %s", tostring(now_text))
-	end
-	row(K.PERIODS, fine and type(source) == "string" and (now_text .. ". " .. source) or now_text)
-end
-
--- A period row set in Composer: what it refused, in Last Action; the
--- boundaries armed again (periods.lua's refresh).
-for _, name in ipairs(PERIOD_ROWS) do
-	dispatch.properties[(name:gsub("%s+", "_"))] = function(value)
-		local before = cfg[name]
-		cfg[name] = text(value)
-		if not (st.late and m.periods) or before == cfg[name] then
-			return
-		end
-		local _, problems = mod.periods.from_properties(per.props())
-		for _, p in ipairs(problems or {}) do
-			if p.property == name then
-				last_action(p.text)
-			end
-		end
-		log.info("%s: %s", name, tostring(cfg[name]))
-		pcall(m.periods.refresh, m.periods)
-		per.row()
-	end
 end
 
 -- The offers, the area and the name (S4 §1.4, §1.5, §1.7; §5) ------------------------------
@@ -2557,16 +2430,10 @@ function ofr.tick()
 	end)
 end
 
--- Late init: the periods armed (no timer in OnDriverInit), the icons and
--- rows from what was kept, Control4's routing looked up.
+-- Late init: the icons and rows from what was kept, Control4's routing
+-- looked up.
 function prg.start()
 	st.icons, st.take, st.taken_over, st.peer, st.attention = {}, nil, nil, nil, nil
-	if m.periods then
-		local ok, err = pcall(m.periods.start, m.periods)
-		if not ok then
-			log.error("periods: start failed: %s", tostring(err))
-		end
-	end
 	st.area_sent, st.routed = nil, false
 	-- The coordinator's decision 4 (#586): SYNC_INTERRUPTED is never
 	-- persisted, but Director keeps a variable's value across an Update
@@ -2583,7 +2450,6 @@ function prg.start()
 			log.info("%s from before the restart reset to 0%s", name, ok and "" or (": " .. tostring(err)))
 		end
 	end
-	per.row()
 	if st.paired then
 		prg.icons(true) -- a box never paired has no state to show yet
 	end
@@ -2595,7 +2461,7 @@ end
 -- OnDriverDestroyed: no timer, no callback.
 function prg.stop()
 	st.take = nil
-	for _, module in ipairs({ m.periods, m.offers, m.names }) do
+	for _, module in ipairs({ m.offers, m.names }) do
 		pcall(call, module, "stop")
 	end
 end
@@ -2625,7 +2491,7 @@ end
 
 -- Control4's view of `model` (the last read by default): while the guard
 -- holds a resync, a copy that still syncs in the intent's mode; else the
--- model itself (R 7.1). Programming, the icons and per.av_settings read it.
+-- model itself (R 7.1). Programming and the icons read it.
 function route.view(model)
 	model = model or st.model
 	if type(model) ~= "table" then
@@ -2717,12 +2583,6 @@ function route.guard_notify(what, a, b, c)
 		if not ok then
 			log.error("programming: the interruption %s failed: %s", tostring(a), tostring(err))
 		end
-	elseif what == "rearmed" then
-		-- R 7.6: a boundary passed during the pause is applied now, unless held.
-		local ok, period = pcall(call, m.periods, "current")
-		if ok and period then
-			per.boundary(period, nil, "resume")
-		end
 	elseif what == "say" then
 		last_action(a)
 		if b then
@@ -2806,8 +2666,8 @@ function route.selected(n)
 	try(m.seat, "selected", n)
 end
 
--- The queue's writes that are Control4's (any tag but the driver's five,
--- A 7.5), waiting or in flight.
+-- The queue's writes that are Control4's (any tag but the driver's own, A
+-- 7.5, levels included since #603), waiting or in flight.
 function route.c4_entries()
 	local out = {}
 	local entries = m.tq and type(m.tq.entries) == "table" and m.tq.entries or {}
@@ -2908,11 +2768,36 @@ function route.firmware_gated()
 	return st.fw_changed_at ~= nil and now_ms() - st.fw_changed_at < mod.awake.C.FIRMWARE_SETTLE_MS
 end
 
--- Gates 4 to 6 of 4.5 for a remedy (the seat's gated).
+-- Gates 4 to 6 of 4.5 for a remedy (the seat's gated). #603 (L 3.8,
+-- LC39): a remedy also waits while a levels write is in the queue (waiting,
+-- out, or answered and waiting for its read), so no PUT carries both.
 function route.remedy_gated()
 	local model = st.model or {}
-	return route.c4_pending() or st.take ~= nil or route.firmware_gated() or model.overheating == true
-		or model.undervolt == true
+	return route.c4_pending() or route.levels_pending() or st.take ~= nil or route.firmware_gated()
+		or model.overheating == true or model.undervolt == true
+end
+
+-- A levels write is in the queue (#603 L 3.8).
+function route.levels_pending()
+	local entries = m.tq and type(m.tq.entries) == "table" and m.tq.entries or {}
+	for _, e in ipairs(entries) do
+		if type(e) == "table" and type(e.tag) == "table" and e.tag.kind == mod.levels.KIND then
+			return true
+		end
+	end
+	return false
+end
+
+-- Gate 4 of L 3.2 (the levels' blocked): a take-over asking or waiting, a
+-- seat window of any kind, a remedy running (the seat's curing or
+-- reseating), the firmware gate (A 4.5 gate 5), overheating or undervolt
+-- (gate 6). The levels then go at the first read after it ends (LC38).
+function route.levels_blocked()
+	local model = st.model or {}
+	local seat_s = route.seat_status()
+	local window = try(m.seat, "window")
+	return st.take ~= nil or type(window) == "table" or seat_s.curing == true or seat_s.reseating == true
+		or route.firmware_gated() or model.overheating == true or model.undervolt == true
 end
 
 -- Keep-awake's words (A 4.10): Last Action, Attention, Status.
@@ -2953,8 +2838,8 @@ end
 
 -- The seat's window opened or closed: the bridge hears keeping (7.6),
 -- programming hears the view (7.5) unless an AV command is being handled
--- (route.received shows it after), a boundary inside a cure is applied at
--- its close (7.6), and the cadence follows (4.8).
+-- (route.received shows it after), and the cadence follows (4.8). Levels
+-- due inside the window go at the first read after it (#603 L 3.2, LC38).
 function route.window_changed()
 	hello(false)
 	if st.av_view then
@@ -2965,11 +2850,6 @@ function route.window_changed()
 			log.error("programming after the picture repair failed: %s", tostring(err))
 		end
 		prg.icons()
-	end
-	local due = st.boundary_due
-	if due and not route.cure_window() then
-		st.boundary_due = nil
-		per.boundary(due.period, nil, due.why)
 	end
 	route.set_idle()
 	refresh()
@@ -3362,6 +3242,7 @@ local function pairing_done(address, result)
 	end
 	local creds = m.store:load()
 	local d = type(result.device) == "table" and result.device or {}
+	local was_id = st.box_id
 	st.paired, st.box_id = true, creds.box_id or d.id
 	st.address = result.address or creds.address or address
 	st.device, st.model, st.trouble = d, nil, nil
@@ -3371,10 +3252,15 @@ local function pairing_done(address, result)
 	disarm("recheck")
 	-- #602: a new pairing starts the box's own settings, keep-awake and the
 	-- seat afresh (their records are keyed by the box id: another box's
-	-- never applies, AC16, AC29).
+	-- never applies, AC16, AC29); #603 (L 3.7, LC32): the levels' record too,
+	-- but only for another box: the same box paired again (a new token) keeps
+	-- its room session, whose followed room sends no new baseline.
 	try(m.own, "reset", "paired")
 	try(m.awake, "reset", "box")
 	try(m.seat, "reset", "box")
+	if was_id == nil or was_id ~= st.box_id then
+		try(m.levels, "reset", "box")
+	end
 	m.link:reset()
 	start_polling()
 	-- #602 A 3.3: a new pairing never had At Room Off's power save to report.
@@ -3645,15 +3531,17 @@ diagnose["Show the box's raw state in the Lua output"] = function()
 			log.always("%s", json:sub(i, i + K.RAW_LINE - 1))
 		end
 		-- #586 (R 8, 13.4): the Resume Guard's state, its counts per rung and
-		-- its last transitions; #602: keep-awake's.
+		-- its last transitions; #602: keep-awake's; #603 (L 4.3): the levels'
+		-- session line.
 		local lines = route.guard_call("describe")
 		lines = type(lines) == "table" and lines or {}
-		local awake_lines = try(m.awake, "describe")
-		if type(awake_lines) == "string" then
-			awake_lines = { awake_lines }
-		end
-		for _, line in ipairs(type(awake_lines) == "table" and awake_lines or {}) do
-			lines[#lines + 1] = line
+		for _, more in ipairs({ try(m.awake, "describe") or false, try(m.levels, "describe") or false }) do
+			if type(more) == "string" then
+				more = { more }
+			end
+			for _, line in ipairs(type(more) == "table" and more or {}) do
+				lines[#lines + 1] = line
+			end
 		end
 		for _, line in ipairs(lines) do
 			log.always("%s", https.peer_text(line, K.RAW_LINE))
@@ -3978,8 +3866,7 @@ local function build()
 		return probe:check(address, nil, cb)
 	end })
 	route.build(timer)
-	-- Stage 4 (S4 §4, §5).
-	per.build(timer)
+	-- Stage 4 (S4 §5).
 	ofr.build(timer)
 	return creds
 end
@@ -3996,7 +3883,7 @@ end
 function route.build(timer)
 	m.queue = mod.queue.new({ client = m.client, poller = m.poller, timer = timer, now = now_ms, log = log,
 		on_done = route.on_done })
-	-- Every writer (av.lua, follow.lua, programming.lua, the periods) goes
+	-- Every writer (av.lua, follow.lua, programming.lua, the levels) goes
 	-- through the take-over's view of the queue (S4 §1.6, below).
 	m.tq = tko.wrap(m.queue)
 	m.sources = mod.sources.new({
@@ -4046,7 +3933,7 @@ function route.build(timer)
 	local started = function(origin) try(m.awake, "started", origin) end
 	m.av = mod.av.new({ queue = m.tq, state_now = route.model, wiring_now = route.wiring, sources = m.sources,
 		room = m.room, notify = route.notify, last_action = last_action, properties = route.setting, timer = timer,
-		now = now_ms, log = log, period = per.av_settings,
+		now = now_ms, log = log,
 		preflight = preflight, start_plan = route.start_plan, started = started })
 	m.follow = mod.follow.new({
 		queue = m.tq, sources = m.sources, box_id = route.proxy_id, wiring = route.follow_wiring,
@@ -4066,7 +3953,9 @@ function route.build(timer)
 			last_action(words)
 		end,
 		-- #586 (R 3.8, S17): a start plan the box already shows is kept.
+		-- #603 (L 3.2, LC2): an adoption makes the session's levels due.
 		adopt = function(origin)
+			try(m.levels, "started", "adopt")
 			return route.guard_call("adopt", origin or "follow", st.model)
 		end,
 	})
@@ -4161,9 +4050,34 @@ function route.build(timer)
 		notify = route.awake_notify,
 		name = function() return route.box_name() end,
 	})
+	-- #603 (L 3, 9.2, 9.3 item 1): full sync levels once per room session,
+	-- after keep-awake. Its write goes through tko.set, the driver's path
+	-- (kind levels, L 3.8); its record is keyed by the box id.
+	m.levels = mod.levels.new({
+		now = now_ms, log = log, persist_get = persist_get, persist_set = persist_set,
+		persist_delete = function(name) return C4:PersistDeleteValue(name) end,
+		box_id = function() return st.paired and trusted() and st.box_id or nil end,
+		send = function(fields, tag, cb, opts) return m.tq:set(fields, tag, cb, opts) end,
+		cancel = function(kind) return m.tq:cancel_kind(kind, "cancelled") end,
+		idle = function() return m.tq:idle() end,
+		blocked = route.levels_blocked,
+		wiring = route.wiring,
+		followed = function() return st.followed ~= nil end,
+		room = function() return route.session().room end,
+		soon = function(why)
+			if m.poller and trusted() and not st.trouble then
+				m.poller:soon(why)
+			end
+		end,
+		notify = function(what, words)
+			if what == "say" and not st.destroyed then
+				last_action(words)
+			end
+		end,
+	})
 	st.keeping, st.own_start, st.av_view, st.c4_word = false, nil, nil, nil
 	st.hurries, st.hurry_sig, st.fails, st.fail_first_at = {}, nil, 0, nil
-	st.boundary_due, st.forgetting, st.rest_awake_done = nil, nil, nil
+	st.forgetting, st.rest_awake_done = nil, nil
 end
 
 -- Late init, once the pairing is known: the wiring the last read showed,
@@ -4324,12 +4238,13 @@ function OnDriverDestroyed()
 	if m.discovery then
 		m.discovery:stop()
 	end
-	-- Stage 3: no write waits, no room is listened to; stage 4: no period
-	-- timer, no take-over, no offer's PUT heard; #586: the Resume Guard lets
+	-- Stage 3: no write waits, no room is listened to; stage 4: no
+	-- take-over, no offer's PUT heard; #586: the Resume Guard lets
 	-- go and leaves no timer (its notifications reach nothing any more);
 	-- #602: no start waits for the pre-flight's read, and keep-awake's and
-	-- the seat's timers find st.destroyed. The client's cancel_all spares a
-	-- `final` request (OnDriverRemovedFromProject's, A 4.9).
+	-- the seat's timers find st.destroyed; #603: the levels keep no timer.
+	-- The client's cancel_all spares a `final` request
+	-- (OnDriverRemovedFromProject's, A 4.9).
 	for _, module in ipairs({ m.queue, m.av, m.follow, m.room, m.preflight }) do
 		pcall(call, module, "stop")
 	end

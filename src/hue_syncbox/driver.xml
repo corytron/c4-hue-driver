@@ -28,8 +28,8 @@
 		<!-- The rows of docs/hdmi-sync-stage2-design.md §5 (contracts C1.4, the
 		     stage 2 rows), in that order, with stage 4's Entertainment Area after
 		     Bridge Link, then the routing settings of stage 3
-		     (docs/hdmi-sync-stage3-design.md §5) and the periods of stage 4
-		     (docs/hdmi-sync-stage4-design.md §1.3); #586's Sync Interruptions
+		     (docs/hdmi-sync-stage3-design.md §5) (stage 4's periods are gone
+		     since #603); #586's Sync Interruptions
 		     after Input Switching and When Sync Ends By Itself last
 		     (docs/syncbox-resync-design.md 7.3, 8). Every stage 2 row but Debug
 		     Mode is read-only. A long Last Action continues on the rows (2) to
@@ -279,108 +279,12 @@
 				<type>STRING</type>
 				<readonly>true</readonly>
 			</property>
-			<!-- Stage 4 (docs/hdmi-sync-stage4-design.md §1.3, §4; contracts C1.4;
-			     design 5.3): Day, Evening and Night, each with its intensity and
-			     brightness, applied when sync starts and at each boundary while
-			     syncing; a manual change holds until the source changes or sync
-			     stops. Day and Night start at clock times (24-hour, checked),
-			     Evening at an offset in minutes from the controller's sunset
-			     (checked). Periods (read-only) says which period runs now, when
-			     each starts today and where the sunset comes from, or that a clock
-			     time stands in for it. -->
-			<property>
-				<name>Periods</name>
-				<default></default>
-				<type>STRING</type>
-				<readonly>true</readonly>
-			</property>
-			<property>
-				<name>Day Starts</name>
-				<default>07:00</default>
-				<type>STRING</type>
-				<readonly>false</readonly>
-				<tooltip>When Day starts, 24-hour (07:00)</tooltip>
-			</property>
-			<property>
-				<name>Evening Starts</name>
-				<default>-60</default>
-				<type>STRING</type>
-				<readonly>false</readonly>
-				<tooltip>When Evening starts, in minutes from the controller's sunset (-60: an hour before sunset)</tooltip>
-			</property>
-			<property>
-				<name>Night Starts</name>
-				<default>22:00</default>
-				<type>STRING</type>
-				<readonly>false</readonly>
-				<tooltip>When Night starts, 24-hour (22:00)</tooltip>
-			</property>
-			<property>
-				<name>Day Intensity</name>
-				<type>LIST</type>
-				<items>
-					<item>Subtle</item>
-					<item>Moderate</item>
-					<item>High</item>
-					<item>Intense</item>
-				</items>
-				<default>High</default>
-				<readonly>false</readonly>
-				<tooltip>The sync intensity during the Day</tooltip>
-			</property>
-			<property>
-				<name>Evening Intensity</name>
-				<type>LIST</type>
-				<items>
-					<item>Subtle</item>
-					<item>Moderate</item>
-					<item>High</item>
-					<item>Intense</item>
-				</items>
-				<default>Moderate</default>
-				<readonly>false</readonly>
-				<tooltip>The sync intensity during the Evening</tooltip>
-			</property>
-			<property>
-				<name>Night Intensity</name>
-				<type>LIST</type>
-				<items>
-					<item>Subtle</item>
-					<item>Moderate</item>
-					<item>High</item>
-					<item>Intense</item>
-				</items>
-				<default>Subtle</default>
-				<readonly>false</readonly>
-				<tooltip>The sync intensity during the Night</tooltip>
-			</property>
-			<property>
-				<name>Day Brightness</name>
-				<type>RANGED_INTEGER</type>
-				<minimum>0</minimum>
-				<maximum>200</maximum>
-				<default>100</default>
-				<readonly>false</readonly>
-				<tooltip>The sync brightness during the Day, in %: 100 leaves the picture's brightness as it is</tooltip>
-			</property>
-			<property>
-				<name>Evening Brightness</name>
-				<type>RANGED_INTEGER</type>
-				<minimum>0</minimum>
-				<maximum>200</maximum>
-				<default>100</default>
-				<readonly>false</readonly>
-				<tooltip>The sync brightness during the Evening, in %: 100 leaves the picture's brightness as it is</tooltip>
-			</property>
-			<property>
-				<name>Night Brightness</name>
-				<type>RANGED_INTEGER</type>
-				<minimum>0</minimum>
-				<maximum>200</maximum>
-				<default>70</default>
-				<readonly>false</readonly>
-				<tooltip>The sync brightness during the Night, in %: 100 leaves the picture's brightness as it is</tooltip>
-			</property>
+			<!-- #603 (docs/syncbox-levels-design.md 2.1, 2.2): stage 4's Periods,
+			     Day, Evening and Night Starts, Intensity and Brightness are gone.
+			     Each time a room turns on and Control4 syncs, the box gets full
+			     brightness and intensity once (syncbox/levels.lua); no property
+			     takes their place. Properties may be removed in a driver update
+			     [verified: FUND 14_updating_released_drivers/_2-DRIVERUPDATECONSIDERATIONS.md]. -->
 			<!-- #602 (docs/syncbox-awake-design.md 3.2): At Room Off and When The
 			     Source Leaves The Box are gone. The box rests awake: Room Off and a
 			     source that leaves the box stop syncing and keep the picture.
@@ -541,7 +445,7 @@
 		<commands>
 			<command>
 				<name>Start Sync</name>
-				<description>Start syncing NAME, with the period's intensity and brightness</description>
+				<description>Start syncing NAME</description>
 				<sort_order>0</sort_order>
 			</command>
 			<command>
@@ -589,7 +493,7 @@
 			</command>
 			<command>
 				<name>Next Intensity</name>
-				<description>Step the sync intensity of NAME to the next one (Subtle, Moderate, High, Intense, Subtle)</description>
+				<description>Step the sync intensity of NAME down to the next one (Intense, High, Moderate, Subtle, Intense)</description>
 				<sort_order>5</sort_order>
 			</command>
 			<command>

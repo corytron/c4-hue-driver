@@ -359,6 +359,13 @@ settings are removed; a source that bypasses the box and Room Off both stop
 syncing, and the box stays awake. A wake is now only keep-awake's or a
 start's, never a plan of its own (section 4 of that contract).
 
+**Superseded 2026-12-04** (#603,
+[`syncbox-levels-design.md`](syncbox-levels-design.md) LD1, LD2, 3.2): the
+periods are removed, so the start carries no intensity or brightness. Once
+per room session, after the first Control4 start lands, the driver writes
+brightness 200 and `intense` for video, game and music; a change from the
+Hue app, the box or programming then stays until the room turns off.
+
 **Whether an audio-only source can sync** depends on the receiver sending
 its sound on the second output. That is a house check (H1), not a Control4
 question.

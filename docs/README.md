@@ -214,6 +214,11 @@ where the code later moved on.
   keep-awake check, the readiness check before video, a sync with no picture
   and the input re-seat, the wired input, and the bridge driver's put-back
   rules after a sync (#598).
+- [`syncbox-levels-design.md`](syncbox-levels-design.md) (contract, #603):
+  the time-of-day periods go away; when a room turns on and Control4 syncs,
+  the driver sets brightness 200 and the highest intensity in video, game
+  and music once, and leaves them to the Hue app, the box and Control4
+  programming until the room has been off and turns on again.
 - [`syncbox-probes.md`](syncbox-probes.md) (runbook, #557): the house
   probes P8 to P12 for stage 3 (room variables, Director's commands in each
   wiring, room lifecycle), with their chunks under `tools/probes/`.

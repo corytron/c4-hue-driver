@@ -114,9 +114,9 @@
 -- the box is on another (so a box asleep on that input wakes there with no
 -- hdmiSource, #602 5.2); Room Off and a source that leaves the box are
 -- { syncActive = false } (#602 3.1: the At Room Off and When The Source
--- Leaves The Box properties are gone). Intensity and brightness stay the
--- box's until stage 4's periods. An intent the box already shows is not
--- sent.
+-- Leaves The Box properties are gone). No brightness or intensity: the
+-- room session's levels are syncbox/levels.lua's (#603 3.2). An intent
+-- the box already shows is not sent.
 --
 -- The pre-flight (#602 5.2): a sync start from rest (the box not syncing at
 -- its last read, and the followed room off or not known before) waits for

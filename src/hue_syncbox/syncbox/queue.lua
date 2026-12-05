@@ -11,8 +11,13 @@
 --                    box's names, below) into the pending write, the latest
 --                    value winning, and sends it COALESCE_MS later; true, or
 --                    false and why for a field the queue does not take.
---                    opts.alone (#602, below): sent in a PUT of its own
+--                    opts.alone (#602, below): sent in a PUT of its own;
+--                    opts.once (#603, below): sent until the box takes it,
+--                    then ended by the first read
 --   q:held()         true while an `alone` write holds the others back
+--   q:target()       the merged fields of every write not ended (a write the
+--                    box took and no read has judged yet included); the mode
+--                    objects copied
 --   q:flush()        sends the pending write now (one PUT /execution); while
 --                    a PUT is in flight the next goes after its answer
 --   q:observe(model) every good read (syncbox/state.lua's model): each write
@@ -38,6 +43,16 @@
 --               mode's object when the write names a sync mode
 --               ({"video": {"intensity": "high"}}), else on its own (the
 --               current or last sync mode's, SB44)
+--   video, game, music  (#603, docs/syncbox-levels-design.md 3.3, 9.2) a
+--               sync mode's own object, { intensity = one of the four } and
+--               nothing else: it sets that mode's intensity whether the mode
+--               is current or not and changes no mode (SB47; on the house box,
+--               all three in one PUT, #602 AF21). Kept as a copy; two writes
+--               of one mode compare by the level, not by the table; shown by
+--               model.intensities (syncbox/state.lua). An intensity merged
+--               with a mode of the same name goes into that mode's object over
+--               a waiting one (in the box's order the bare intensity comes
+--               after the mode objects, SB55, so it would win there too)
 --   brightness  a whole number 0..200
 --   hueTarget   an area id ("groups/<n>" from an older bridge)
 -- incrementBrightness and the toggles and cycles are not taken: a burst of
@@ -48,6 +63,10 @@
 -- on_done given to new, called once per q:set (under pcall), `model` the
 -- last read the queue saw (nil before the first):
 --   ok = true    a read after the write's PUT shows every field of it
+--   why = "overridden"  (#603, a once write only) the first read after the
+--                box took it shows another value: someone changed it in
+--                that moment, or a write in the same PUT won (SB55). Never
+--                sent again
 --   why = "superseded"  a later q:set changed one of its fields, or asked
 --                for the opposite (below): nothing to report to anyone
 --   why = "busy" the box answered code 16 (another app streams to the
@@ -114,6 +133,18 @@
 -- Bounded as every write is: TRIES checks, then "not landed", and the hold
 -- goes with it.
 --
+-- A write sent once (#603, docs/syncbox-levels-design.md 3.6: the session's
+-- levels, which a person may change again in the very next second). Until
+-- the box answers its PUT with a 2xx it is an ordinary write: merged, sent
+-- again after a PUT with no answer (no status, a 5xx, the client's "busy"),
+-- ended by a refusal. Once the box took it, it rides no later PUT and ends
+-- at the first read after that answer, whatever the read shows: ok when it
+-- shows the write, else "overridden". Until then it stays in q:target() and
+-- the queue is not idle. When no read comes, each check counts a miss as for
+-- any write, a check coming RETRY_MS after the last one when no other PUT
+-- went, and TRIES misses end it "not landed" without its being sent again.
+-- Latest wins applies to it as to any write.
+--
 -- Confirmation and retries (contracts C4). After a 2xx the poller is asked
 -- for a read in 1 s (p:soon("command"), syncbox/poller.lua); a read that
 -- comes after the PUT's answer and shows a write's fields ends it with
@@ -152,6 +183,7 @@ queue.NOT_LANDED = "not landed"
 queue.REFUSED = "refused"
 queue.NOT_SENT = "not sent"
 queue.CANCELLED = "cancelled"
+queue.OVERRIDDEN = "overridden" -- #603: a once write the first read after its 2xx does not show
 
 -- The body's keys in the order the box applies them (SB55): the mode
 -- objects stand where the box applies them, between syncActive and
@@ -192,8 +224,46 @@ local function valid(key, v)
 		local ok = type(v) == "string" and #v <= AREA_MAX
 			and (v:match("^[%w%-]+$") ~= nil or v:match("^groups/%d+$") ~= nil)
 		return ok, v
+	elseif SYNC_MODES[key] then
+		-- #603: a mode object, its intensity and nothing else, kept as a copy.
+		if type(v) ~= "table" then
+			return false
+		end
+		local level
+		for k, x in pairs(v) do
+			if k ~= "intensity" then
+				return false
+			end
+			level = x
+		end
+		if type(level) ~= "string" or not INTENSITIES[level] then
+			return false
+		end
+		return true, { intensity = level }
 	end
 	return false
+end
+
+-- A value as the log shows it: a mode object as {intensity=high}.
+local function shown(v)
+	if type(v) ~= "table" then
+		return tostring(v)
+	end
+	local parts = {}
+	for k, x in pairs(v) do
+		parts[#parts + 1] = tostring(k) .. "=" .. tostring(x)
+	end
+	table.sort(parts)
+	return "{" .. table.concat(parts, ",") .. "}"
+end
+
+-- Two values of one field alike: a mode object by its level (#603), the
+-- rest as they are.
+local function alike(a, b)
+	if type(a) == "table" and type(b) == "table" then
+		return a.intensity == b.intensity
+	end
+	return a == b
 end
 
 local function starts_sync(f)
@@ -227,7 +297,7 @@ end
 
 local function conflict(a, b)
 	for k, v in pairs(a) do
-		if b[k] ~= nil and b[k] ~= v then
+		if b[k] ~= nil and not alike(b[k], v) then
 			return true
 		end
 	end
@@ -256,6 +326,10 @@ local function shows(model, key, v)
 		return model.brightness == v
 	elseif key == "hueTarget" then
 		return model.area == v
+	elseif SYNC_MODES[key] then
+		-- #603: that mode's own level, current or not (syncbox/state.lua's model.intensities).
+		local levels = model.intensities
+		return type(levels) == "table" and type(v) == "table" and levels[key] ~= nil and levels[key] == v.intensity
 	end
 	return false
 end
@@ -273,28 +347,24 @@ local function landed(model, fields)
 end
 
 -- The PUT body for merged `fields`, and its "key=value" texts in the box's
--- order (SB55). The intensity goes inside the mode's object when the
--- fields name a sync mode.
+-- order (SB55, queue.ORDER). The intensity goes inside the mode's object
+-- when the fields name a sync mode, over a waiting object of that mode
+-- (#603); each mode object reads "video.intensity=intense".
 function queue.body_of(fields)
 	local body, parts = {}, {}
-	local function add(key, value, shown)
-		body[key] = value
-		parts[#parts + 1] = (shown or key) .. "=" .. tostring(shown and value.intensity or value)
-	end
-	for _, k in ipairs({ "hdmiActive", "hdmiSource", "hueTarget", "mode", "syncActive" }) do
-		if fields[k] ~= nil then
-			add(k, fields[k])
+	local into = fields.intensity ~= nil and SYNC_MODES[fields.mode] and fields.mode or nil
+	for _, k in ipairs(queue.ORDER) do
+		local v = fields[k]
+		if SYNC_MODES[k] then
+			local level = (k == into and fields.intensity) or (type(v) == "table" and v.intensity) or nil
+			if level ~= nil then
+				body[k] = { intensity = level }
+				parts[#parts + 1] = k .. ".intensity=" .. tostring(level)
+			end
+		elseif v ~= nil and not (k == "intensity" and into) then
+			body[k] = v
+			parts[#parts + 1] = k .. "=" .. tostring(v)
 		end
-	end
-	if fields.intensity ~= nil then
-		if SYNC_MODES[fields.mode] then
-			add(fields.mode, { intensity = fields.intensity }, fields.mode .. ".intensity")
-		else
-			add("intensity", fields.intensity)
-		end
-	end
-	if fields.brightness ~= nil then
-		add("brightness", fields.brightness)
 	end
 	return body, parts
 end
@@ -416,12 +486,14 @@ function Q:idle()
 	return #self.entries == 0 and self.flight == nil
 end
 
--- The merged fields of every waiting write (no two of them conflict).
+-- The merged fields of every waiting write (no two of them conflict), a once
+-- write the box took included until its read (#603); the mode objects are
+-- copies, so a caller cannot change a write.
 function Q:target()
 	local out = {}
 	for _, e in ipairs(self.entries) do
 		for k, v in pairs(e.fields) do
-			out[k] = v
+			out[k] = type(v) == "table" and { intensity = v.intensity } or v
 		end
 	end
 	return out
@@ -438,8 +510,8 @@ function Q:set(fields, tag, cb, opts)
 	for k, v in pairs(fields) do
 		local ok, value = valid(k, v)
 		if not ok then
-			self.log.warn("Sync box queue: refused %s=%s", tostring(k), tostring(v))
-			return false, "the queue does not take " .. tostring(k) .. "=" .. tostring(v)
+			self.log.warn("Sync box queue: refused %s=%s", tostring(k), shown(v))
+			return false, "the queue does not take " .. tostring(k) .. "=" .. shown(v)
 		end
 		clean[k], n = value, n + 1
 	end
@@ -447,7 +519,9 @@ function Q:set(fields, tag, cb, opts)
 		return false, "no fields"
 	end
 	local alone = type(opts) == "table" and opts.alone == true
-	local entry = { fields = clean, tag = tag, cb = cb, misses = 0 }
+	-- once (#603): taken = the box answered a PUT that carried it with a 2xx.
+	local once = type(opts) == "table" and opts.once == true or nil
+	local entry = { fields = clean, tag = tag, cb = cb, misses = 0, once = once }
 	if alone then
 		entry.alone, entry.due = true, true -- due: it has to go (set, or a check missed it)
 	end
@@ -472,8 +546,9 @@ end
 
 -- The writes the next PUT carries (#602): an alone write that has to go, in
 -- a PUT of its own; nothing while one is out or waits for the first read
--- after its answer; else every other waiting write, merged. Returns the list
--- and whether it is an alone write's, or nil.
+-- after its answer; else every other waiting write, merged, but a once write
+-- the box took (#603). Returns the list and whether it is an alone write's,
+-- or nil.
 function Q:_batch()
 	local h = self.hold
 	if h then
@@ -490,7 +565,7 @@ function Q:_batch()
 	end
 	local out = {}
 	for _, e in ipairs(self.entries) do
-		if not e.alone then
+		if not e.alone and not e.taken then
 			out[#out + 1] = e
 		end
 	end
@@ -514,6 +589,7 @@ function Q:flush()
 	end
 	local batch, alone = self:_batch()
 	if not batch then
+		self:_watch()
 		return false
 	end
 	local fields = {}
@@ -588,6 +664,11 @@ function Q:_answered(flight, ok, status, decoded, err)
 	local code = type(decoded) == "table" and num.int(decoded.code) or nil
 	if ok then
 		self.last_ok, self.last_err, self.read_after = true, nil, false
+		for _, e in ipairs(live) do
+			if e.once then
+				e.taken = true -- #603: rides no later PUT; the first read from now on ends it
+			end
+		end
 		if #live > 0 then
 			if self.poller and type(self.poller.soon) == "function" then
 				local fine, why = pcall(self.poller.soon, self.poller, "command")
@@ -643,6 +724,7 @@ function Q:_answered(flight, ok, status, decoded, err)
 	if self.dirty and #self.entries > 0 then
 		self:_arm("coalesce", queue.COALESCE_MS, function() self:flush() end)
 	end
+	self:_watch()
 	self:_report(ended)
 end
 
@@ -675,12 +757,14 @@ function Q:_miss()
 	end
 	for _, e in ipairs({ unpack(self.entries) }) do
 		-- Every write the last PUT carried; an alone write whenever its own PUT
-		-- was answered (the others' PUTs may have come since).
-		if e.ended and (e.alone or e.round == self.round) then
+		-- was answered (the others' PUTs may have come since); a once write the
+		-- box took at every check until its read (#603).
+		if e.ended and (e.alone or e.taken or e.round == self.round) then
 			e.misses = e.misses + 1
 			if e.misses >= queue.TRIES then
-				self:_end(e, ended, false, queue.NOT_LANDED, self.last_ok == false and self.last_err or nil)
-			elseif e.alone then
+				local detail = not e.taken and self.last_ok == false and self.last_err or nil
+				self:_end(e, ended, false, queue.NOT_LANDED, detail)
+			elseif e.alone and not e.taken then
 				e.due = true
 			end
 		end
@@ -694,6 +778,22 @@ function Q:_miss()
 	self:_report(ended)
 end
 
+-- #603: a once write the box took waits only for a read, and no PUT of its
+-- own brings the next check. When nothing else will (no PUT out, none about
+-- to go, no check armed: nothing went, or the last PUT was refused), the next
+-- check comes RETRY_MS on, as after an answer.
+function Q:_watch()
+	if self.stopped or self.flight or self.timers.coalesce or self.timers.retry or self.timers.wait then
+		return
+	end
+	for _, e in ipairs(self.entries) do
+		if e.taken then
+			self:_arm("retry", queue.RETRY_MS, function() self:_check() end)
+			return
+		end
+	end
+end
+
 function Q:observe(model)
 	if type(model) ~= "table" or self.stopped or model == self.model then
 		return
@@ -702,11 +802,22 @@ function Q:observe(model)
 	if not self.flight then
 		self.read_after = true
 	end
-	local ended = {}
+	local ended, overridden = {}, 0
 	for _, e in ipairs({ unpack(self.entries) }) do
-		if e.ended and landed(model, e.fields) then
+		if e.taken then
+			-- #603: the first read after the box took a once write ends it, whatever it shows.
+			if landed(model, e.fields) then
+				self:_end(e, ended, true)
+			else
+				self:_end(e, ended, false, queue.OVERRIDDEN)
+				overridden = overridden + 1
+			end
+		elseif e.ended and landed(model, e.fields) then
 			self:_end(e, ended, true)
 		end
+	end
+	if overridden > 0 then
+		self.log.debug("Sync box queue: %d write(s) sent once and changed since (overridden): not sent again", overridden)
 	end
 	-- #602: the first read after an alone write's answer, whatever it shows,
 	-- lets the others go.

@@ -5,6 +5,7 @@
 -- (agent A's). The guard runs on the fake clock of tests/helpers/fake_c4.lua (c4.advance fires its
 -- timers), with stand-ins for the wiring, the queue and the driver; the reads are models as
 -- syncbox/state.lua builds them (with B's additions: output, specs, the two support flags).
+-- #603 (docs/syncbox-levels-design.md 3.8): the levels write is one of the driver's own kinds.
 -- Placeholders only: box 10.0.2.150, id 0A1B2C3D4E5F.
 
 if not package.path:find("src/hue_syncbox/?.lua", 1, true) then
@@ -289,10 +290,11 @@ describe("syncbox/guard.lua (#586)", function()
 
 		it("leaves numbers alone: intensity, brightness, background and the area touch nothing", function()
 			arm()
-			g:written({ intensity = "high" }, { kind = "period" })
-			g:written({ brightness = 150 }, { kind = "period" })
+			g:written({ intensity = "high" }, { kind = "programming", command = "Set Intensity", write = "intensity" })
+			g:written({ brightness = 150 }, { kind = "programming", command = "Set Brightness", write = "brightness" })
 			g:written({ hueTarget = "groups/1" }, { kind = "areas" })
-			g:written({ intensity = "high", brightness = 100 }, { kind = "period" })
+			g:written({ intensity = "high", brightness = 100 },
+				{ kind = "programming", command = "Apply Sync Settings", write = "apply" })
 			assert.equals("ARMED", g:status().state)
 			assert.is_false(g:status().pending)
 		end)
@@ -419,8 +421,9 @@ describe("syncbox/guard.lua (#586)", function()
 		end)
 
 		it("arms from a read that shows the box syncing on the input and in the mode the write named (K44)", function()
+			-- Since #603 only Apply Sync Settings with Start and a level carries both in one write.
 			local fields = { mode = "video", syncActive = true, intensity = "high", brightness = 123 }
-			local tag = { kind = "sync", input = 1 }
+			local tag = { kind = "programming", command = "Apply Sync Settings", write = "apply" }
 			g:written(fields, tag)
 			read({ syncing = false }, 1000)
 			assert.equals("IDLE", g:status().state)
@@ -428,7 +431,7 @@ describe("syncbox/guard.lua (#586)", function()
 			assert.equals("IDLE", g:status().state, "another mode is not the write's")
 			read({ intensity = "moderate", brightness = 100 }, 1000)
 			local s = g:status()
-			assert.equals("ARMED", s.state, "the box rounds the period field: armed from the read")
+			assert.equals("ARMED", s.state, "the box rounds a level field: armed from the read")
 			assert.equals("video", s.intent.mode)
 			assert.equals(1, s.intent.input)
 			assert.equals(1, h.count("keeping", true))
@@ -2758,7 +2761,7 @@ describe("syncbox/guard.lua (#586)", function()
 		it("a notify that writes again finds the guard consistent", function()
 			h.deps.notify = function(what)
 				if what == "rearmed" then
-					g:written({ intensity = "high" }, { kind = "period" })
+					g:written({ intensity = "high" }, { kind = "programming", command = "Set Intensity", write = "intensity" })
 				end
 			end
 			arm()
@@ -3503,6 +3506,87 @@ describe("syncbox/guard.lua (#586)", function()
 			end
 			assert.truthy(say.a:find("switched to another input", 1, true))
 			assert.equals("input_changed", say.c)
+		end)
+	end)
+
+	-- #603 (docs/syncbox-levels-design.md 3.3, 3.8, 9.2, 9.4 D): the session's levels write, two
+	-- queue entries tagged { kind = "levels", part }, is the driver's sixth own kind.
+	describe("#603: the levels write is the driver's", function()
+		local INTENSE = { intensity = "intense" }
+		local PARTS = {
+			{ { brightness = 200 }, { kind = "levels", part = "brightness" } },
+			{ { video = INTENSE, game = INTENSE, music = INTENSE }, { kind = "levels", part = "intensity" } },
+		}
+
+		it("is one of guard.DRIVER_KINDS, the six, with origin driver for both parts", function()
+			local names = {}
+			for kind, on in pairs(guard.DRIVER_KINDS) do
+				if on then names[#names + 1] = kind end
+			end
+			table.sort(names)
+			assert.same({ "cure", "input_fix", "keep_awake", "levels", "plan_stop", "reseat" }, names)
+			for _, part in ipairs(PARTS) do
+				assert.equals("driver", guard.origin_of(part[2]), part[2].part)
+			end
+		end)
+
+		it("is ignored by written, landed and refused, from IDLE, ARMED and a hold, and notifies nothing", function()
+			for _, part in ipairs(PARTS) do
+				local fields, tag = part[1], part[2]
+				new_guard()
+				g:written(fields, tag)
+				g:landed(fields, tag, true)
+				assert.equals("IDLE", g:status().state, tag.part)
+				assert.is_false(g:status().pending, tag.part)
+				arm()
+				local notes = #h.notes
+				g:written(fields, tag)
+				g:landed(fields, tag, true)
+				g:refused(fields, tag)
+				g:landed(fields, tag, false, "overridden")
+				assert.equals("ARMED", g:status().state, tag.part)
+				assert.is_false(g:status().pending, tag.part)
+				assert.equals(notes, #h.notes, tag.part)
+				resync_stop({ specs = DV })
+				g:written(fields, tag)
+				g:landed(fields, tag, false, "not landed")
+				assert.equals("HOLDING", g:status().state, tag.part)
+			end
+		end)
+
+		it("is ignored by its kind, not only by its fields: a levels tag never clears, arms or records a start", function()
+			arm()
+			local tag = { kind = "levels", part = "brightness" }
+			g:written({ syncActive = false }, tag)
+			g:written({ hdmiSource = "input2" }, tag)
+			assert.equals("ARMED", g:status().state)
+			g:written({ mode = "game", syncActive = true }, tag)
+			assert.is_false(g:status().pending)
+			assert.equals("video", g:status().intent.mode)
+		end)
+
+		it("leaves a pending start alone when it is written and lands between the start's enqueue and landing", function()
+			local fields, tag = { mode = "video", syncActive = true }, { kind = "sync", input = 1 }
+			g:written(fields, tag)
+			for _, part in ipairs(PARTS) do
+				g:written(part[1], part[2])
+				g:landed(part[1], part[2], true)
+				g:refused(part[1], part[2])
+				assert.is_true(g:status().pending, part[2].part)
+			end
+			g:landed(fields, tag, true)
+			assert.equals("ARMED", g:status().state)
+			assert.equals("av", g:status().intent.origin)
+		end)
+
+		it("does not hold a resume while it waits in the queue (gate 7), and the resume names no level", function()
+			arm()
+			resync_stop({ specs = DV })
+			h.tgt = { video = INTENSE, game = INTENSE, music = INTENSE, brightness = 200 }
+			read_until_sent(stopped({ specs = DV }), 1)
+			assert.equals(1, #h.sent)
+			assert.same({ mode = "video", syncActive = true }, h.sent[1].fields)
+			assert.same({ kind = "guard" }, h.sent[1].tag)
 		end)
 	end)
 

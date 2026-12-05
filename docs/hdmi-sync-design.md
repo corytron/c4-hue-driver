@@ -12,6 +12,14 @@ AD12 and the rules it amends in its 2.6). The text below stays as it was
 decided; a dated **Superseded 2026-12-04** or **Amended 2026-12-04** note
 after a passage says what changed and points at the decision.
 
+**Amended 2026-12-04 (#603).** The owner's decisions of 2026-12-03 and
+2026-12-04 remove the time-of-day periods: each time a room turns on and
+Control4 syncs, the driver sets full brightness and the most intense
+setting once, and Next Intensity steps down
+([`syncbox-levels-design.md`](syncbox-levels-design.md), its decisions LD1
+to LD7). The passages they change keep their text and carry a dated note
+marked #603 (5.3, 5.6, 5.7, 9.3, section 10).
+
 The wire-level details every builder works against are in
 [`hdmi-sync-contracts.md`](hdmi-sync-contracts.md).
 
@@ -268,6 +276,22 @@ stops and starts a sync with no picture for a few seconds. That stop,
 inside the cure's window, is no sync stop: a hand-set hold stays, and the
 cure's start carries the levels the box had.
 
+**Superseded 2026-12-04** (#603,
+[`syncbox-levels-design.md`](syncbox-levels-design.md) LD1 to LD4, 3.2 to
+3.5): the owner removed the periods ("Remove all the time of day stuff and
+just go for max brightness and intensity all the time"). The three periods,
+their properties, the sunset look-up, the boundaries and the holds are
+gone, and no property takes their place. When a room turns on and Control4
+syncs, the driver writes brightness 200 and the intensity `intense` for
+video, game and music in one write, once, a second or two after the sync
+starts; it sends neither again until the room has been off and comes on
+again. A change from the Hue app, the box or programming stays for the rest
+of that session, through source and mode changes, a resync and the
+driver's picture repair, and a level Control4 programming set since the
+room last turned off is left as it is (4.2). Of the #602 note above, the
+hold is gone with the periods; the cure's start still carries the levels
+the box had (LC37). Levels that follow the room's light are #604's.
+
 **When the box leaves the path:**
 
 | What happens | The box |
@@ -355,7 +379,7 @@ Four **UI Buttons** (`uibutton` proxies) in the room's Watch menu:
 | Hue Sync | Toggles sync | Sync on or off |
 | Sync Brighter | Brightness +10 points | — |
 | Sync Dimmer | Brightness −10 points | — |
-| Sync Intensity | The next intensity (Subtle → Moderate → High → Intense → Subtle) | The current intensity |
+| Sync Intensity | The next intensity (Subtle → Moderate → High → Intense → Subtle). **Amended 2026-12-04** (#603, [`syncbox-levels-design.md`](syncbox-levels-design.md) LD5): steps down, Intense → High → Moderate → Subtle → Intense | The current intensity |
 
 Halo and other remotes, keypads and touchscreens' custom buttons get the
 same four through programming commands. Proxies are fixed for good once
@@ -383,6 +407,11 @@ Off and out-of-path properties are removed (AD1); Input Switching reads
 offers of 5.4 and gains the repair choices of a sync with no picture (the
 cure, its watch) and of the sink watch; Forget Pairing first puts the box's
 own settings back.
+
+**Amended 2026-12-04** (#603,
+[`syncbox-levels-design.md`](syncbox-levels-design.md) LD1, 2.1, 2.2): the
+three periods' properties are removed too (Periods; Day, Evening and Night
+Starts, Intensity and Brightness), and no row takes their place.
 
 ### 5.8 Every wiring, and no CEC (O17, O18)
 
@@ -650,7 +679,10 @@ owner's hands for the button.
   2. The box driver's client, pairing, identity and state.
   3. The AV switch, routing and sequencing (P1–P7).
   4. Programming, the four UI Buttons, the time-of-day periods and the
-     offers.
+     offers. **Amended 2026-12-04** (#603,
+     [`syncbox-levels-design.md`](syncbox-levels-design.md) LD1): the
+     periods this stage built (#568) are removed; each room session gets
+     full brightness and intensity once instead.
 
 ## 10. The owner's decisions (2026-11-13)
 
@@ -663,7 +695,7 @@ His answers, quoted where they changed the proposal:
 | O2 | Models | **Bridge-linked boxes only:** HSB1, HSB2, HSB3 with a bridge. No standalone mode, no camera |
 | O3 | Areas | **The box owns its area**, picked from its list; its Control4 rooms are derived |
 | O4 | Input switching | **Control4 owns inputs.** The box's own switching is offered off with one reversible click; the driver never switches back. **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md)): the first half by AD6 and AD10 (the driver turns the box's switching off by itself and keeps it off, 4.9); the second by AD8 (during a session an input Control4 did not select is put back at once, 8.2). "Control4 owns inputs" stands |
-| O5 | Selecting a source | Changed: "I always want syncing, but I want to do different things depending on the source. If it's an apple TV you'd get movie style syncing, if it's a game console you switch to the game mode, if it's an audio only source you get the music style syncing. The brightness or intensity of the syncing depends on time of day, but can be manually adjusted easily from navigators or remotes, or halo remotes or touch screens" (5.3) |
+| O5 | Selecting a source | Changed: "I always want syncing, but I want to do different things depending on the source. If it's an apple TV you'd get movie style syncing, if it's a game console you switch to the game mode, if it's an audio only source you get the music style syncing. The brightness or intensity of the syncing depends on time of day, but can be manually adjusted easily from navigators or remotes, or halo remotes or touch screens" (5.3). **Superseded 2026-12-04 in its time of day** (#603, [`syncbox-levels-design.md`](syncbox-levels-design.md) LD1 to LD3, LD6): "Remove all the time of day stuff and just go for max brightness and intensity all the time": full brightness and intensity once per room session; adjusting them from Navigators, remotes, Halo remotes and touch screens stands (4.4) |
 | O6 | Room Off | Changed: "If the room turns off power save, if the box drops out of the path but room still on, stop sync, keep picture" (5.3). **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD1): "For all wiring topologies, lets just design for rest awake, not power save": Room Off stops syncing and keeps the picture too |
 | O7 | Navigator | **Watch-menu buttons** (5.6) |
 | O8 | Sync brightness as a light | **No:** commands, a variable, the buttons |
@@ -683,6 +715,11 @@ Settled the same day, after the first round:
   today; it may move to the receiver's second output (9.2, 5.8).
 - **The periods:** Evening starts 1 hour before the controller's sunset; a
   manual adjustment is never overridden by a period boundary (5.3).
+  **Superseded 2026-12-04** (#603,
+  [`syncbox-levels-design.md`](syncbox-levels-design.md) LD1 to LD3): the
+  periods are removed. The levels are set once per room session, and a
+  change from the Hue app, the box or programming stays until the room
+  turns off (5.3).
 - **Commands during a sync** are not applied when it ends; the lamps go
   back to their state from before the sync (6.3). **Superseded 2026-12-04**
   (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9): with
@@ -698,3 +735,12 @@ Control4 did not select is put back during a session; the last word wins
 when a sync ends (amended 2026-12-05: the state from before the sync
 wins, R8 aside); a sync Control4 did not ask for is stopped while its plan
 says off or Do not sync).
+
+**Added 2026-12-04 (#603, owner, #606):** the decisions LD1 to LD7 of
+[`syncbox-levels-design.md`](syncbox-levels-design.md) 1.3: the time-of-day
+periods are removed; when a room turns on and Control4 syncs, the driver
+sets brightness 200 and the intensity `intense` for video, game and music
+in one write, once, and sends neither again until the room has been off and
+comes on again; Next Intensity and the Sync Intensity button step down,
+Intense, High, Moderate, Subtle, then Intense (LQ1, #606); levels that
+follow the room's light are #604's.

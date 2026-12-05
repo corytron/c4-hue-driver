@@ -1165,28 +1165,22 @@ ledger.rows = {
 				test = "toggles sync, steps the brightness by 10 and the intensity by one, and shows the state in the icons" } },
 		},
 	},
+	-- #603 (docs/syncbox-levels-design.md 2.1, 3, 9.4), a decision of the
+	-- owner (2026-12-03, LQ1 of 2026-12-04 on #606): stage 4's time-of-day
+	-- periods and their ten properties were removed (2.0 has shipped only as
+	-- betas; properties may go in an update). Each time a room turns on and
+	-- Control4 syncs, the box gets full brightness and intensity once; a
+	-- change from the Hue app, the box or programming stays for the session.
 	{
 		id = "E24",
-		capability = "The periods: Day, Evening (from the controller's sunset) and Night, each with its intensity "
-			.. "and brightness, applied at sync start and at each boundary while syncing; a manual change holds until "
-			.. "the source changes or sync stops",
-		gate = { "prop", "auto" },
+		capability = "Full sync brightness (200 %) and intensity (Intense in video, game and music) once per room "
+			.. "session, a change from the Hue app, the box or programming kept until the room turns off (the "
+			.. "periods and their properties removed, #603)",
+		gate = { "auto" },
 		paths = {
-			{ property = "Periods", type = "STRING", driver = "hue_syncbox" },
-			{ property = "Day Starts", type = "STRING", driver = "hue_syncbox" },
-			{ property = "Evening Starts", type = "STRING", driver = "hue_syncbox" },
-			{ property = "Night Starts", type = "STRING", driver = "hue_syncbox" },
-			{ property = "Day Intensity", type = "LIST", items = { "Subtle", "Moderate", "High", "Intense" },
-				driver = "hue_syncbox" },
-			{ property = "Evening Intensity", type = "LIST", items = { "Subtle", "Moderate", "High", "Intense" },
-				driver = "hue_syncbox" },
-			{ property = "Night Intensity", type = "LIST", items = { "Subtle", "Moderate", "High", "Intense" },
-				driver = "hue_syncbox" },
-			{ property = "Day Brightness", type = "RANGED_INTEGER", driver = "hue_syncbox" },
-			{ property = "Evening Brightness", type = "RANGED_INTEGER", driver = "hue_syncbox" },
-			{ property = "Night Brightness", type = "RANGED_INTEGER", driver = "hue_syncbox" },
-			{ auto = "a sync start, a boundary", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
-				test = "applies the period at sync start and at each boundary while syncing; a manual change holds" } },
+			{ auto = "a Control4 sync start that lands after the room turned on", proof = {
+				spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "sets full brightness and intensity once per room session" } },
 		},
 	},
 	-- #602 (docs/syncbox-awake-design.md 4.9), a decision of the owner (AQ1,

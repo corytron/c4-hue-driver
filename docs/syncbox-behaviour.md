@@ -225,7 +225,10 @@ placeholder values (box id 0A1B2C3D4E5F at 10.0.2.150, bridge
   `melancholicEnergetic`, `neutral`). They set that mode's settings whether
   it is current or not and change no mode. Another key inside → 13; a bad
   value → 15. [verified: S1 `models/execution.py:14-32, 65-67`,
-  `models/enums.py:109-124`; the refusals assumed]
+  `models/enums.py:109-124`; house #602 01:34:27 to :35, AF21: syncing
+  video, the box took `{"game": {…}, "music": {…}}` for two modes it was
+  not in, then the one PUT of all three mode objects with `brightness`
+  (#603's LM1); the refusals assumed]
 - **SB48** `{"hueTarget": id}` takes a key of `hue.groups`, or
   `groups/<n>` naming the key `<n>`, and then reads as sent (`hue.groupId`
   holding the key); anything else → 15. If the box syncs, its stream moves:

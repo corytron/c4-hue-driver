@@ -64,16 +64,6 @@ follows it.
   the Hue app or by the box itself never move a Control4 room, and a
   driver restart sends the box nothing. While another app syncs to the
   box's entertainment area the input is still switched (#557, #514).
-- The Hue Sync Box sets the sync's intensity and brightness by the time
-  of day, in three periods with their own: Day from 07:00 (High, 100 %),
-  Evening from an hour before the sunset (Moderate, 100 %) and Night from
-  22:00 (Subtle, 70 %), each start, intensity and brightness a property.
-  They apply when a sync starts and again at each change of period while
-  it runs. A change made by hand (a button, a remote, a keypad,
-  programming) holds until the source changes or the sync stops. The
-  sunset is worked out on the controller from the project's location; a
-  new Periods row says which period runs, and when 19:00 stands in for a
-  sunset the location cannot give (#568, #514).
 - Programming for the Hue Sync Box: thirteen commands (Start Sync, Stop
   Sync, Toggle Sync, Set Sync Mode, Set Intensity, Next Intensity, Set
   Brightness, Adjust Brightness, Set Entertainment Area, Apply Sync
@@ -88,12 +78,12 @@ follows it.
   (#568, #514).
 - Four buttons for Navigator on the Hue Sync Box device, for a room's
   Watch menu: Hue Sync starts or stops the sync, Sync Brighter and Sync
-  Dimmer change its brightness by 10 points, Sync Intensity steps through
-  Subtle, Moderate, High and Intense. Hue Sync's icon shows whether the
-  box syncs, Sync Intensity's the intensity now. A Hue Sync Box device
-  added with a 2.0 beta needs one reboot of the controller from System
-  Manager after this update before the icons show; Composer's offer to
-  restart Director is not enough (#568, #514).
+  Dimmer change its brightness by 10 points, Sync Intensity steps down
+  through Intense, High, Moderate and Subtle. Hue Sync's icon shows
+  whether the box syncs, Sync Intensity's the intensity now. A Hue Sync
+  Box device added with a 2.0 beta needs one reboot of the controller
+  from System Manager after this update before the icons show; Composer's
+  offer to restart Director is not enough (#568, #514).
 - The Hue Sync Box's entertainment area is chosen in Composer, from the
   areas the box lists (those whose lamps are in the device's room first),
   and kept by its identity through renames in the Hue app. An area
@@ -214,6 +204,22 @@ follows it.
   time (it skipped a lamp whose Hue view already matched, which then kept
   the TV's last colour), and no longer takes a change made to a lamp during
   one sync for its state before the next (#602).
+- The Hue Sync Box no longer sets the sync's intensity and brightness by the
+  time of day: the Day, Evening and Night periods, their nine properties,
+  the Periods row and the sunset look-up are gone, and nothing replaces
+  them in Composer. Instead, each time a room turns on and Control4 starts
+  syncing (or finds the box already syncing what the room plays), the box
+  gets full brightness (200 %) and the most intense setting in video, game
+  and music, once, a second or two after the sync starts. A change made in
+  the Hue app, on the box or by Control4 programming then stays until the
+  room turns off, through source and mode changes, HDMI resyncs and the
+  driver's picture repair, and a level that Control4 programming set since
+  the room last turned off is never overwritten. On a receiver's second
+  output with Follow Room set to None, where the driver cannot see the
+  room, a Control4 stop ends the session instead. Next Intensity and the
+  Sync Intensity button now step down: Intense, High, Moderate, Subtle,
+  then Intense again. Set Intensity and Set Brightness still set any level
+  from programming, a keypad, a remote or a custom button (#603).
 - Hue Lights, zone lights and Hue Scenes say when their lamps sync with a
   TV. A Hue Light whose lamp syncs keeps the state from before the sync,
   reads `Syncing with the TV (another app)` in Status and never goes
@@ -241,10 +247,8 @@ follows it.
 - The Hue Sync Box device now reaches the Hue Bridge on a real controller:
   its hello lost the device's id, so the bridge ignored the box, showed no
   stream label for it and could not hold the lamps through a sync pause.
-  The same cause made Periods read `No location is set in the project`
-  although the project has one (#584), made the box's timers count in whole
-  seconds, and kept the Hue Bridge's address sweep from running when mDNS
-  finds no bridge (#593).
+  The same cause made the box's timers count in whole seconds, and kept the
+  Hue Bridge's address sweep from running when mDNS finds no bridge (#593).
 - Hue Sync Box: when the room the box follows is renamed in Composer, Status and Last Action show the new name at once, and a CD player's source sync mode reads Music (found by the house probes of stage 3, #557).
 - A Hue Light, zone light or room light that turns off no longer shows a
   huge negative number (Composer shows -1.07967e+09) as its brightness target

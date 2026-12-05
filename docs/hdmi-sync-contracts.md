@@ -12,6 +12,13 @@ AD12, its 2.6 and 16.4). Rows and paragraphs it changes keep their text and
 carry a dated note or a "(#602)" mark; names and ids it adds are marked
 the same way and become fixed at release like the rest.
 
+**Amended 2026-12-04 (#603):** the time-of-day periods are removed and the
+sync's levels are set once per room session
+([`syncbox-levels-design.md`](syncbox-levels-design.md), decisions LD1 to
+LD7, its 2.1 and 9.5). Rows and paragraphs it changes keep their text and
+carry a dated note marked #603 (C1.4, C1.6, C1.9, C3, C4); it adds no name
+or id that programming sees.
+
 - C1 is the box driver's Composer and programming surface (`driver.xml`).
 - C2 is the part of the box's API the driver uses, and the state model.
 - C3 is the Lua modules and their interfaces.
@@ -96,16 +103,16 @@ be added.
 | Sync | STRING | `Video, high, brightness 100 %` or `Off (passthrough)` or `Power save` | yes |
 | Bridge Link | STRING | `Hue Bridge 001788fffe123abc, connected` / `busy` / `invalid area` / `not linked` | yes |
 | HDMI 1 Sync Mode … HDMI 4 Sync Mode | LIST | Automatic, Video, Game, Music, Do not sync / Automatic (by the input's type; an audio-only route is Music; design 5.3, O5). HSB3 shows only HDMI 1 | no |
-| Day Starts, Night Starts | STRING | `07:00`, `22:00` (24-hour; checked) | no |
-| Evening Starts | STRING | `-60` minutes from sunset (minutes, checked) | no |
-| Day Intensity, Evening Intensity, Night Intensity | LIST | Subtle, Moderate, High, Intense / High, Moderate, Subtle | no |
-| Day Brightness, Evening Brightness, Night Brightness | RANGED_INTEGER | 0–200 % / 100, 100, 70 | no |
+| Day Starts, Night Starts | STRING | `07:00`, `22:00` (24-hour; checked). **Removed 2026-12-04** (#603, [`syncbox-levels-design.md`](syncbox-levels-design.md) LD1, 2.1, 2.2): the periods go with no property in their place; an update drops the rows and their values, and each room session gets brightness 200 and `intense` once (3.2, 3.3) | no |
+| Evening Starts | STRING | `-60` minutes from sunset (minutes, checked). **Removed 2026-12-04** (#603, LD1, 2.1) | no |
+| Day Intensity, Evening Intensity, Night Intensity | LIST | Subtle, Moderate, High, Intense / High, Moderate, Subtle. **Removed 2026-12-04** (#603, LD1, 2.1) | no |
+| Day Brightness, Evening Brightness, Night Brightness | RANGED_INTEGER | 0–200 % / 100, 100, 70. **Removed 2026-12-04** (#603, LD1, 2.1) | no |
 | At Room Off | LIST | Power save, Stop syncing and keep the picture / Power save (O6). **Removed 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD1, 3.2): Room Off stops syncing and keeps the picture, and the box rests awake; an install that had Power save selected stops syncing at Room Off (3.3) | no |
 | When The Source Leaves The Box | LIST | Stop syncing and keep the picture, Power save / Stop syncing and keep the picture (O6). **Removed 2026-12-04** (#602, AD1, 3.2): a source that leaves the box stops syncing and keeps the picture | no |
 | Input Switching | STRING | what the box does by itself: `By the box: HDMI CEC and hot-plug; auto-sync on HDMI 1, 2`. **Since 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, 4.9): `Kept off by Control4`, naming a key the box refuses, one that keeps coming back on, or `linkAutoSync` that stays the box's own (Follow Room None on a second output, N4) | yes |
 | When Sync Ends By Itself | LIST | Resume after an HDMI change only, Resume unless someone stopped it, Leave it / Resume after an HDMI change only (#586, [`syncbox-resync-design.md`](syncbox-resync-design.md) 8). **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) N5, section 9): with the box's auto-sync kept off, `Leave it` means a resync ends the sync and nothing resumes it | no |
 | Sync Interruptions | STRING | `none`, `5 in the last 24 h; last 20:41, 3 s, resumed`, `Not kept: Control4 has not started this sync` (#586, 7.3) | yes |
-| Periods | STRING | the current period and the sunset's source, e.g. `Day until 18:00. No location is set in the project: 19:00 stands in for sunset` (stage 4, #568) | yes |
+| Periods | STRING | the current period and the sunset's source, e.g. `Day until 18:00. No location is set in the project: 19:00 stands in for sunset` (stage 4, #568). **Removed 2026-12-04** (#603, [`syncbox-levels-design.md`](syncbox-levels-design.md) LD1, 2.1): with the sunset look-up | yes |
 
 ### C1.5 Actions
 
@@ -120,12 +127,12 @@ be added.
 
 | Command | Parameters |
 |---|---|
-| Start Sync | — |
+| Start Sync | —. **Amended 2026-12-04** (#603, [`syncbox-levels-design.md`](syncbox-levels-design.md) 2.2, 4.2): sends `{"syncActive": true}` only, with no period's levels; its description: `Start syncing NAME` |
 | Stop Sync | — |
 | Toggle Sync | — |
 | Set Sync Mode | Mode (LIST: Video, Music, Game) |
 | Set Intensity | Intensity (LIST: Subtle, Moderate, High, Intense) |
-| Next Intensity | — (Subtle → Moderate → High → Intense → Subtle) |
+| Next Intensity | — (Subtle → Moderate → High → Intense → Subtle). **Amended 2026-12-04** (#603, [`syncbox-levels-design.md`](syncbox-levels-design.md) LD5, 4.2): steps down, Intense → High → Moderate → Subtle → Intense, and a value not known gives Intense; its description: `Step the sync intensity of NAME down to the next one (Intense, High, Moderate, Subtle, Intense)` |
 | Set Brightness | Brightness (RANGED_INTEGER 0–200 %, where 100 % leaves the picture's brightness as is) |
 | Adjust Brightness | Step (RANGED_INTEGER −200 to 200; the buttons send ±10) |
 | Set Entertainment Area | Area (DYNAMIC_LIST) |
@@ -205,6 +212,17 @@ and the period boundaries skip it while it holds (design 5.3).
 stop, inside its window, is no sync stop: a hand-set hold stays, and the
 cure's start carries the levels the box had. A level or sync-mode write
 from Control4 during a cure's seconds is folded into the cure's start.
+**Superseded 2026-12-04** (#603,
+[`syncbox-levels-design.md`](syncbox-levels-design.md) LD1 to LD3, 3.2 to
+3.5, 4.2, 4.3): no period, no boundary and no hold remain. When a room
+turns on and Control4 syncs, the driver writes brightness 200 and `intense`
+for video, game and music once, and sends neither again until the room's
+next off edge (3.4); a change from the Hue app, the box or programming
+stays for that session. Control4's level commands claim their field when
+they land, and the session's write leaves a claimed field out. INTENSITY,
+BRIGHTNESS and events 4 and 5 follow the read that shows the write, as for
+any change. Of the #602 note, the hold is gone; the fold stands, and a
+level folded into the cure's start claims when that start lands (LC40).
 
 ## C2. The box's API as the driver uses it
 
@@ -289,10 +307,11 @@ does. Each module has its own spec.
 | `syncbox/programming.lua` | Commands, events, conditionals and variables (C1.6–C1.9) |
 | `syncbox/offers.lua` | The Sync Box Settings choices and Attention |
 | `syncbox/guard.lua` | The Resume Guard (#586, [`syncbox-resync-design.md`](syncbox-resync-design.md) 3, 6.2): the intent, the evidence ladder, the hold and the gated resume; the Control4 view |
-| `syncbox/periods.lua` | The Day, Evening and Night periods: `periods.new(ctx)`, `p:current(now)`, `p:next_boundary(now)`, the sunset source (the Scheduler Agent's daily sunset entry if a driver hears it fire, else the sunset computed from the project's location; a clock time stands in when neither works); and the manual hold |
+| `syncbox/periods.lua` | The Day, Evening and Night periods: `periods.new(ctx)`, `p:current(now)`, `p:next_boundary(now)`, the sunset source (the Scheduler Agent's daily sunset entry if a driver hears it fire, else the sunset computed from the project's location; a clock time stands in when neither works); and the manual hold. **Removed 2026-12-04** (#603, [`syncbox-levels-design.md`](syncbox-levels-design.md) LD1, 2.1, 2.2): the module goes whole, with its boundary timer and its holds; their PersistData key `syncbox_period_holds` is deleted once at late init |
 | `syncbox/awake.lua` (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) section 4, 16.2) | Keep-awake: `awake.new(ctx)`; `a:observe(model)`, `a:failed()`, `a:started(origin)`, `a:room_off()`, `a:status()`, `a:reset(why)`. Wakes a box that sleeps with `{"hdmiActive": true}` alone, within its gates and back-off, and holds a wake where it could turn a TV on (R5) |
 | `syncbox/seat.lua` (#602, sections 5 to 8, 16.2) | The seat record and the inputs at risk, the start recipes (`s:start_plan`), the no-picture watchdog, the cure (and the re-seat behind `seat.REMEDY`), the input put-back during a session, the stop of a sync Control4 did not ask for, the cure's window and the view held through it |
 | `syncbox/own.lua` (#602, 4.9, 16.2) | The box's own automations kept off: `own.new(ctx)`; `o:observe(model)`, `o:record()`, `o:restore(done)` (Forget Pairing), `o:restore_blind()` (`OnDriverRemovedFromProject`), `o:row()`, `o:reset(why)` |
+| `syncbox/levels.lua` (#603, [`syncbox-levels-design.md`](syncbox-levels-design.md) section 3, 9.2) | The session's levels: `levels.new(ctx)`; `l:observe(model)`, `l:started(origin)`, `l:room_off(source)`, `l:claim(field, mode)`, `l:baseline(kind)`, `l:followed()`, `l:reset(why)`, `l:status()`, `l:describe()`. Once per room session, at the read that shows a Control4 start land, writes brightness 200 and `intense` for the three modes, leaving out what Control4 claimed; one record per box, persisted under `syncbox_levels` |
 
 Since #602 ([`syncbox-awake-design.md`](syncbox-awake-design.md) 16.2):
 `offers.lua` keeps the wiring offer, its Restore, Resume Sync Now and the
@@ -304,6 +323,14 @@ repair choices, and the input-switching choices are gone; `queue.lua` takes
 window (section 9); `av.lua` and `follow.lua` run the pre-flight and report
 the session and the plan (5.2, 8.2, 8.4).
 
+Since #603 ([`syncbox-levels-design.md`](syncbox-levels-design.md) 9.2):
+`queue.lua` takes the mode objects `video`, `game` and `music` (each
+`{ intensity }` only) and `{ once = true }`, an entry that ends at the
+first read after the box's answer (3.6); `state.lua` gains
+`model.intensities`; `programming.lua` claims a level at its write's
+landing and steps Next Intensity down; `av.lua` queues no period fields;
+`guard.lua` counts `levels` among the driver's kinds.
+
 **Sunset source, decided in stage 4 (#568):** computed on the controller from
 `C4:GetProjectProperty("Latitude"/"Longitude")` (the location Director uses
 for its own sunrise and sunset) with the standard solar formulas; the
@@ -311,6 +338,10 @@ Scheduler Agent's sunset entries are for Composer programming and call no
 driver back. Without a usable location, 19:00 stands in and the row says why.
 The Periods row shows today's sunset, which roughly locates the house: treat
 it as private in public reports.
+**Superseded 2026-12-04** (#603,
+[`syncbox-levels-design.md`](syncbox-levels-design.md) LD1, 2.1): the
+sunset look-up goes with the periods and the Periods row; the driver no
+longer reads the project's location.
 
 **Moved into `src/common/`** before the box driver exists (beta stage 1):
 - `common/https.lua`: the bridge's HTTPS core, with its CA bundle, peer
@@ -325,7 +356,7 @@ The bridge's modules call them, and the bridge's specs pass unchanged.
 | From the proxy (5001) | The driver |
 |---|---|
 | `ON` | Queues `hdmiActive: true`; sends `ON` to the proxy once the box reads on |
-| `SET_INPUT {INPUT, OUTPUT, AUDIO, VIDEO}` | Input n = `INPUT − 999` for video or `− 2999` for audio; an n the box lacks is refused with Last Action `Not switched: this box has 1 HDMI input`. Queues one PUT: `hdmiSource: inputN`, wake if in power save, `syncActive: true` with the input's mode (its HDMI n Sync Mode; `Automatic` by the input's type, Music for an audio-only route) and the period's intensity and brightness (design 5.3). `Do not sync` sends only the input. Confirms `INPUT_OUTPUT_CHANGED {INPUT, OUTPUT, AUDIO, VIDEO}` only when a read shows the input. Retries every 2 s, 4 tries, then Last Action `Not switched: the box did not change input` |
+| `SET_INPUT {INPUT, OUTPUT, AUDIO, VIDEO}` | Input n = `INPUT − 999` for video or `− 2999` for audio; an n the box lacks is refused with Last Action `Not switched: this box has 1 HDMI input`. Queues one PUT: `hdmiSource: inputN`, wake if in power save, `syncActive: true` with the input's mode (its HDMI n Sync Mode; `Automatic` by the input's type, Music for an audio-only route) and the period's intensity and brightness (design 5.3). `Do not sync` sends only the input. Confirms `INPUT_OUTPUT_CHANGED {INPUT, OUTPUT, AUDIO, VIDEO}` only when a read shows the input. Retries every 2 s, 4 tries, then Last Action `Not switched: the box did not change input`. **Amended 2026-12-04** (#603, [`syncbox-levels-design.md`](syncbox-levels-design.md) 2.1, 3.2, 3.3): the start carries no intensity or brightness; at the first Control4 start of a room session, the levels follow in a write of their own once a read shows the start |
 | `OFF` | The At Room Off setting (default `mode: powersave`); `OFF` to the proxy once done. **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD1, 3.1): `syncActive: false`, the box stays awake in passthrough; `OFF` to the proxy once a read shows it (at once on a box not syncing) |
 | `DISCONNECT_OUTPUT` without `OFF` | The When The Source Leaves The Box setting (default `syncActive: false`, HDMI on). **Superseded 2026-12-04** (#602, AD1, 3.1): always `syncActive: false`, HDMI on; the property is gone |
 | `CONNECT_OUTPUT` | Nothing beyond noting it |
