@@ -32,6 +32,14 @@ present, this page and the code win. Brought up to date on 2026-11-13
   (AM10, AM14), then
   `v2.0-beta.7`. The older 2.0 documents carry dated notes where the
   contract changed them (its 2.6).
+- **2.0 "Luthen" beta 7, build 755** (2026-12-05; #602, PR #605): the
+  sync box rests awake (no power save; the box's own power-save and
+  automations kept off), a sync with no picture is cured by the input
+  re-seat and then a short sleep and wake (Fix Sync Picture as an action and
+  a command), an input moved during a session is put back, and after a sync
+  the lamps fade back to their state from before it. AM10, AM24, AM25, AM30
+  and AM32 measured on the house; the lamp put-back's fade (AM14, AM26) is
+  checked after the install.
 - **2.0 "Luthen" beta 6, build 739** (2026-12-03; beta 5 plus #593, PR
   #594): on the controller `C4` is userdata, and eight checks that it was a
   table were always false there. Fixed: the sync box's hello carries its
