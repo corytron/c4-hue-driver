@@ -23,7 +23,7 @@ describe("syncbox/programming.lua (#568)", function()
 	local programming, state, c4, p, sq, periods, actions, current, busy
 
 	local NAMES = { "SYNC_ACTIVE", "SYNC_MODE", "INTENSITY", "BRIGHTNESS", "HDMI_INPUT", "HDMI_INPUT_NAME",
-		"ENTERTAINMENT_AREA", "POWER", "ONLINE", "SYNC_INTERRUPTED" }
+		"ENTERTAINMENT_AREA", "POWER", "ONLINE", "SYNC_INTERRUPTED", "SYNC_READY" }
 
 	-- The recording queue: every set kept; target() merges the sets not yet
 	-- ended, as the real queue's; finish(i, ok, why, detail) ends set i.
@@ -149,7 +149,7 @@ describe("syncbox/programming.lua (#568)", function()
 	end)
 
 	describe("the variables (C1.9)", function()
-		it("adds the ten in C1.9's order, the volatile one last, read-only and shown, by name from 1001", function()
+		it("adds the eleven in C1.9's order, the volatile ones last, read-only and shown, by name from 1001", function()
 			p:init()
 			assert.same(NAMES, c4.variable_names)
 			local types = {}
@@ -160,16 +160,18 @@ describe("syncbox/programming.lua (#568)", function()
 				assert.is_true(v.read_only)
 				assert.is_false(v.hidden)
 			end
-			assert.same({ "BOOL", "STRING", "STRING", "NUMBER", "INT", "STRING", "STRING", "STRING", "BOOL", "BOOL" },
-				types)
+			assert.same({ "BOOL", "STRING", "STRING", "NUMBER", "INT", "STRING", "STRING", "STRING", "BOOL", "BOOL",
+				"BOOL" }, types)
 			assert.equal("0", c4.variables.SYNC_INTERRUPTED.value)
+			assert.equal("0", c4.variables.SYNC_READY.value)
+			assert.equal(1011, c4.variables.SYNC_READY.id, "#602: the eleventh, appended")
 			assert.same({}, c4.calls_to("SetVariable"), "nothing set in OnDriverInit")
 		end)
 
 		it("starts each at its persisted value; a stored value it cannot hold reads the default", function()
 			c4.persist[programming.PERSIST_KEY] = { v = { SYNC_ACTIVE = "1", SYNC_MODE = "game", INTENSITY = "loud",
 				BRIGHTNESS = "999", HDMI_INPUT = "2", HDMI_INPUT_NAME = "PlayStation", POWER = "on", ONLINE = "1",
-				SYNC_INTERRUPTED = "1" },
+				SYNC_INTERRUPTED = "1", SYNC_READY = "1" },
 				area = F.AREA.tv }
 			p:init()
 			assert.equal("1", c4.variables.SYNC_ACTIVE.value)
@@ -181,6 +183,7 @@ describe("syncbox/programming.lua (#568)", function()
 			assert.equal("on", c4.variables.POWER.value)
 			assert.equal("1", p:value("ONLINE"))
 			assert.equal("0", c4.variables.SYNC_INTERRUPTED.value, "the volatile one is never read back (#586)")
+			assert.equal("0", c4.variables.SYNC_READY.value, "nor the driver's Ready (#602)")
 		end)
 
 		it("goes on when the variables exist already (an update in place: AddVariable answers false)", function()
@@ -216,10 +219,9 @@ describe("syncbox/programming.lua (#568)", function()
 			assert.equal("Sync Interrupted", programming.EVENT_NAMES[13])
 			assert.equal("Sync Resumed", programming.EVENT_NAMES[14])
 			assert.equal("Sync Resume Given Up", programming.EVENT_NAMES[15])
-			assert.equal(15, #programming.EVENT_NAMES)
-			local last = programming.VARIABLES[#programming.VARIABLES]
-			assert.same({ name = "SYNC_INTERRUPTED", type = "BOOL", default = "0", volatile = true }, last)
-			assert.equal(10, #programming.VARIABLES)
+			assert.equal(17, #programming.EVENT_NAMES)
+			assert.same({ name = "SYNC_INTERRUPTED", type = "BOOL", default = "0", volatile = true },
+				programming.VARIABLES[10])
 		end)
 
 		it("sets the variable before the event: interrupted, resumed, given up, released (K29)", function()
@@ -594,15 +596,15 @@ describe("syncbox/programming.lua (#568)", function()
 			assert.same({}, periods.holds, "starting is no manual adjustment")
 		end)
 
-		it("Stop Sync and Power Save end the manual holds at once, so a Start right after takes the period's values",
-			function()
+		it("Stop Sync ends the manual holds at once, so a Start right after takes the period's values; Power Save "
+			.. "changes nothing (#602)", function()
 				periods.held_now = { brightness = true }
 				p:command("Stop Sync", {})
 				assert.same({ "stop" }, periods.releases)
 				p:command("Start Sync", {})
 				assert.same({ syncActive = true, intensity = "moderate", brightness = 90 }, sq:last())
 				p:command("Power Save", {})
-				assert.same({ "stop", "stop" }, periods.releases)
+				assert.same({ "stop" }, periods.releases, "refused: nothing stopped, nothing released")
 			end)
 
 		it("Start Sync leaves out what the periods hold", function()
@@ -818,9 +820,7 @@ describe("syncbox/programming.lua (#568)", function()
 				"Apply Sync Settings not done: the box has no entertainment area named Kitchen" }, actions)
 		end)
 
-		it("Power Save and Wake", function()
-			p:command("Power Save")
-			assert.same({ mode = "powersave" }, sq:last())
+		it("Wake wakes the box from power save", function()
 			p:command("Wake")
 			assert.same({ hdmiActive = true }, sq:last())
 		end)
@@ -844,8 +844,9 @@ describe("syncbox/programming.lua (#568)", function()
 
 		it("takes the names with underscores and in any case, and refuses a command it does not know", function()
 			assert.is_true(p:command("Set_Sync_Mode", { Mode = "music" }))
-			assert.is_true(p:command("POWER SAVE"))
-			assert.is_false(p:command("Make Coffee", {}))
+			assert.is_true(p:command("WAKE"))
+			assert.same({ false, "refused" }, { p:command("POWER SAVE") }, "known, and refused (#602)")
+			assert.same({ false, "unknown command" }, { p:command("Make Coffee", {}) })
 		end)
 
 		it("says the driver is still starting when the queue is not built yet", function()
@@ -883,7 +884,7 @@ describe("syncbox/programming.lua (#568)", function()
 
 			it("words each failure", function()
 				p:command("Wake")
-				p:command("Power Save")
+				p:command("Set Sync Mode", { Mode = "Game" })
 				p:command("Stop Sync")
 				p:command("Set Intensity", { Intensity = "High" })
 				sq:finish(1, false, "not landed")
@@ -891,7 +892,7 @@ describe("syncbox/programming.lua (#568)", function()
 				sq:finish(3, false, "not sent", "not paired")
 				sq:finish(4, false, "not sent", "the client is busy")
 				assert.same({ "Not turned on: the box did not wake from power save",
-					"Not turned off: the box refused it (code 15)",
+					"Sync mode not changed: the box refused it (code 15)",
 					"Not stopped: the box is not paired; run Pair Sync Box",
 					"Intensity not changed: the client is busy" }, actions)
 			end)
@@ -908,6 +909,263 @@ describe("syncbox/programming.lua (#568)", function()
 				p:command("Set Sync Mode", { Mode = "Game" })
 				sq:finish(2, false, "busy")
 				assert.same({ "Sync mode not changed: " .. programming.TEXT.BUSY }, actions)
+			end)
+		end)
+	end)
+
+	-- #602 (docs/syncbox-awake-design.md 3.4, 4.6, 5.4, 5.5, 8.2): the box
+	-- rests awake; Ready, Get Ready, and the start-type intents.
+	describe("the box rests awake (#602)", function()
+		local started, selected, ready_calls
+
+		before_each(function()
+			current = model_of("HSB1") -- passthrough on HDMI 2
+			started, selected, ready_calls = {}, {}, {}
+			p = new_p({
+				started = function(origin) started[#started + 1] = origin end,
+				selected = function(n) selected[#selected + 1] = n end,
+				name = function() return "Living Room Sync Box" end,
+				get_ready = function(done)
+					ready_calls[#ready_calls + 1] = done
+					return true, "Getting the sync box ready on HDMI 1"
+				end,
+			})
+			p:init()
+		end)
+
+		it("appends Get Ready, events 16 and 17 and the eleventh variable; no id moves", function()
+			local E = programming.EVENTS
+			assert.equal(16, E.SYNC_READY)
+			assert.equal(17, E.SYNC_NOT_READY)
+			assert.equal("Sync Ready", programming.EVENT_NAMES[16])
+			assert.equal("Sync Not Ready", programming.EVENT_NAMES[17])
+			assert.equal(15, E.SYNC_RESUME_GIVEN_UP)
+			assert.same({ name = "SYNC_READY", type = "BOOL", default = "0", volatile = true },
+				programming.VARIABLES[11])
+			assert.equal(11, #programming.VARIABLES)
+			assert.equal("Get Ready", programming.COMMANDS[14])
+			assert.equal("Fix Sync Picture", programming.COMMANDS[#programming.COMMANDS], "appended (design 7.7)")
+			assert.equal(15, #programming.COMMANDS)
+			assert.equal("Power Save", programming.COMMANDS[11], "kept in its place")
+			assert.equal("Wake", programming.COMMANDS[12])
+		end)
+
+		it("Power Save sends nothing and says so, and warns once a run (design 3.4, AC5)", function()
+			local warned = {}
+			log.sink = function(line) if line:find("refused", 1, true) then warned[#warned + 1] = line end end
+			assert.same({ false, "refused" }, { p:command("Power Save") })
+			assert.same({}, sq.sets)
+			assert.same({ "Not done: Living Room Sync Box stays awake; the driver no longer lets it rest in power save "
+				.. "(#602)" }, actions)
+			p:command("Power Save")
+			assert.equal(2, #actions)
+			local warn_lines = 0
+			for _, line in ipairs(warned) do
+				if line:find("[WARN]", 1, true) then warn_lines = warn_lines + 1 end
+			end
+			assert.equal(1, warn_lines, "logged once a run at warning level")
+			assert.same({}, started, "no start-type intent")
+			assert.same({}, periods.releases)
+			p = new_p()
+			p:command("Power Save")
+			assert.equal("Not done: the sync box stays awake; the driver no longer lets it rest in power save (#602)",
+				actions[3])
+		end)
+
+		it("tells keep-awake of every start-type intent it queues, and of nothing else (design 4.6)", function()
+			p:command("Start Sync")
+			p:command("Toggle Sync")             -- the start pending: a stop
+			p:command("Stop Sync")
+			sq.sets = {}
+			p:command("Toggle Sync")             -- a start
+			p:command("Set Sync Mode", { Mode = "Game" })
+			p:command("Set Intensity", { Intensity = "High" })
+			p:command("Apply Sync Settings", { Brightness = "50" })
+			p:command("Apply Sync Settings", { Start = "Start" })
+			p:command("Wake")
+			p:command("Select HDMI Input", { Input = "HDMI 1" })
+			p:button("Hue Sync")                 -- the start pending: a stop
+			assert.same({ "start_sync", "toggle_sync", "set_sync_mode", "apply_sync_settings", "wake" }, started)
+			sq.refuse = "the queue does not take it"
+			p:command("Start Sync")
+			assert.equal(5, #started, "a write the queue refused is no intent")
+		end)
+
+		it("Select HDMI Input tells the driver the input Control4 chose (design 8.2, AC73)", function()
+			p:command("Select HDMI Input", { Input = "HDMI 3" })
+			assert.same({ 3 }, selected)
+			p:command("Select HDMI Input", { Input = "HDMI 9" })
+			assert.same({ 3 }, selected, "a refused input is no selection")
+		end)
+
+		it("Get Ready asks the driver, says its answer, starts no sync and is a start-type intent (design 5.4)",
+			function()
+				assert.is_true(p:command("Get Ready"))
+				assert.equal(1, #ready_calls)
+				assert.same({}, sq.sets, "the driver's own writes: none from here")
+				assert.same({ "Getting the sync box ready on HDMI 1" }, actions)
+				assert.same({ "get_ready" }, started)
+				ready_calls[1](false, "Not ready: the box did not wake")
+				ready_calls[1](true, "twice")
+				assert.same({ "Getting the sync box ready on HDMI 1", "Not ready: the box did not wake" }, actions,
+					"its later answer once")
+			end)
+
+		it("Get Ready: the driver's refusal, an error, no driver yet", function()
+			p = new_p({ started = function(o) started[#started + 1] = o end,
+				get_ready = function() return false, "Not ready: the box is not paired" end })
+			assert.same({ false, "not done" }, { p:command("Get Ready") })
+			assert.same({ "Not ready: the box is not paired" }, actions)
+			assert.same({}, started)
+			p = new_p({ get_ready = function() error("boom") end })
+			assert.is_false(p:command("Get Ready"))
+			assert.equal("Not made ready: an error; see the Lua output", actions[2])
+			p = new_p()
+			assert.is_false(p:command("Get_Ready"))
+			assert.equal("Not made ready: the driver is still starting", actions[3])
+			p = new_p({ get_ready = function() return true end })
+			p:command("Get Ready")
+			assert.equal("Getting the sync box ready", actions[4])
+		end)
+
+		-- #602 (design 7.7, AD13 of 2026-12-05): Fix Sync Picture, the command and the Composer action of
+		-- the same name (one dispatch key): the driver's run of the seat module's sequence.
+		describe("Fix Sync Picture (design 7.7)", function()
+			local runs
+
+			local function with_fix(fix)
+				runs = {}
+				p = new_p({
+					started = function(origin) started[#started + 1] = origin end,
+					fix_picture = function(done)
+						runs[#runs + 1] = done
+						return fix(done)
+					end,
+				})
+			end
+
+			it("asks the driver, says the run's first line at once and its end later, sends nothing itself and is a "
+				.. "start-type intent", function()
+				with_fix(function()
+					return true, "Fix Sync Picture on HDMI 1: re-seating the input, then a short power save and wake "
+						.. "if there is still no picture"
+				end)
+				assert.is_true(p:command("Fix Sync Picture"))
+				assert.equal(1, #runs)
+				assert.same({}, sq.sets, "the seat module's writes: none from here")
+				assert.same({ "Fix Sync Picture on HDMI 1: re-seating the input, then a short power save and wake if "
+					.. "there is still no picture" }, actions)
+				assert.same({ "fix_sync_picture" }, started)
+				runs[1](true, "Fix Sync Picture on HDMI 1: re-seated the input (via HDMI 3); picture back after 7 s")
+				runs[1](false, "twice")
+				assert.equal(2, #actions, "its end once")
+				assert.equal("Fix Sync Picture on HDMI 1: re-seated the input (via HDMI 3); picture back after 7 s",
+					actions[2])
+				assert.same({ true }, { p:command("FIX_SYNC_PICTURE") }, "by any spelling of its name")
+			end)
+
+			it("says the driver's refusal with its reason, and is no start-type intent then", function()
+				with_fix(function() return false, "the box is being repaired already (re-seating HDMI 1)" end)
+				assert.same({ false, "not done" }, { p:command("Fix Sync Picture") })
+				assert.same({ "Fix Sync Picture not done: the box is being repaired already (re-seating HDMI 1)" },
+					actions)
+				assert.same({}, started)
+				assert.same({}, sq.sets)
+			end)
+
+			it("says an end that came before the first answer, and only it", function()
+				with_fix(function(done)
+					done(false, "Fix Sync Picture on HDMI 1 ended: Control4 selected an input")
+					return true, "Fix Sync Picture on HDMI 1: re-seating the input"
+				end)
+				assert.is_true(p:command("Fix Sync Picture"))
+				assert.same({ "Fix Sync Picture on HDMI 1 ended: Control4 selected an input" }, actions)
+			end)
+
+			it("an error, an end with no words, no driver yet", function()
+				with_fix(function() error("boom") end)
+				assert.is_false(p:command("Fix Sync Picture"))
+				assert.equal("Fix Sync Picture not done: an error; see the Lua output", actions[1])
+				with_fix(function() return true end)
+				p:command("Fix Sync Picture")
+				assert.equal("Fix Sync Picture: running", actions[2])
+				runs[1](false)
+				assert.equal("Fix Sync Picture ended", actions[3])
+				p = new_p()
+				assert.is_false(p:command("Fix Sync Picture"))
+				assert.equal("Fix Sync Picture not done: the driver is still starting", actions[4])
+			end)
+		end)
+
+		it("Toggle Sync during a cure reads the view, not the cure's sleep in the queue (design 7.5)", function()
+			current = model_of("HSB2") -- the seat module's view: syncing
+			sq:set({ mode = "powersave" }, { kind = "cure", step = "sleep" }, function() end)
+			p:command("Toggle Sync")
+			assert.same({ syncActive = false }, sq:last(), "the Hue Sync button stops what the view shows")
+		end)
+
+		describe("Ready (design 5.4, 5.5)", function()
+			it("sets SYNC_READY before its event, and fires 16 and 17 only on a change", function()
+				p:ready(false) -- the baseline
+				local mark = #c4.calls
+				assert.is_true(p:ready(true))
+				assert.same({ "SET SYNC_READY=1", "EVENT 16" }, trace(mark))
+				mark = #c4.calls
+				assert.is_false(p:ready(true))
+				assert.same({}, trace(mark), "unchanged: nothing")
+				assert.is_true(p:ready(false))
+				assert.same({ "SET SYNC_READY=0", "EVENT 17" }, trace(mark))
+			end)
+
+			it("takes the first value after a start as a baseline: set, no event (even the default)", function()
+				local mark = #c4.calls
+				assert.is_true(p:ready(true))
+				assert.same({ "SET SYNC_READY=1" }, trace(mark))
+				p = new_p()
+				p:init()
+				mark = #c4.calls
+				assert.is_false(p:ready(false))
+				assert.same({ "SET SYNC_READY=0" }, trace(mark), "Director may hold a 1 from before an update")
+			end)
+
+			it("is never stored and nothing reads it back", function()
+				p:ready(false)
+				p:ready(true)
+				p:observe(current)
+				local stored = c4.persist[programming.PERSIST_KEY]
+				assert.is_nil(stored.v.SYNC_READY)
+				assert.equal("1", p:value("SYNC_READY"))
+			end)
+
+			it("tells the change callback, after the event", function()
+				local seen = {}
+				p = new_p({ changed = function(names) seen[#seen + 1] = { names = names, fired = #c4.events_fired } end })
+				p:init()
+				p:ready(false)
+				p:ready(true)
+				assert.same({ { names = { "SYNC_READY" }, fired = 1 } }, seen)
+			end)
+
+			it("ready_seen settles a change on two reads at least 2 s apart, and a flap cancels it", function()
+				assert.is_false(p:ready_seen(false), "the baseline at once")
+				local mark = #c4.calls
+				assert.is_true(p:ready_seen(true), "waits for a confirming read")
+				c4.advance(1000)
+				assert.is_true(p:ready_seen(true), "1 s is not enough")
+				assert.same({}, trace(mark))
+				c4.advance(1000)
+				assert.is_false(p:ready_seen(true))
+				assert.same({ "SET SYNC_READY=1", "EVENT 16" }, trace(mark))
+				mark = #c4.calls
+				p:ready_seen(false)
+				c4.advance(1000)
+				p:ready_seen(true) -- back before it settled
+				c4.advance(2000)
+				p:ready_seen(false)
+				assert.same({}, trace(mark), "the flap started the settle again")
+				c4.advance(2000)
+				p:ready_seen(false)
+				assert.same({ "SET SYNC_READY=0", "EVENT 17" }, trace(mark))
 			end)
 		end)
 	end)
@@ -1003,6 +1261,18 @@ describe("syncbox/programming.lua (#568)", function()
 
 		it("answers false for a conditional it does not have", function()
 			assert.is_false(p:test("BOOL_RAINING", { VALUE = "True" }))
+		end)
+
+		it("Sync Ready as a BOOL from SYNC_READY (#602, design 5.4)", function()
+			assert.same({ name = "BOOL_SYNC_READY", label = "Sync Ready", kind = "BOOL", var = "SYNC_READY" },
+				programming.CONDITIONALS[#programming.CONDITIONALS])
+			assert.equal(8, #programming.CONDITIONALS)
+			assert.is_true(p:test("BOOL_SYNC_READY", { VALUE = "False" }), "0 at start")
+			p:ready(true)
+			assert.is_true(p:test("BOOL_SYNC_READY", { VALUE = "True" }))
+			assert.is_true(p:test("Sync Ready", {}))
+			p:ready(false)
+			assert.is_false(p:test("BOOL_SYNC_READY", { VALUE = "True" }))
 		end)
 
 		it("an intensity not known yet equals nothing", function()

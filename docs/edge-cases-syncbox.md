@@ -2,6 +2,8 @@
 
 > **Research (2026-11-13) for issue #514**, the 2.0 feature, written before any design or contract, against `main` at release 1.8 (build 644); "today" and `[code: …]` mean that code. Read-only. It enumerates the lifecycle corner cases on the box's side, the Hue side and the Control4 side, and their interactions, and recommends per case what the drivers do on their own, what they only offer, and what never happens without a click. Five research notes were written at the same time: [`syncbox-control4-research.md`](syncbox-control4-research.md) (R3, Control4) and [`syncbox-comparables-research.md`](syncbox-comparables-research.md) (R6, comparables) were read before this one was finished and agree with its direction; `docs/syncbox-api-research.md`, `docs/entertainment-areas-research.md` and `docs/syncbox-architecture-research.md` did not exist yet and are not linked. Where they settle a fact or a device model differently, they win, and the rows here keep their class and change only where the text shows.
 
+> **Amended 2026-12-04 (#602).** The owner's answers of 2026-12-03 and 2026-12-04 (AQ1 to AQ5) make the box rest awake and let Control4 run it ([`syncbox-awake-design.md`](syncbox-awake-design.md), decisions AD1 to AD12, its 2.6). For the sync box they reverse rule 4's "never corrected by itself" during a session and rule 5's "only by a click". Each row and recommendation they change keeps its text and carries a dated note.
+
 This note does for the sync box what [`edge-cases-motion.md`](edge-cases-motion.md)
 did for motion sensors. It builds on the lights' and scenes' lifecycle
 ([`edge-cases-hue.md`](edge-cases-hue.md), [`edge-cases-control4.md`](edge-cases-control4.md),
@@ -81,11 +83,31 @@ the motion note hold. For the sync box they read:
    rule 2): the Resume Guard restores Control4's own intent, never an
    outside choice. It only resumes a sync Control4 started, after evidence
    of an HDMI change, under a plan that still says sync.
+   **Superseded 2026-12-04** (#602,
+   [`syncbox-awake-design.md`](syncbox-awake-design.md) AD8, AD10, 8.2,
+   8.4): reversed by the owner (AQ3, AQ5) for the box's input and sync.
+   During a session (Control4 watching or listening through the box) an
+   input Control4 did not select is put back at once, whatever the other
+   input holds, in every wiring; and a sync whose last Control4 word is not
+   a start is stopped, once per link, while Control4's plan says off or Do
+   not sync. The
+   box's changes are still reported, and Director itself is still never
+   corrected: the driver acts only on its own box.
 5. **The box's own automations are Hue-side automations.** CEC input switch,
    hot-plug input switch, auto-sync on link and the power-save triggers act
    on their own, like the Hue automations of #280. They are read and shown,
    and changed only by a click that can be undone, as the Hue Automations
    action does ([`hue-automation-audit-design.md`](hue-automation-audit-design.md)).
+   **Superseded 2026-12-04** (#602,
+   [`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, AD10, AR5,
+   4.9): reversed by the owner (AQ1, AQ5) for the sync box. Once the box is
+   paired the driver turns them off by itself and keeps them off for as long
+   as the box is in the project, writing a key again whenever a read shows
+   it on; on a second output with Follow Room None `linkAutoSync` stays the
+   box's own (N4). The box's values are recorded once and put back by Forget
+   Pairing. The wiring settings (`arcBypassMode`, `soloMode`) still change
+   only by a click, and the Hue Bridge's automation audit (#280) keeps its
+   click: it is about the bridge, not the box.
 6. **The registration is a secret bound to one box.** It goes only to a host
    whose certificate and answer name the stored `uniqueId`, and never moves
    to another box by itself, as the bridge's key never goes to another bridge
@@ -190,7 +212,7 @@ Kitchen; the paired bridge 001788fffe123abc.
 | B21 | Inputs renamed or retyped in the Hue Sync app | `hdmi.inputN.name` and `type`. | Shown on the Inputs row beside the Control4 source; connection names cannot change (K4). Naming the box's inputs after their Control4 sources is offered once a source is connected. | auto (display); offered | Renaming Control4 devices after input names; writing input names by itself. | Inputs row "HDMI 1: Apple TV (box: Apple TV, linked); HDMI 2: PS5 (box: Game console, plugged)". |
 | B22 | Box renamed in the Hue Sync app | `device.name`. | The names rule of 1.2 (D6), if it is extended to boxes (Q5): the Composer device follows, Control4 winning a clash; otherwise the Hue Name row only. | auto (Q5) | — | Last Action "Renamed Living Room Sync Box to TV Box (renamed in Hue Sync)". |
 | B23 | Mode, intensity, brightness, area or input changed in the Hue Sync app or by the box | Seen at the next poll (F4). | The driver's variables follow and its events fire once per change, whatever made it (as lights do, L6, L68); the input change is reported to the proxy only as `INPUT_OUTPUT_CHANGED`, which Director ignores (K2). | auto | Undoing the change. | Log "syncbox: sync started outside Control4 (video, TV area)"; the variables. |
-| B24 | The box's own automations are on (input switch by CEC or hot-plug, auto-sync on link, the power-save triggers) | `behavior` (F8). | Listed on a Box Automations row. An input switch that is on gets one Attention item, because it changes the picture behind Control4's back (I1); the others stay on the row. | offered (Sync Box Settings turns the input switches off; a second row puts them back) | Writing `behavior` by itself. | Attention "Living Room Sync Box switches inputs by itself (CEC on HDMI 1 and 2): Control4 may show the wrong source (Sync Box Settings)". |
+| B24 | The box's own automations are on (input switch by CEC or hot-plug, auto-sync on link, the power-save triggers) | `behavior` (F8). | Listed on a Box Automations row. An input switch that is on gets one Attention item, because it changes the picture behind Control4's back (I1); the others stay on the row. | offered (Sync Box Settings turns the input switches off; a second row puts them back) | Writing `behavior` by itself. | Attention "Living Room Sync Box switches inputs by itself (CEC on HDMI 1 and 2): Control4 may show the wrong source (Sync Box Settings)". **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, AD10, 4.9): auto, no click; the driver turns all of them off and keeps them off (rule 5's note); the row reads `Kept off by Control4`, and Attention comes only for a key the box refuses or one that keeps coming back on. |
 | B25 | Overheating, or its supply too weak | `overheating`, `undervolt` (F2). | Status and Attention at once; nothing else. | auto | — | Status "Sync box overheating: give it air" / "Sync box power too low: use its own adapter". |
 | B26 | A preset made, renamed or deleted in the Hue Sync app | `presets`. | The preset picker follows; programming that names a deleted preset logs and does nothing; one made again under the same name is offered as the new target (§6). | auto; offered | Running another preset on a name match by itself. | Last Action "Not run: preset Movie night was deleted on the box". |
 | B27 | Two boxes on one TV (one box's output into the other) | Two devices; the owner's connections chain them. | Each switches as Director asks (pathing handles chains, K2); only one can stream at a time (E8). | auto | Turning one box off so the other can sync. | Status on the second "Not syncing: TV area is in use by Living Room Sync Box". |
@@ -226,8 +248,8 @@ Kitchen; the paired bridge 001788fffe123abc.
 | C1 | Sync box device added | Add From Hue ▸ Sync boxes (`AddDevice` into the room picked), or the driver added by hand from Composer's search. | The new device waits for its registration; Add From Hue opens the 2-minute button window at once; a hand-added device offers the boxes found (B1) and the typed address (B2). | click | `AddDevice` from a search or a start. | Last Action "Added Living Room Sync Box to Living Room (device 1301): press the button on the box within 2 minutes". |
 | C2 | Moved to another Control4 room | Nothing is called; the room is read when shown. | Marked when no light of its area sits in its new room; never moved back; the area unchanged; Set Entertainment Area then lists first the areas whose lights sit in the new room (R3 §3.4). | auto (display); offered | Changing the area; moving the device. | Area row "TV area (lights in Living Room; this box is in Den)". |
 | C3 | Renamed in Composer | `OnItemNameChanged`. | The names rule (Q5). | auto (Q5) | — | — |
-| C4 | Deleted in Composer | `OnDriverRemovedFromProject`; the token goes with the device's store (K8). | The bridge tombstones the entry; the registration stays on the box, named "Control4 device 1301" (B3), for the owner to remove in the Hue Sync app. | auto (tombstone) | Deleting the registration on the box (a restore would then need the button again); re-creating the device. | Picker "Hue Sync Box #3ABC (deleted from Composer 11-13)"; the manual names the leftover registration. |
-| C5 | Forget Device on a box | A click, with Confirm. | The entry goes; the device is unbound and stays in the project; the box's registration is deleted (a client may delete its own, F3), and Last Action says so. | click | — | Last Action "Forgot Living Room Sync Box (device 1301): its registration on the box is removed; delete the device in Composer". |
+| C4 | Deleted in Composer | `OnDriverRemovedFromProject`; the token goes with the device's store (K8). | The bridge tombstones the entry; the registration stays on the box, named "Control4 device 1301" (B3), for the owner to remove in the Hue Sync app. | auto (tombstone) | Deleting the registration on the box (a restore would then need the button again); re-creating the device. | Picker "Hue Sync Box #3ABC (deleted from Composer 11-13)"; the manual names the leftover registration. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, 4.9, AC67): at `OnDriverRemovedFromProject` the box's own settings the driver turned off are also sent back once, unconfirmed and best effort; the registration still stays. |
+| C5 | Forget Device on a box | A click, with Confirm. | The entry goes; the device is unbound and stays in the project; the box's registration is deleted (a client may delete its own, F3), and Last Action says so. | click | — | Last Action "Forgot Living Room Sync Box (device 1301): its registration on the box is removed; delete the device in Composer". **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, 4.9, AC68): Forget Pairing first puts the box's own settings back and reads them, then deletes the registration; Last Action names what went back. |
 | C6 | HDMI connections made (a source to HDMI n, the output to the TV) | No `OnBindingChanged` (K3); perhaps the proxy's `BINDING_CHANGE_ACTION`; read at late init, at `OnPIP`, at that command and at every `SET_INPUT`. | The Inputs row rebuilt; checked against the box's HDMI status: a source on HDMI 2 while the box sees only HDMI 3 linked gets a hint. | auto (display) | Making, moving or removing a connection. | Inputs row; hint "Apple TV is on HDMI 2 in Composer; the box sees a picture on HDMI 3 only". |
 | C7 | Connections changed (a source moved to another input) | As C6. | `SET_INPUT` carries the binding id, so switching follows by itself; the row refreshed. | auto | — | — |
 | C8 | Connections removed | As C6. | The input reads "not connected"; the box untouched. | auto | — | Inputs row "HDMI 3: not connected". |
@@ -236,7 +258,7 @@ Kitchen; the paired bridge 001788fffe123abc.
 | C11 | The room's TV replaced | The owner swaps the TV device and connects the output to it. | As C6; the new TV's CEC may change I3. | none | — | — |
 | C12 | The box's output into a receiver or a matrix; the box in more than one room's path | Director's commands only. | Each command carried out as sent; sync stops only on Director's commands (I6). | auto | Deciding by itself that a room is off. | — |
 | C13 | Project restored from a backup | Devices return with their stores, perhaps older than the box (a replaced box, a newer registration), and programming of that day. | A device's hello adopts it (the device is the evidence); its token is tried at the box whose id it names, never elsewhere (rule 6); refused, B5; areas named by ids that are gone, E3 and E4. | auto; offered | Giving a restored token to another box. | Log "adopted Living Room Sync Box (device 1301) from its own persisted id". |
-| C14 | Director restarted during a session | The box goes on syncing by itself. | Nothing is sent at start. The first read sets the variables, firing events only for a value that differs from the persisted one (motion R4). The proxy is told an input only when Director asks [assumed: Director restores its own path state]. | auto | `SET_INPUT`, `ON`, `OFF` or a sync command at start. | Status "Waiting for the sync box", then the usual text. |
+| C14 | Director restarted during a session | The box goes on syncing by itself. | Nothing is sent at start. The first read sets the variables, firing events only for a value that differs from the persisted one (motion R4). The proxy is told an input only when Director asks [assumed: Director restores its own path state]. | auto | `SET_INPUT`, `ON`, `OFF` or a sync command at start. | Status "Waiting for the sync box", then the usual text. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) 4.7, 4.9, N7): nothing is sent at start **except the wake and the settings write**, by the owner's decision (AQ1, AQ2), after the identity check and two good reads at least 10 s apart; what those reads show is the baseline, reported and not undone (a box already on another input, or a sync already running). I15 and W23 stand as written for a contact after a silence. |
 | C15 | Controller replaced or migrated | The encrypted token may not travel (K8). | B5. | offered (Register) | — | As B5. |
 | C16 | Update Driver | In place: the device id, the store and the connections stay (K5, K8). | Nothing; but the proxy and the full set of HDMI connections are a one-way door decided before the first release, and a `<capabilities>` change needs the controller rebooted from System Manager (L82). | none | Removing or retyping a connection; changing the proxy. | — |
 | C17 | Control4 room renamed | Names from the project. | Labels follow; nothing is keyed by room name. | auto | — | — |
@@ -249,13 +271,13 @@ Kitchen; the paired bridge 001788fffe123abc.
 
 | # | Case | Driver sees | What it does | Class | Never without a click | Owner sees |
 | --- | --- | --- | --- | --- | --- | --- |
-| I1 | Control4 selects an input while the box's input switch acts too (a source sends CEC active, or powers up) | `SET_INPUT` for HDMI 1; the next poll shows HDMI 1, or HDMI 2 because the PS5 woke. | Same input: nothing. Another input: no switch back (Q3); the box's input variable changes and an "Input changed on the box" event fires; Status names the setting that did it (B24). | auto; B24's remedy offered | Switching back by itself; counting on `INPUT_OUTPUT_CHANGED` to move Control4's source (K2). | Status "Box switched to HDMI 2 by itself (CEC)". |
-| I2 | The TV turned off with its own remote | The box goes to power save (CEC off, F8) or after `inactivePowersave`; `hdmiActive` false. | The box's power variable and its event; nothing sent; Control4's room stays on, since the driver never turns a room off (K2). | auto | Turning the room off; sending anything to other devices. | Status "Box in power save (the TV turned off)". |
-| I3 | A source picked in Control4 while the box is in power save | `SET_INPUT`. | One write wakes the box and selects the input (`hdmiActive` and `hdmiSource` together) [assumed: a source alone does not wake it]; then sync as Q2 decides. | auto | — | — |
+| I1 | Control4 selects an input while the box's input switch acts too (a source sends CEC active, or powers up) | `SET_INPUT` for HDMI 1; the next poll shows HDMI 1, or HDMI 2 because the PS5 woke. | Same input: nothing. Another input: no switch back (Q3); the box's input variable changes and an "Input changed on the box" event fires; Status names the setting that did it (B24). | auto; B24's remedy offered | Switching back by itself; counting on `INPUT_OUTPUT_CHANGED` to move Control4's source (K2). | Status "Box switched to HDMI 2 by itself (CEC)". **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD8, 8.2): reversed by the owner (AQ3). During a session the box is put back on Control4's input at once, whatever the other input holds, in every wiring, after one confirming read; a fight is bounded (three moves in a row, each within a minute of a put-back, stop the put-backs until Control4 selects an input or starts the box again). The box's own switching is kept off anyway (B24's note). Control4's source is still never moved. |
+| I2 | The TV turned off with its own remote | The box goes to power save (CEC off, F8) or after `inactivePowersave`; `hdmiActive` false. | The box's power variable and its event; nothing sent; Control4's room stays on, since the driver never turns a room off (K2). | auto | Turning the room off; sending anything to other devices. | Status "Box in power save (the TV turned off)". **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD2, AD6, section 4): the box's power-save triggers are kept off (4.9), so the box stays awake; a sleep that comes anyway is woken by keep-awake (`{"hdmiActive": true}` alone), within its bounds, except where a wake could turn the TV back on in line or behind a receiver (R5, 4.6). The room is still never turned off. |
+| I3 | A source picked in Control4 while the box is in power save | `SET_INPUT`. | One write wakes the box and selects the input (`hdmiActive` and `hdmiSource` together) [assumed: a source alone does not wake it]; then sync as Q2 decides. **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AF18, 5.2, 5.3): on the house, the one write that wakes the box and selects another input than the one it slept on is the measured stuck recipe: the box syncs with no picture, and so does every other route to that input after a sleep on another (AF17, AF18). The box now rests awake; a start from rest reads it first (the pre-flight), and a start into an input at risk is followed by the cure (SR0). | auto | — | — |
 | I4 | A source with CEC turns the TV on through the box | Nothing (CEC passes through) [assumed]. | Nothing beyond B23 if the box switched. | none | — | — |
-| I5 | Room Off during a session | `OFF` or `DISCONNECT_OUTPUT` from Director [assumed: which one, and when; to test]. | Sync stops; on `OFF` the box goes to power save (Q6). The lights then do what Hue's after-sync setting says (E13). | auto | Turning lights off (that is Control4 programming's); powering the box off on its own guess. | Status "Off (Room Off)". |
+| I5 | Room Off during a session | `OFF` or `DISCONNECT_OUTPUT` from Director [assumed: which one, and when; to test]. | Sync stops; on `OFF` the box goes to power save (Q6). The lights then do what Hue's after-sync setting says (E13). **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD1, AD9, 3.1, 10.2): Room Off stops syncing and the box stays awake in passthrough; the bridge then puts every lamp that streamed back to its state from before the sync, faded (the design's put-back since 2.0, always sent; amended 2026-12-05: the last word of AQ4 withdrawn, a command given in the sync's last 10 s merged, R8). | auto | Turning lights off (that is Control4 programming's); powering the box off on its own guess. | Status "Off (Room Off)". |
 | I6 | The room changes to a source that does not pass the box | `DISCONNECT_OUTPUT` [assumed]. | Sync stops; HDMI stays on until `OFF`. | auto | — | — |
-| I7 | A source picked: start syncing or not | `SET_INPUT`; the box's per-input auto-sync (F8). | Q2 decides; the recommended first default leaves it to the box, so an install changes nothing. | auto (Q2) | Changing the box's auto-sync without a click (B24). | — |
+| I7 | A source picked: start syncing or not | `SET_INPUT`; the box's per-input auto-sync (F8). | Q2 decides; the recommended first default leaves it to the box, so an install changes nothing. **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD10, 4.9, N4): Control4 starts the sync (design 5.3, O5), and the driver turns the box's auto-sync off by itself and keeps it off, except on a second output with Follow Room None, where Control4 plans nothing and the box's auto-sync stays its own. | auto (Q2) | Changing the box's auto-sync without a click (B24). | — |
 | I8 | A Hue Light device of the area commanded during a session | The light's `mode` `streaming` (H3). | The command goes to the bridge as today (Q4); the device's Status says the lamp follows the TV; the tile shows what the bridge reports, which may not be what the lamp shows (H6, a departure from L6 and L53 to write down). | auto (display); Q4 | Stopping the session without the owner's setting. | Light Status "In a Hue sync session (TV area)". |
 | I9 | A zone light, room light or load group with lights of the area | As I8 per member. | As I8; the zone light's Status counts the members in the session. | auto | — | Status "3 of 5 lights in a Hue sync session". |
 | I10 | A Hue Scene device recalled during a session | The recall PUT. | As I8; the scene's state follows the bridge's `status.active` as today. | auto | — | As I8. |
@@ -329,6 +351,14 @@ room. The cases test it:
 - Writes to the box beyond the commands and the clicks named here: the
   power-save settings, ARC bypass, solo mode, HDR, LED mode, Wi-Fi,
   Bluetooth, IR codes, firmware updates and restarts.
+  **Amended 2026-12-04** (#602,
+  [`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, 4.9): the
+  power-save settings (`inactivePowersave`, `cecPowersave`, `usbPowersave`)
+  and the input switching and auto-sync are written by the driver itself,
+  to keep them off (AQ1, AQ5); "Let Control4 choose inputs" and "Restore
+  the box's input switching" leave Sync Box Settings. ARC bypass and solo
+  mode stay a click (the wiring offer); the rest of this list is still
+  never written.
 - Linking the box to a bridge, or to another one (B17, B18): the Hue Sync
   app's job.
 - Making, editing or deleting entertainment areas, their lights or their
@@ -379,11 +409,23 @@ through a dev build or a scratch script, nothing more than a minute away.
    `OFF` and `DISCONNECT_OUTPUT`; report outside changes in the driver's
    variables and events; no switch back, no room off, no selecting other
    devices (I1, I2, C12).
+   **Superseded 2026-12-04** in its "no switch back" (#602,
+   [`syncbox-awake-design.md`](syncbox-awake-design.md) AD8, 8.2): during
+   a session the box is put back on Control4's input (rule 4's note). No
+   room off and no selecting other devices stand.
 6. **Treat the box's input switches and auto-sync as Hue automations**:
    show them, put the input switches on Attention, and offer one reversible
    click that hands input selection to Control4 (B24).
+   **Superseded 2026-12-04** (#602,
+   [`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, AD10, 4.9):
+   the driver turns them off by itself and keeps them off (rule 5's note).
 7. **One write wakes and selects** (I3); every write is followed by a read,
    and the box's answer is the state reported (I18).
+   **Superseded 2026-12-04** in its first half (#602,
+   [`syncbox-awake-design.md`](syncbox-awake-design.md) AF18, AR2, 5.3):
+   the one write that wakes and selects is the measured stuck recipe (I3's
+   note); the driver's own wake goes alone, and the box rests awake. A read
+   after every write stands.
 8. **Decide the proxy, the HDMI connections and the capabilities once,
    before the first release** (C16, K4, K5): four HDMI inputs and one output
    even for a one-input model (B9), since connections can only be added and
@@ -406,6 +448,11 @@ through a dev build or a scratch script, nothing more than a minute away.
     Composer, remove it on Forget Device**, and name every registration after
     its Control4 device so the owner can clean up in the Hue Sync app (B3,
     C4, C5).
+    **Amended 2026-12-04** (#602,
+    [`syncbox-awake-design.md`](syncbox-awake-design.md) 4.9): Forget
+    Pairing first puts the box's own settings back (C5's note); a delete
+    sends them back once, best effort, and still leaves the registration
+    (C4's note).
 15. **Fire no events at start for what did not change** (C14), as motion
     does: a Director restart during a film must not run "sync started"
     programming again.
@@ -424,9 +471,19 @@ Each has a recommended answer first.
    box's per-input auto-sync at first, so an install changes nothing, and
    offer (B24) to move it to a Control4 setting per input**; or a Control4
    setting from the start, with the box's auto-sync switched off by a click.
+   **Superseded 2026-12-04** (#602,
+   [`syncbox-awake-design.md`](syncbox-awake-design.md) AD10, 4.9): the
+   owner decided O5 (Control4 starts the sync) and, on 2026-12-04, AQ5: the
+   driver switches the box's auto-sync off by itself, with no click (I7's
+   note).
 3. **When the box switches input by itself (CEC, hot-plug)**: **report it
    and offer to switch the box's input-follow off, never switch back**; or
    switch back to Control4's input after a few seconds.
+   **Superseded 2026-12-04** (#602,
+   [`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, AD8, 4.9,
+   8.2): the owner's answer to AQ3, "change it back no questions": during a
+   session the box is put back at once; its input-follow is kept off by the
+   driver.
 4. **A Control4 command to a light that is in a sync session**: **send it as
    today and say on the light's Status that the lamp follows the TV**; or
    stop the session first so the command shows (which also lets timed
@@ -436,3 +493,7 @@ Each has a recommended answer first.
    offered**; or Composer names only.
 6. **Room Off**: **stop syncing and put the box in power save**; or stop
    syncing and keep HDMI passing through.
+   **Superseded 2026-12-04** (#602,
+   [`syncbox-awake-design.md`](syncbox-awake-design.md) AD1, 3.1): the
+   second answer. Room Off stops syncing and keeps HDMI passing through;
+   the box rests awake in every wiring.

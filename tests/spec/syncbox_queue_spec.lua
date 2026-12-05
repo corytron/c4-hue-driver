@@ -528,6 +528,220 @@ describe("syncbox/queue.lua (#557)", function()
 		end)
 	end)
 
+	-- #602 (docs/syncbox-awake-design.md AR2, 4.3, 7.4 step 6, 16.2): the keep-awake wake and the
+	-- cure's wake, `{"hdmiActive": true}` in a PUT of its own.
+	describe("an alone write (#602, AR2)", function()
+		local WAKE = { hdmiActive = true }
+		local START = { hdmiSource = "input2", mode = "video", syncActive = true }
+		local ALONE = { alone = true }
+		local ASLEEP = { power = "powersave", mode = "powersave", syncing = false }
+
+		local function wake(tag)
+			return q:set(WAKE, tag or { kind = "keep_awake" }, nil, ALONE)
+		end
+
+		local function tags_of(list)
+			local out = {}
+			for _, d in ipairs(list) do
+				local t = d.tag
+				out[#out + 1] = (type(t) == "table" and t.kind or tostring(t)) .. ":" .. (d.ok and "ok" or tostring(d.why))
+			end
+			return out
+		end
+
+		it("goes in a PUT of its own, never merged with a write waiting when it was set", function()
+			q:set(START, "start")
+			assert.is_true(wake())
+			assert.is_true(q:held())
+			c4.advance(queue.COALESCE_MS)
+			assert.equal(1, #client.puts)
+			assert.same(WAKE, client.puts[1].body, "the wake alone")
+			assert.is_true(logged("PUT /execution hdmiActive=true (alone)"))
+			client:ok()
+			c4.advance(queue.COALESCE_MS + 500)
+			assert.equal(1, #client.puts, "the start waits for the first read after the wake's answer")
+			q:observe(model({ power = "on", mode = "passthrough" }))
+			assert.same({ "keep_awake:ok" }, tags_of(done))
+			assert.is_false(q:held())
+			c4.advance(queue.COALESCE_MS)
+			assert.equal(2, #client.puts)
+			assert.same(START, client.puts[2].body, "the start in a PUT of its own, with no wake in it")
+			client:ok()
+			q:observe(model({ input = 2, mode = "video", syncing = true }))
+			assert.same({ "keep_awake:ok", "start:ok" }, tags_of(done))
+		end)
+
+		it("holds a write set while it is out until the first read after its answer, whatever that read shows",
+			function()
+				wake()
+				c4.advance(queue.COALESCE_MS)
+				q:set(START, "start")
+				local before = model(ASLEEP)
+				q:observe(before) -- a read answered before the PUT's: no release
+				client:ok()
+				q:observe(before) -- the same read again is no new read
+				c4.advance(queue.COALESCE_MS)
+				assert.equal(1, #client.puts)
+				assert.is_true(q:held())
+				q:observe(model(ASLEEP)) -- the first read after the answer: the box still asleep
+				assert.is_false(q:held())
+				assert.same({}, tags_of(done), "the wake is not shown yet")
+				c4.advance(queue.COALESCE_MS)
+				assert.equal(2, #client.puts)
+				assert.same(START, client.puts[2].body, "then it goes as usual, still without the wake")
+			end)
+
+		it("is never merged, its retries included: they go alone between the others' PUTs, then not landed", function()
+			client.auto = function() return { true, 200, {} } end
+			wake()
+			q:set({ brightness = 80 }, "level")
+			c4.advance(queue.COALESCE_MS)
+			for _ = 1, 30 do
+				c4.advance(500)
+				q:observe(model(ASLEEP)) -- a box that never shows the wake, nor the level
+			end
+			for i, put in ipairs(client.puts) do
+				assert.is_true(put.body.hdmiActive == nil or next(put.body, next(put.body)) == nil,
+					"PUT " .. i .. " carries the wake with something else")
+			end
+			local wakes = 0
+			for _, put in ipairs(client.puts) do
+				if put.body.hdmiActive then wakes = wakes + 1 end
+			end
+			assert.equal(queue.TRIES, wakes, "the wake tried TRIES times")
+			assert.same({ "keep_awake:not landed", "level:not landed" }, tags_of(done))
+			assert.is_false(q:held())
+		end)
+
+		it("lets the others go at once when it ends before any PUT carried it: cancelled, superseded", function()
+			q:set(START, "start")
+			wake()
+			assert.equal(1, q:cancel_kind("keep_awake", "superseded", { not_out = true }))
+			assert.is_false(q:held())
+			c4.advance(queue.COALESCE_MS)
+			assert.equal(1, #client.puts)
+			assert.same(START, client.puts[1].body)
+			-- A later write that opposes it ends it too (latest wins), with no hold left behind.
+			done = {}
+			client:ok()
+			q:observe(model({ input = 2, mode = "video", syncing = true }))
+			wake()
+			q:set({ hdmiActive = false }, "off")
+			assert.same({ "start:ok", "keep_awake:superseded" }, tags_of(done))
+			assert.is_false(q:held())
+			c4.advance(queue.COALESCE_MS)
+			assert.same({ hdmiActive = false }, client.puts[2].body)
+		end)
+
+		it("lets the others go at once when its answer ends it: refused, busy or not sent", function()
+			for _, a in ipairs({
+				{ false, 400, { code = 15, message = "Invalid Value" }, "HTTP 400, box error 15: Invalid Value" },
+				BUSY_ANSWER,
+				{ false, nil, nil, "not paired" },
+			}) do
+				done = {}
+				local before = #client.puts
+				wake()
+				c4.advance(queue.COALESCE_MS)
+				q:set({ brightness = 90 }, "level")
+				client:answer(a[1], a[2], a[3], a[4])
+				assert.is_false(q:held(), a[4])
+				c4.advance(queue.COALESCE_MS)
+				assert.equal(before + 2, #client.puts, a[4])
+				assert.same({ brightness = 90 }, client.puts[#client.puts].body, a[4])
+				client:ok()
+				q:observe(model({ brightness = 90 }))
+			end
+		end)
+
+		it("cancel_kind with not_out leaves a wake out to finish and keeps its hold; one waiting is cancelled", function()
+			wake()
+			c4.advance(queue.COALESCE_MS)
+			q:set(START, "start")
+			assert.equal(0, q:cancel_kind("keep_awake", "superseded", { not_out = true }), "out: left to finish")
+			assert.equal(2, q:pending())
+			client:ok()
+			c4.advance(queue.COALESCE_MS)
+			assert.equal(1, #client.puts, "its hold stands")
+			-- Answered and waiting for its read: no longer out, so it can be cancelled; the hold stays
+			-- until that read.
+			assert.equal(1, q:cancel_kind("keep_awake", "superseded", { not_out = true }))
+			assert.is_true(q:held())
+			q:observe(model({ power = "on", mode = "passthrough" }))
+			c4.advance(queue.COALESCE_MS)
+			assert.same(START, client.puts[2].body)
+			-- Without not_out, every write of the kind ends, out or not (the guard's own, #586).
+			client:ok()
+			q:observe(model({ input = 2, mode = "video", syncing = true }))
+			q:set({ brightness = 10 }, "level")
+			c4.advance(queue.COALESCE_MS)
+			wake({ kind = "cure", step = "wake" })
+			assert.equal(1, q:cancel_kind("cure"))
+		end)
+
+		it("supersedes a waiting power off (latest wins): the cure's sleep, answered and not yet shown", function()
+			q:set({ mode = "powersave" }, { kind = "cure", step = "sleep" })
+			c4.advance(queue.COALESCE_MS)
+			client:ok()
+			c4.advance(1000) -- no read showed the sleep: the cure's wake goes anyway (7.4 step 6)
+			wake({ kind = "cure", step = "wake" })
+			assert.same({ "cure:superseded" }, tags_of(done))
+			c4.advance(queue.COALESCE_MS)
+			assert.same(WAKE, client.puts[#client.puts].body)
+		end)
+
+		it("sends two alone writes in the order set, each alone and a read after each, then the others", function()
+			wake()
+			wake({ kind = "cure", step = "wake" })
+			q:set({ intensity = "subtle" }, "level")
+			c4.advance(queue.COALESCE_MS)
+			assert.same(WAKE, client.puts[1].body)
+			client:ok()
+			c4.advance(queue.COALESCE_MS)
+			assert.equal(1, #client.puts)
+			q:observe(model(ASLEEP))
+			c4.advance(queue.COALESCE_MS)
+			assert.equal(2, #client.puts)
+			assert.same(WAKE, client.puts[2].body, "the second alone write, alone")
+			client:ok()
+			c4.advance(queue.COALESCE_MS)
+			assert.equal(2, #client.puts, "its own hold")
+			q:observe(model({ power = "on", mode = "passthrough", intensity = "high" }))
+			assert.same({ "keep_awake:ok", "cure:ok" }, tags_of(done), "one read shows both wakes")
+			c4.advance(queue.COALESCE_MS)
+			assert.equal(3, #client.puts)
+			assert.same({ intensity = "subtle" }, client.puts[3].body)
+		end)
+
+		it("takes opts that are not a table, or alone not true, as an ordinary write", function()
+			q:set({ hdmiActive = true }, "on", nil, "alone")
+			q:set({ hdmiSource = "input2" }, "input", nil, { alone = 1 })
+			assert.is_false(q:held())
+			c4.advance(queue.COALESCE_MS)
+			assert.same({ hdmiActive = true, hdmiSource = "input2" }, client.puts[1].body)
+		end)
+
+		it("stop and clear leave no hold behind; one cleared while out ends at its answer", function()
+			wake()
+			q:set(START, "start")
+			q:clear()
+			assert.is_false(q:held())
+			wake()
+			c4.advance(queue.COALESCE_MS)
+			q:clear() -- out: its PUT finishes, then nothing is left to wait for
+			assert.is_true(q:held())
+			q:set({ brightness = 50 }, "level")
+			client:ok()
+			assert.is_false(q:held())
+			c4.advance(queue.COALESCE_MS)
+			assert.same({ brightness = 50 }, client.puts[2].body)
+			wake()
+			c4.advance(queue.COALESCE_MS)
+			q:stop()
+			assert.is_false(q:held())
+		end)
+	end)
+
 	describe("against the Lua fake box (the real client and poller)", function()
 		local clientmod, pollermod, h, c, p
 
@@ -615,6 +829,29 @@ describe("syncbox/queue.lua (#557)", function()
 			assert.same({ hdmiActive = true, hdmiSource = "input2" }, puts[3].json)
 			c4.advance(20000)
 			assert.equal(3, #h:requests_of("PUT", "/api/v1/execution"))
+		end)
+
+		it("#602: wakes from power save alone, then Control4's start after the first read: two PUTs (AR2)", function()
+			rig()
+			to_powersave()
+			q:set({ hdmiActive = true }, { kind = "keep_awake" }, nil, { alone = true })
+			q:set({ mode = "game", syncActive = true }, "sync")
+			c4.advance(queue.COALESCE_MS)
+			local puts = h:requests_of("PUT", "/api/v1/execution")
+			assert.equal(2, #puts, "the set-up's, then the wake")
+			assert.same({ hdmiActive = true }, puts[2].json)
+			assert.equal("passthrough", h:value("execution.mode"), "awake on its input (SB34)")
+			c4.advance(1000) -- the read the queue asked for
+			puts = h:requests_of("PUT", "/api/v1/execution")
+			assert.equal(2, #puts, "the start not before that read was in")
+			c4.advance(queue.COALESCE_MS)
+			puts = h:requests_of("PUT", "/api/v1/execution")
+			assert.equal(3, #puts)
+			assert.same({ mode = "game", syncActive = true }, puts[3].json)
+			c4.advance(1000)
+			assert.equal(2, #done)
+			assert.is_true(done[1].ok and done[2].ok)
+			assert.equal("game", h:value("execution.mode"))
 		end)
 
 		it("tries a PUT lost on the way again, and it lands", function()

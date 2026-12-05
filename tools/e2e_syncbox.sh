@@ -14,7 +14,8 @@
 #            buttons, periods, offers, area-name and takeover; each also by
 #            its own name; resync (#586), which is resync-inline,
 #            resync-stops, resync-av, resync-receiver, resync-second and
-#            resync-bridge (default all)
+#            resync-bridge; awake (#602), which is awake-inline,
+#            awake-second and awake-bridge (default all)
 #   --trace  print every HTTPS exchange of the transport
 #   --keep   keep the temporary directory (the fakes' logs, the drivers')
 #
@@ -40,7 +41,10 @@
 #      resync-inline, resync-stops and resync-av HSB2 0A1B2C3D4E70 to 72,
 #      resync-receiver HSB2_behind_receiver 0A1B2C3D4E73, resync-second
 #      HSB2_second_output 0A1B2C3D4E74, resync-bridge HSB2 0A1B2C3D4E75 (the
-#      Hue Bridge driver and a Hue Light run in the same process). Those
+#      Hue Bridge driver and a Hue Light run in the same process); and the
+#      rest-awake suites (#602): awake-inline HSB2 0A1B2C3D4E76,
+#      awake-second HSB2_second_output 0A1B2C3D4E77, awake-bridge HSB2
+#      0A1B2C3D4E78 (with the bridge, as resync-bridge). The resync and awake
 #      fakes run at --time-scale RESYNC_FAKE_TIME_SCALE (0.001): the box's
 #      clock moves only by the harness's "advance" events, in step with the
 #      driver's. One fake per group keeps a busy
@@ -61,9 +65,9 @@
 #   FAKE_TIME_SCALE  the fake's --time-scale (default 10: its 30 s restart
 #                    takes 3 s; the pairing window is held open longer, see
 #                    the Lua script)
-#   RESYNC_FAKE_TIME_SCALE  the fake's --time-scale for the resync-* groups
-#                    (default 0.001: the box's clock only moves when the
-#                    harness advances it)
+#   RESYNC_FAKE_TIME_SCALE  the fake's --time-scale for the resync-* and
+#                    awake-* groups (default 0.001: the box's clock only
+#                    moves when the harness advances it)
 #   JOBS             how many groups run at once (default: nproc; 1 runs
 #                    them one after the other)
 set -euo pipefail
@@ -156,7 +160,7 @@ cp src/hue_syncbox/certs/decoy.pem "$WORK/archive/certs/decoy.pem"
 # system's pick), so that no fake serves two groups at once.
 SUITE_GROUPS=("pinning,flows,faults,devhooks,models" routing-inline routing-onein routing-receiver routing-second
 	routing-faults programming buttons periods offers area-name takeover resync-inline resync-stops resync-av
-	resync-receiver resync-second resync-bridge)
+	resync-receiver resync-second resync-bridge awake-inline awake-second awake-bridge)
 GROUP_BOXES=(
 	"HSB2:0A1B2C3D4E5F HSB2:0A1B2C3D4E60 HSB1:0A1B2C3D4E61 HSB3:0A1B2C3D4E62 HSB3_standalone:0A1B2C3D4E63"
 	"HSB2:0A1B2C3D4E64"
@@ -176,19 +180,25 @@ GROUP_BOXES=(
 	"HSB2_behind_receiver:0A1B2C3D4E73"
 	"HSB2_second_output:0A1B2C3D4E74"
 	"HSB2:0A1B2C3D4E75"
+	"HSB2:0A1B2C3D4E76"
+	"HSB2_second_output:0A1B2C3D4E77"
+	"HSB2:0A1B2C3D4E78"
 )
 # The name each group's own box goes by in E2E_ROUTING (none for the first).
 ROUTING_NAMES=("" inline onein receiver second faults programming buttons periods offers area takeover
-	resync_inline resync_stops resync_av resync_receiver resync_second resync_bridge)
+	resync_inline resync_stops resync_av resync_receiver resync_second resync_bridge awake_inline awake_second
+	awake_bridge)
 # The fake's --time-scale of a group (scale_of: FAKE_TIME_SCALE). The Resume
-# Guard's groups (#586) run the box's clock at 0.001: it moves only by the
-# harness's "advance" events, in step with the driver's fake clock, so a
-# resync of 3 s lasts 3 s of the driver's time and no wall time (a clock
-# running ahead would end it between two reads, or never show it).
+# Guard's groups (#586) and the rest-awake ones (#602) run the box's clock at
+# 0.001: it moves only by the harness's "advance" events, in step with the
+# driver's fake clock, so a resync of 3 s lasts 3 s of the driver's time and
+# no wall time (a clock running ahead would end it between two reads, or
+# never show it), and a cure's 3 s of sleep are the driver's 3 s.
 RESYNC_FAKE_TIME_SCALE="${RESYNC_FAKE_TIME_SCALE:-0.001}"
 STAGE4_SUITES=" programming buttons periods offers area-name takeover "
 
-# The suites of a group that --only names ("routing" names every routing-*).
+# The suites of a group that --only names ("routing" names every routing-*,
+# "resync" every resync-*, "awake" every awake-*).
 wanted_in() {
 	local group="$1" out="" suite item
 	local -a names items
@@ -202,7 +212,7 @@ wanted_in() {
 		for item in "${items[@]}"; do
 			if [[ "$item" == "$suite" || ("$item" == routing && "$suite" == routing-*) ||
 				("$item" == stage4 && "$STAGE4_SUITES" == *" $suite "*) ||
-				("$item" == resync && "$suite" == resync-*) ]]; then
+				("$item" == resync && "$suite" == resync-*) || ("$item" == awake && "$suite" == awake-*) ]]; then
 				out+="${out:+,}$suite"
 				break
 			fi
@@ -255,7 +265,7 @@ fi
 
 scale_of() {
 	case "${SUITE_GROUPS[$1]}" in
-	resync-*) printf '%s' "$RESYNC_FAKE_TIME_SCALE" ;;
+	resync-* | awake-*) printf '%s' "$RESYNC_FAKE_TIME_SCALE" ;;
 	*) printf '%s' "$FAKE_TIME_SCALE" ;;
 	esac
 }

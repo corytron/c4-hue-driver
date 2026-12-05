@@ -13,6 +13,12 @@ switch model and probes P1 to P7), [`hdmi-sync-contracts.md`](hdmi-sync-contract
 (C1 to C4), [`edge-cases-syncbox.md`](edge-cases-syncbox.md) (the C and I
 rows) and [`hdmi-sync-stage2-design.md`](hdmi-sync-stage2-design.md).
 
+**Amended 2026-12-04 (#602):** the box rests awake in every wiring and the
+driver keeps its own automations off
+([`syncbox-awake-design.md`](syncbox-awake-design.md), decisions AD1 to
+AD12, its 2.6). The rows it changes (W2, W15, the Room Off and leave
+settings) keep their text and carry a dated note.
+
 The three wirings (O17), as the design names them:
 
 | Wiring | Signal path | Box setting |
@@ -347,6 +353,12 @@ Nothing from Director. The driver follows a room (design 5.8):
   set to "Do not sync" says so);
 - Room Off → the At Room Off setting.
 
+**Superseded 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) AD1, 3.1, 3.2): both
+settings are removed; a source that bypasses the box and Room Off both stop
+syncing, and the box stays awake. A wake is now only keep-awake's or a
+start's, never a plan of its own (section 4 of that contract).
+
 **Whether an audio-only source can sync** depends on the receiver sending
 its sound on the second output. That is a house check (H1), not a Control4
 question.
@@ -360,7 +372,7 @@ owner starts it), **none**. The last column lists what the row forbids.
 | # | Case | Driver sees | What it does | Class | Never without a click |
 |---|---|---|---|---|---|
 | W1 | Follow Room at its default, "This device's room" | `RoomGetId()` | Follows that room; Status names it | auto | — |
-| W2 | Follow Room set to "None" | — | No listener. In line and behind a receiver, Director's commands alone; the mode falls back to the input's or Video. On a second output the box runs on its own settings (its auto-sync), and Status says so | click | — |
+| W2 | Follow Room set to "None" | — | No listener. In line and behind a receiver, Director's commands alone; the mode falls back to the input's or Video. On a second output the box runs on its own settings (its auto-sync), and Status says so. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) N4, 4.9): stands for `linkAutoSync`, which stays the box's own there (its recorded values go back when Follow Room is set to None); the box's other automations (power-save triggers, input switching) are kept off by the driver there too | click | — |
 | W3 | Followed room renamed | `OnItemNameChanged` if registered [house: verified for devices, with `iditem` and `itemtype`; assumed for rooms]; the room list on demand | Stored by id, so nothing changes; the label is refreshed | auto | — |
 | W4 | Followed room deleted (an explicit choice) | Its id is gone from `GetDevicesByC4iName("roomdevice.c4i")`; the listener goes silent or registering fails [assumed: P12]; `OnItemRemoved` if registered | Stops following and leaves the box as it is; Status and Attention "Follows a deleted room (room 38): pick another in Follow Room". A single room with the old name is offered | offered | Falling back to the device's room or any other room by itself |
 | W5 | The box device's own room deleted (default) | Composer moves or deletes the device with it [assumed] | Whatever room the device ends up in is followed; Last Action says so | auto | — |
@@ -373,9 +385,9 @@ owner starts it), **none**. The last column lists what the row forbids.
 | W12 | Source picked by programming (room commands) | The same variables [assumed: P8 step f] | As W11 | auto | — |
 | W13 | Source changed outside Control4 (the receiver's remote, front panel or app; CEC) | Nothing: Control4 ignores unsolicited changes [verified: PP 116/_1] | The box keeps the room's mode; its own input and signal readings show the change | none | Changing the room or the receiver to "correct" it |
 | W14 | Programming that switches the receiver's input directly, not through the room | Nothing in the room [assumed] | As W13; the manual says to select sources through the room | none | — |
-| W15 | Driver start, Director restart, controller reboot | The first callback after registering, with the current values [verified: API 36/_10] | A **baseline**: no command to the box and no event (contracts C1.9, edge case C14). Only later changes act | auto | Waking, syncing or power-saving the box at start |
+| W15 | Driver start, Director restart, controller reboot | The first callback after registering, with the current values [verified: API 36/_10] | A **baseline**: no command to the box and no event (contracts C1.9, edge case C14). Only later changes act. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) 4.7, 4.9, N7): nothing is sent at start **except the wake and the settings write**, by the owner's decision (AQ1, AQ2), after the identity check and two good reads at least 10 s apart; what those reads show (the input, a sync) is the baseline, reported and not undone. W23 and I15 stand as written for a contact after a silence | auto | Waking, syncing or power-saving the box at start (since #602 keep-awake wakes a box it finds asleep at start; syncing and power save stay forbidden) |
 | W16 | Registration fails, or the variables do not exist (another OS numbering) | `pcall` error, or no first callback | Status "Cannot follow Bedroom: its variables do not answer"; retries at `OnPIP` and hourly; ids looked up by name again | auto | — |
-| W17 | The followed room watches a source that does not reach the box | Second output, choice B: 1008 lacks the receiver. Choice A: nothing | When The Source Leaves The Box. In A, a source set to "Do not sync" does the same; otherwise the box reports no picture (edge case I16) | auto | — |
+| W17 | The followed room watches a source that does not reach the box | Second output, choice B: 1008 lacks the receiver. Choice A: nothing | When The Source Leaves The Box. In A, a source set to "Do not sync" does the same; otherwise the box reports no picture (edge case I16). Since #602 ([`syncbox-awake-design.md`](syncbox-awake-design.md) AD1): the property is gone; the leave plan stops syncing and keeps the box awake | auto | — |
 | W18 | Listen in the followed room | 1001 and 1007; 1008 empty [assumed: P8] | Music, if the box sees sound on its input (H1); otherwise "No sound on the second output" once | auto | — |
 | W19 | Quick source changes (zapping through sources) | Several changes within a second | Coalesced in the box's queue; the last one wins after the settle | auto | — |
 | W20 | Behind a receiver or in line, but the box is not on the followed room's path while Director routes through it (box placed in a rack room) | `SET_INPUT` arrives; the followed room's 1008 lacks the box; another room's 1008 has it | Offers that room: "Living Room's picture runs through this box (Follow Room)" | offered | Switching Follow Room by itself |
@@ -475,7 +487,7 @@ cannot be declared, because the sources are only known at run time.
 |---|---|
 | `syncbox/room.lua` | `room.new{ register, unregister_all, get_variable, get_variables, room_id, timer, now, log }`; `r:follow(room_id)`, `r:stop()`; `r:on_variable(device, variable, value)`, wired from the global `OnWatchedVariableChanged`; the state `{ power, selected, video, audio, video_path, audio_path, kind = "watch" \| "listen" \| "off" }`; `on_baseline(state)` once, then `on_change(state, prev)` after a 1 s settle. Ids by name from `GetDeviceVariables`, else the numbers of §1.2. Every value from another driver goes through `num.lua` and is capped: it is input like a peer's text |
 | `syncbox/sources.lua` | `sources.new{ get_devices, display_name, bound_provider, store }`; `s:describe(id)` → `{ id, name, proxy_kind, driver_file }`; `s:upstream(box_proxy_id)` → the sources behind the box's inputs; `s:mode_for(selection, wiring, input)` with the precedence of §7.2; the per-source store keyed by device id |
-| `syncbox/follow.lua` | Room state → intents for `queue.lua` on the second output (wake, sync with a mode, the At Room Off and When The Source Leaves The Box settings); nothing on the baseline; W10's guard before any take-over |
+| `syncbox/follow.lua` | Room state → intents for `queue.lua` on the second output (wake, sync with a mode, the At Room Off and When The Source Leaves The Box settings); nothing on the baseline; W10's guard before any take-over. Since #602 ([`syncbox-awake-design.md`](syncbox-awake-design.md) AD1, 5.2, 8.2, 8.4): the two settings are gone (the off and leave plans stop syncing); a start from rest waits for the pre-flight's read; the module reports the session and the plan for the input put-back and the plan stop |
 | `syncbox/av.lua` (C3) | Gains the wiring: behind a receiver, the mode from `sources:mode_for(room.selected, …)`; edge case I15 checks `room.video_path` |
 | `tests/helpers/fake_c4.lua` | `RegisterVariableListener` (the immediate first callback; an error for a variable that does not exist), `UnregisterAllVariableListeners`, `GetDeviceVariables`, and `fake.room_variable(room, id, value)` that calls `OnWatchedVariableChanged`. Rooms already exist in the fake project |
 

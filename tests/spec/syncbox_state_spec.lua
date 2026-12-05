@@ -628,13 +628,14 @@ describe("syncbox/state.lua (#534)", function()
 			assert.same({}, none)
 			local _, changes = state.from_api(with_signal("3840 x 2160 @ 24000 - Dolby Vision", true, true), before)
 			assert.same({ "specs" }, changes)
-			-- The link drops: the specs empty, the flags false, the output unplugged.
+			-- The link drops: the specs empty, the flags false, the output unplugged; the
+			-- picture (#602) goes from true to false with them.
 			local raw = with_signal("", false, false)
 			raw.hdmi.output.status = "plugged"
 			_, changes = state.from_api(raw, before)
-			assert.same({ "output", "specs", "video_supported", "audio_supported" }, changes)
-			assert.same({ "inputs", "output", "specs", "video_supported", "audio_supported", "power" },
-				{ unpack(state.FIELDS, 10, 15) })
+			assert.same({ "output", "specs", "video_supported", "audio_supported", "picture" }, changes)
+			assert.same({ "inputs", "output", "specs", "video_supported", "audio_supported", "picture", "power" },
+				{ unpack(state.FIELDS, 13, 19) })
 			-- Only the output flaps.
 			raw = with_signal("3840 x 2160 @ 60000 - SDR", true, true)
 			raw.hdmi.output.status = "unplugged"
@@ -653,10 +654,12 @@ describe("syncbox/state.lua (#534)", function()
 			local without = state.from_api(hsb2())
 			assert.same(state.describe(without), state.describe(with))
 			for _, name in ipairs(state.FIELDS) do
-				if name ~= "specs" and name ~= "video_supported" and name ~= "audio_supported" then
+				if name ~= "specs" and name ~= "video_supported" and name ~= "audio_supported" and name ~= "picture" then
 					assert.same(without[name], with[name], name)
 				end
 			end
+			assert.is_nil(without.picture, "no specs, no verdict (#602)")
+			assert.is_true(with.picture)
 		end)
 
 		it("keeps every new field a documented one and copies nothing else of hdmi", function()
@@ -674,6 +677,241 @@ describe("syncbox/state.lua (#534)", function()
 				for k in pairs(m.output) do keys[#keys + 1] = k end
 				return keys
 			end)())
+		end)
+	end)
+
+	-- #602 (docs/syncbox-awake-design.md 4.1, 4.5, 4.9, 16.2): model.awake, model.picture and the
+	-- device fields keep-awake's gate 5 and the Firmware row read.
+	describe("awake, picture and the device fields (#602)", function()
+		local function exec(mode, active)
+			local raw = hsb2()
+			raw.execution.mode, raw.execution.hdmiActive = mode, active
+			raw.execution.syncActive = mode == "video" or mode == "game" or mode == "music"
+			return state.from_api(raw)
+		end
+
+		it("model.awake for every combination of mode and hdmiActive (4.1)", function()
+			local cases = {
+				-- mode, hdmiActive, awake (false is asleep, nil unknown)
+				{ "passthrough", true, true }, { "video", true, true }, { "game", true, true },
+				{ "music", true, true },
+				{ "powersave", false, false }, { "powersave", nil, false },
+				{ "powersave", true, nil },     -- the two disagree
+				{ "passthrough", false, nil }, { "video", false, nil }, { "music", false, nil },
+				{ "passthrough", nil, nil }, { "video", nil, nil },
+				{ "ambient", true, nil }, { "ambient", false, nil }, { "ambient", nil, nil }, -- a mode it does not know
+				{ nil, true, nil }, { nil, false, nil }, { nil, nil, nil }, -- both absent
+				{ 7, true, nil },
+				{ "powersave", "yes", false }, -- hdmiActive that is no flag reads absent
+			}
+			for _, c in ipairs(cases) do
+				local m = exec(c[1], c[2])
+				assert.equal(c[3], m.awake, tostring(c[1]) .. "/" .. tostring(c[2]))
+				assert.equal(c[3], state.awake_of(m), tostring(c[1]) .. "/" .. tostring(c[2]))
+			end
+			assert.is_nil(state.awake_of(nil), "no read")
+			assert.is_nil(state.awake_of({}), "nothing known")
+			assert.is_true(state.awake_of({ power = "on", mode = "video" }))
+		end)
+
+		it("model.picture for every combination of specs and videoSyncSupported (16.2)", function()
+			local function with(specs, video)
+				local raw = hsb2()
+				raw.hdmi.contentSpecs, raw.hdmi.videoSyncSupported = specs, video
+				return state.from_api(raw)
+			end
+			local cases = {
+				-- contentSpecs, videoSyncSupported, picture
+				{ "3840 x 2160 @ 60000 - SDR", true, true },
+				{ "3840 x 2160 @ 60000 - SDR", false, nil }, -- a signal the box cannot sync: not judged here
+				{ "3840 x 2160 @ 60000 - SDR", nil, nil },
+				{ "4K HDR", true, true },                      -- a spelling it does not know is still a signal
+				{ "0 x 0 @ 0 - SDR", false, false },           -- AF4, the stuck box (SB130)
+				{ "0 x 0 @ 0 - SDR", nil, false },
+				{ "", false, false },
+				{ "0 x 0 @ 0 - SDR", true, nil },              -- "no signal" said syncable: contradictory
+				{ nil, true, nil }, { nil, false, nil }, { nil, nil, nil }, -- no specs
+				{ 42, true, nil },
+			}
+			for _, c in ipairs(cases) do
+				local m = with(c[1], c[2])
+				assert.equal(c[3], m.picture, tostring(c[1]) .. "/" .. tostring(c[2]))
+				assert.equal(c[3], state.picture_of(m), tostring(c[1]) .. "/" .. tostring(c[2]))
+			end
+			assert.is_nil(state.picture_of(nil))
+			assert.is_nil(state.picture_of({ video_supported = true }))
+		end)
+
+		it("a sleep and a wake change awake, power and mode in the changes list", function()
+			local awake = exec("passthrough", true)
+			local _, changes = state.from_api((function()
+				local raw = hsb2()
+				raw.execution.mode, raw.execution.hdmiActive, raw.execution.syncActive = "powersave", false, false
+				return raw
+			end)(), awake)
+			assert.same({ "power", "mode", "awake" }, changes)
+		end)
+
+		-- The device object as tests/fixtures/hue_syncbox.lua writes it (R1 §2.5).
+		local function with_device(fields)
+			local raw = hsb2()
+			for k, v in pairs(fields) do raw.device[k] = v end
+			return state.from_api(raw)
+		end
+
+		it("reads device.action: none at rest, a firmware action's name while one runs (4.5 gate 5)", function()
+			assert.equal("none", with_device({ action = "none" }).action)
+			for _, a in ipairs({ "doSoftwareRestart", "doFirmwareUpdate", "checkForFirmwareUpdates", "somethingNew" }) do
+				assert.equal(a, with_device({ action = a }).action, a)
+			end
+			assert.is_nil(with_device({}).action, "absent")
+			assert.is_nil(with_device({ action = "" }).action, "empty text is none sent")
+			assert.equal("unknown", with_device({ action = 3 }).action)
+			assert.equal("unknown", with_device({ action = {} }).action)
+			local long = with_device({ action = string.rep("a", 100) .. "\n" }).action
+			assert.is_true(#long <= state.SHORT_MAX)
+			assert.is_nil(long:find("%c"))
+		end)
+
+		-- #602 4.5 gate 5, amended 2026-12-04: a value no document names holds for a settle, not for good.
+		it("tells gate 5's kinds of device.action: idle, a known firmware action, anything else", function()
+			for _, a in ipairs({ "none", "" }) do
+				assert.equal("idle", state.action_kind(a), a)
+			end
+			assert.equal("idle", state.action_kind(nil))
+			for _, a in ipairs({ "doSoftwareRestart", "doFirmwareUpdate", "checkForFirmwareUpdates" }) do
+				assert.equal("firmware", state.action_kind(a), a)
+				assert.equal("firmware", state.action_kind(with_device({ action = a }).action), a)
+			end
+			for _, a in ipairs({ "somethingNew", "unknown", "None", "updating", 3, {} }) do
+				assert.equal("other", state.action_kind(a), tostring(a))
+			end
+			assert.equal("other", state.action_kind(with_device({ action = 3 }).action))
+		end)
+
+		it("holds a value of kind other for the settle from its first read, then lets it pass while it reads the same",
+			function()
+				local g = state.action_gate(120000)
+				assert.is_false(g:see("none", 0))
+				assert.is_false(g:busy("none", 0))
+				assert.is_nil(g:value())
+				assert.is_false(g:see("somethingNew", 1000))
+				assert.equal("somethingNew", g:value())
+				assert.same({ true, 120000 }, { g:busy("somethingNew", 1000) })
+				assert.same({ true, 1 }, { g:busy("somethingNew", 120999) })
+				assert.is_false(g:see("somethingNew", 60000), "the same value: the clock runs from its first read")
+				assert.is_true(g:see("somethingNew", 121000), "the one read where it lapses")
+				assert.same({ false }, { g:busy("somethingNew", 121000) })
+				assert.is_false(g:see("somethingNew", 181000), "it lapses once")
+				assert.is_false(g:busy("somethingNew", 181000))
+				-- One this clock has not seen holds; another value starts afresh.
+				assert.is_true(g:busy("otherThing", 181000))
+				assert.is_false(g:see("otherThing", 182000))
+				assert.is_true(g:busy("otherThing", 301999))
+				assert.is_true(g:see("otherThing", 302000))
+				-- The idle value ends the clock: the same value again starts afresh.
+				assert.is_false(g:see("none", 400000))
+				assert.is_nil(g:value())
+				g:see("otherThing", 401000)
+				assert.is_true(g:busy("otherThing", 500000))
+			end)
+
+		it("holds a known firmware action for as long as it reads, as before", function()
+			local g = state.action_gate(120000)
+			for t = 0, 3600000, 60000 do
+				assert.is_false(g:see("doFirmwareUpdate", t))
+				assert.is_true(g:busy("doFirmwareUpdate", t), tostring(t))
+			end
+			assert.is_nil(g:value())
+		end)
+
+		it("takes a value that is not text as from_api writes it, \"unknown\"", function()
+			local g = state.action_gate(1000)
+			g:see(3, 0)
+			assert.equal("unknown", g:value())
+			assert.is_true(g:see({}, 1000), "the same \"unknown\"")
+			assert.is_false(g:busy("unknown", 1000))
+			assert.is_false(g:busy(7, 1000))
+		end)
+
+		it("reads device.update: the auto-update and its UTC hour", function()
+			assert.same({ auto = true, hour = 3 },
+				with_device({ update = { autoUpdateEnabled = true, autoUpdateTime = 3 } }).update)
+			assert.same({ auto = false, hour = 4 },
+				with_device({ update = { autoUpdateEnabled = false, autoUpdateTime = 4 } }).update)
+			assert.same({ auto = true, hour = 0 },
+				with_device({ update = { autoUpdateEnabled = 1, autoUpdateTime = 0 } }).update)
+			assert.same({ auto = true, hour = 23 },
+				with_device({ update = { autoUpdateEnabled = true, autoUpdateTime = 23 } }).update)
+			for _, bad in ipairs({ 24, -1, 3.5, "3", 0 / 0, math.huge, {} }) do
+				local u = with_device({ update = { autoUpdateEnabled = true, autoUpdateTime = bad } }).update
+				if bad == "3" then
+					assert.equal(3, u.hour, "a number in text reads as the number, like every number the box sends")
+				else
+					assert.is_nil(u.hour, tostring(bad))
+				end
+				assert.is_true(u.auto)
+			end
+			assert.same({}, with_device({ update = { autoUpdateEnabled = "yes" } }).update)
+			assert.is_nil(with_device({}).update)
+			assert.is_nil(with_device({ update = "daily" }).update)
+		end)
+
+		it("reads the version waiting to install, and none when it is empty or the running one", function()
+			assert.equal("3.7.0", with_device({ firmwareVersion = "3.6.0", updatableFirmwareVersion = "3.7.0" })
+				.update_available)
+			assert.is_nil(with_device({ firmwareVersion = "3.6.0", updatableFirmwareVersion = "" }).update_available)
+			assert.is_nil(with_device({ firmwareVersion = "3.6.0", updatableFirmwareVersion = "3.6.0" }).update_available)
+			assert.is_nil(with_device({ updatableFirmwareVersion = 370 }).update_available)
+			assert.is_nil(with_device({}).update_available)
+		end)
+
+		it("reads the house box's own fields as AM1 did (AF15): action none, the device fields documented", function()
+			local raw = hsb2()
+			raw.device.firmwareVersion, raw.device.apiLevel = "3.6.0", 14
+			raw.device.action, raw.device.ledMode, raw.device.wifiState = "none", 1, "wan"
+			raw.device.update = { autoUpdateEnabled = true, autoUpdateTime = 3 }
+			raw.device.updatableFirmwareVersion, raw.device.updatableBuildNumber = "", 0
+			raw.device.lastCheckedUpdate = "2026-12-04T03:00:00Z"
+			local m = state.from_api(raw)
+			assert.equal("none", m.action)
+			assert.same({ auto = true, hour = 3 }, m.update)
+			assert.is_nil(m.update_available)
+			local known = {}
+			for _, name in ipairs(state.FIELDS) do known[name] = true end
+			for k in pairs(m) do
+				assert.is_true(known[k] == true, "unexpected model field " .. tostring(k))
+			end
+		end)
+
+		it("writes the update on the Firmware row, on the controller's clock (4.9)", function()
+			local raw = hsb2()
+			raw.device.firmwareVersion, raw.device.apiLevel = "3.6.0", 14
+			raw.device.update = { autoUpdateEnabled = true, autoUpdateTime = 3 }
+			local m = state.from_api(raw)
+			assert.equal("3.6.0 (API level 14); updates at 03:00", state.describe(m, { utc_offset_s = 0 }).firmware)
+			assert.equal("3.6.0 (API level 14); updates at 22:00", state.describe(m, { utc_offset_s = -5 * 3600 }).firmware)
+			assert.equal("3.6.0 (API level 14); updates at 08:30",
+				state.describe(m, { utc_offset_s = 5.5 * 3600 }).firmware)
+			assert.equal("3.6.0 (API level 14); updates at 13:00", state.describe(m, { utc_offset_s = 10 * 3600 }).firmware)
+			-- An absurd offset is no offset given: the controller's own clock then.
+			assert.truthy(state.describe(m, { utc_offset_s = 0 / 0 }).firmware:match("; updates at %d%d:%d%d$"))
+			assert.truthy(state.describe(m).firmware:match("^3%.6%.0 %(API level 14%); updates at %d%d:%d%d$"))
+			raw.device.updatableFirmwareVersion = "3.7.0"
+			assert.equal("3.6.0 (API level 14); updates at 03:00; update 3.7.0 waiting",
+				state.describe(state.from_api(raw), { utc_offset_s = 0 }).firmware)
+			raw.device.update = { autoUpdateEnabled = false, autoUpdateTime = 3 }
+			assert.equal("3.6.0 (API level 14); automatic updates off; update 3.7.0 waiting",
+				state.describe(state.from_api(raw), { utc_offset_s = 0 }).firmware)
+			raw.device.update = { autoUpdateEnabled = true }
+			raw.device.updatableFirmwareVersion = nil
+			assert.equal("3.6.0 (API level 14); updates automatically", state.describe(state.from_api(raw)).firmware)
+			raw.device.update = nil
+			assert.equal("3.6.0 (API level 14)", state.describe(state.from_api(raw)).firmware)
+			-- Nothing of the version known: the dash, whatever the update says.
+			raw.device.firmwareVersion, raw.device.apiLevel = nil, nil
+			raw.device.update = { autoUpdateEnabled = true, autoUpdateTime = 3 }
+			assert.equal(DASH, state.describe(state.from_api(raw)).firmware)
 		end)
 	end)
 

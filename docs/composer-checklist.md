@@ -2305,6 +2305,180 @@ signal (the fakes cover it).
      Hue Bridge. Paste **Sync Interruptions**.
      - **Done:** open.
 
+## V. 2.0 beta 7: the sync box rests awake (#602)
+
+Written on 2026-12-04 from the contract
+([`syncbox-awake-design.md`](syncbox-awake-design.md) §3, §4.9, §4.10,
+§5.4, §6.4, §8.2, §8.4, §13 and AM18 of §14), before the build; check every
+quoted text against the first build that brings it and paste what differs.
+Steps 187 and 188 were added on 2026-12-05 for the bridge's put-back (§10.2,
+the owner's AQ4 reversed: the lamps fade back to their state from before the
+film, R8's Goodnight aside; AM17 and AM29 of §14), and steps 189 and 190 the
+same evening for the owner's decision of R7 (AD13, §7 and §7.7: a sync with
+no picture is repaired by the input re-seat first and the power save and
+wake only if that does not bring the picture; the action and the
+programming command **Fix Sync Picture** run it once).
+The owner's manual says the same in prose: the Hue Sync Box device's
+Documentation tab, section 5 ("The box rests awake", "Control4 runs the
+box", "Ready before video", "A sync with no picture") and section 11, and
+the bridge's 16.3 and 16.4. Lua, properties removed, an action, two
+commands, two events, a conditional and a variable only: no `<capabilities>`
+change, so no controller reboot [assumed, AM18: step 178 settles it]. The Windows
+session reads Composer, runs the actions and the programming commands
+(standing approval: no need to ask); the owner presses the box's button,
+uses the Hue Sync app and watches the TV and the lamp. None of these steps
+blocks the beta. Each takes under a minute.
+
+Setup: the bedroom's Hue Sync Box device, as for section U. `Debug Mode`
+On on the box device for steps 182 to 186 and 189 to 190, Off at the end (step 191). The Hue
+Bridge's **After A Sync Ends** reads `Put the lights back` (the default) for
+steps 187 and 188.
+**Forget Pairing is not run on the house** (it would unpair the box): the
+put-back of the box's own settings it starts is covered by the fakes.
+
+178. **Install: the two rows gone, no reboot** (§3.2, §3.3; AM18). Install
+     the build in place (step 1, or the deploy brief). Paste what Composer
+     asks, if anything (expected: nothing). On the box device: **Driver
+     Version** is the new build; **At Room Off** and **When The Source
+     Leaves The Box** are gone from Properties; the **Actions** tab lists
+     **Pair Sync Box**, **Sync Box Settings**, **Fix Sync Picture**, **Set
+     Source Sync Mode**, **Diagnostics** and **Forget Pairing**, in that
+     order; **Input Switching** reads
+     `Kept off by Control4` (or names what it is still turning off, for a
+     minute at most). The box device's Lua output holds no error and no
+     `OnDriverRemovedFromProject` line for the update. Paste the
+     Properties page.
+     - **Done:** open.
+179. **The box's own automations turned off** (§4.9, §4.10; AF15). Read
+     only. Within a minute of the install, **Last Action** (and its
+     continuation rows) read `Turned off <box name>'s own automations so
+     Control4 decides: auto-sync on HDMI 1, CEC switching on HDMI 1 (#602)`
+     on the house box; if the box was asleep at the install, a line `At
+     Room Off: the box now stays awake and only stops syncing (#602)` and a
+     `Woke the sync box from power save (…)` line come too. In the Hue Sync
+     app (owner): HDMI 1's auto-sync and CEC switching read off. Paste the
+     lines.
+     - **Done:** open.
+180. **Sync Box Settings without the input-switching choices** (§4.9,
+     §2.6). Read only. **Sync Box Settings** ▸ **What**: paste the list.
+     `Let Control4 choose inputs` and `Restore the box's input switching`
+     are gone; the wiring choices remain (on the house, `Set the box to In
+     line …` and `Set the box to Behind a receiver …`), and `Resume Sync
+     Now` and `Wake the box while the room is off again` appear only when
+     they apply. Since 2026-12-05 (AD13) no `Wake the box again on HDMI 1
+     now` or `Repair a sync with no picture by itself again` is ever
+     listed: the action **Fix Sync Picture** replaces the first, and the
+     second is withdrawn. Cancel.
+     - **Done:** open.
+181. **Programming: the new items, and the old ones still resolve** (§3.4,
+     §5.4; AM18). Read only. In Programming, select the box device: its
+     commands include **Get Ready** after **Select HDMI Input** and **Fix
+     Sync Picture** after **Get Ready**, its description `Fix the sync
+     picture of <box name> now: re-seat its input, then a short power save
+     and wake if there is still no picture`, and
+     **Power Save** is still listed, its description `Kept for old
+     programming: does nothing, the box stays awake`; its events end with
+     **Sync Ready** and **Sync Not Ready**, after **Sync Resume Given Up**;
+     its conditionals include **Sync Ready**; its variables end with
+     `SYNC_READY`, after `SYNC_INTERRUPTED`, reading true. List the house
+     programming that names **Power Save** (the command), **Wake**,
+     **Powered On** or the **Power Save** event, and paste whether each
+     still resolves. Paste whether Composer's programming offers a delay
+     action (§5.4's dealer gate). If an item is missing, select another
+     device and come back once; if still missing, paste what Composer
+     shows: it needs the reboot after all.
+     - **Done:** open.
+182. **Room Off leaves the box awake** (§3.1, AD1). The bedroom watching
+     the Apple TV through the box, the owner turns the room off. Within a
+     few seconds the box device's **Sync** row reads `Off (passthrough)`,
+     not `Power save`, and still does a minute later; the Hue Sync app shows
+     the box on and not syncing (owner). Paste **Sync**, **Status** and
+     **Last Action**, and what Navigator shows for the box.
+     - **Done:** open.
+183. **Power Save is refused** (§3.4; AC5). In Programming, run the box
+     device's **Power Save** command once (the session's own test, removed
+     afterwards). **Last Action** reads `Not done: <box name> stays awake;
+     the driver no longer lets it rest in power save (#602)`; **Sync** does
+     not change; the box device's Lua output has one warning naming the
+     command. Paste them.
+     - **Done:** open.
+184. **The box's button during a film** (§8.2, AQ3; AM28). The bedroom
+     watching the Apple TV through the box, the owner presses the box's
+     button once, short, and says when. Within about 3 seconds **Last
+     Action** reads `The box was moved to HDMI 2 outside Control4; put it
+     back on HDMI 1…`, and the picture and the lamp's sync come back on
+     HDMI 1 (owner). The Control4 app's Watch screen never changes. Paste
+     **Last Action**, the box's `seat:` lines and how long the picture took
+     (owner).
+     - **Done:** open.
+185. **A setting turned back on** (§4.9; AC65). In the Hue Sync app the
+     owner turns HDMI 1's auto-sync back on. Within a minute (the next read
+     at rest) **Last Action** reads `Turned <box name>'s auto-sync on HDMI 1
+     off again (it was turned on outside Control4)`, and the Hue Sync app
+     shows it off again (owner). Paste both.
+     - **Done:** open.
+186. **Get Ready and Sync Ready** (§5.4, §5.5). Room off, run the box
+     device's **Get Ready** command. **Last Action** reads `Getting the sync
+     box ready on HDMI 1` (or without the input where the wiring names
+     none); `SYNC_READY` reads true, and **Sync Ready** did not fire again
+     if it already was. Paste the variable and **Last Action**.
+     - **Done:** open.
+187. **The lamp after a film: the state from before it, faded** (§10.2 PB1,
+     PB3, PB12; AM29). The bedroom watching the Apple TV through the box, the
+     lamp syncing. In Navigator, move the lamp's slider (its Hue Light
+     device) once. The device's **Last Action** reads `Not changed: the lamp
+     follows the TV while it syncs (<box name>)`, the slider springs back,
+     and the lamp keeps following the TV (owner). More than 10 seconds
+     later the owner turns the room off. About 4 seconds after the sync
+     stops (about 1 second until the lamp reads normal, then the 3 second
+     wait) the lamp starts to fade, and about 7 seconds after the stop it
+     is back at the state it had before the film, not at the slider's level
+     (owner); the Hue Bridge's
+     **Last Action** reads `Lights put back after the sync: <area> (1 lamp,
+     their state from before the sync)`. Paste both **Last Action** rows and
+     what the lamp did (owner).
+     - **Done:** open.
+188. **Goodnight: the lamp fades out** (§10.2 PB11, R8; AM17). Room On and
+     the film again, the lamp on before it. Turn the lamp off and the room
+     off within a second of each other (a Goodnight button, or both from
+     Navigator). The lamp's device reads `Not changed: …` at the off; when
+     the sync stops the lamp fades out over about 3 seconds and stays off,
+     never lit again (owner); the Hue Bridge's **Last Action** reads `Lights
+     put back after the sync: <area> (1 lamp, the command given as the sync
+     ended)`. Paste both **Last Action** rows, the seconds from the press to
+     the fade (owner), and the bridge's log lines naming the area.
+     - **Done:** open.
+189. **Fix Sync Picture, the action** (§7.7, AD13; AC138). The bedroom
+     watching the Apple TV through the box, the lamp syncing with the
+     picture. Run the box device's action **Fix Sync Picture** once. At once
+     **Last Action** reads `Fix Sync Picture on HDMI 1: re-seating the
+     input, then a short power save and wake if there is still no
+     picture`; within about 10 seconds it reads `Fix Sync Picture on HDMI
+     1: re-seated the input (via HDMI n); picture there after N s (it was
+     there before too)`, and no power save was sent (the box's `seat:` lines
+     name no `cure:sleep`). The owner says whether the TV showed anything
+     (expected: nothing, as AM10's re-seat) and whether the lamp changed.
+     Paste both **Last Action** lines, the `seat:` lines and what the owner
+     saw. If a dark sync is on hand (a start after the box woke on another
+     input), run it then instead: the lines then read `re-seated the input
+     (via HDMI n)` and, if that did not bring the picture, `still no
+     picture 10 s later, so put the box in power save for N s and woke it on
+     HDMI 1; picture back after N s`, the TV showing the receiver's "no
+     signal" screen for those seconds (AM10).
+     - **Done:** open.
+190. **Fix Sync Picture, the programming command** (§7.7). In Programming,
+     run the box device's command **Fix Sync Picture** once (the session's
+     own test, removed afterwards; on the house a Navigator custom button
+     would call it the same way). **Last Action** reads as in step 189.
+     Then run it twice within a second: the second reads `Fix Sync Picture
+     not done: the box is being repaired already (re-seating HDMI 1)`.
+     Paste the lines.
+     - **Done:** open.
+191. **Clean up.** Remove the test programming of steps 183 and 190, if any.
+     Set `Debug Mode` Off on the box device. Paste **Status** and **Input
+     Switching**.
+     - **Done:** open.
+
 ## What to paste back
 
 For each step: the property texts as shown, what the Navigator, keypad or

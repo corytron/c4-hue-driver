@@ -22,6 +22,14 @@ Q4, Q5, Q7 under each of the fake's options), visit 1 (with the restart trial an
 box) and visit 2, the owner's triggers played by the fake's events (resync, signal, app_stop), and that nothing
 written holds a token, an id, an address, a name or the bridge key.
 
+#602 (docs/syncbox-awake-design.md section 14): the restore leaves the box awake on its wired input with a
+picture (the cure's sleep and wake there when it has none, never asleep, every behavior key at its first value,
+the wired input's linkAutoSync held through the restore's wake), the power-save check leaves the box seated on
+its input, and the opt-in measurements AM6, AM8, AM13, AM24, AM25, AM30, AM31 and AM32 run against the fake.
+Until the fake has the stuck input of SB132 itself (agent G's option), the class Stuck plays it on the fake:
+after a sleep while awake on input A, an input selected later stays dark while the box is awake, until the box
+sleeps while awake on it and wakes there (SB138); an input that had a picture since the last wake keeps it.
+
 Run: python3 -m unittest discover -s tools/tests -p test_fakebox_conformance.py -v
 """
 
@@ -38,6 +46,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
@@ -60,7 +69,17 @@ SCRIPT = os.path.join(TOOLS, "fakebox", "conformance.py")
 BEHAVIOUR = os.path.join(ROOT, "docs", "syncbox-behaviour.md")
 BOX_ID = "ABCDEF012345"  # not a placeholder: nothing written may hold it
 ADDRESS = "192.168.1.77"  # the device.ipAddress the fake reports; never written either
-FAST = {"settle_s": 1.0, "steady_s": 0.0, "poll_s": 0.01, "hands_wait_s": 5.0, "restart_silence_s": (0.3, 20.0)}
+# The cure's numbers (7.4) shrunk: the restore's cure takes a fraction of a second here.
+CURE_FAST = {"sleep_s": 0.02, "step_s": 1.0, "start_s": 0.02, "wait_s": 0.5, "picture_s": 0.3, "tries": 2}
+FAST = {
+    "settle_s": 1.0, "steady_s": 0.0, "poll_s": 0.01, "hands_wait_s": 5.0, "restart_silence_s": (0.3, 20.0),
+    "cure": CURE_FAST,
+}  # fmt: skip
+# The measurements' numbers (section 14) shrunk the same way.
+MEASURE_FAST = {
+    "every_s": 0.01, "away_s": 0.02, "asleep_s": 0.05, "stuck_s": 0.3, "readback_s": 0.05, "autosync_s": 0.3,
+    "idle_s": 0.3, "room_s": 0.3, "at_risk_s": 0.15, "restart_s": 20.0,
+}  # fmt: skip
 # What the fake cannot show: SB97 needs a standalone box; the rest are the rules no check covers.
 EXPECT_NOT_CHECKED = {"SB97"}
 HANDS_RULES = {"SB56", "SB63", "SB70", "SB71", "SB72", "SB73", "SB74", "SB78", "SB82", "SB91", "SB93", "SB120"}
@@ -320,14 +339,75 @@ class TestPieces(unittest.TestCase):
             [{"hdmiSource": "input2", "mode": "game"}, {"hdmiSource": "input1", "mode": "video"}],
             conformance.plan_restore(snap, state("passthrough", "input1", "music", "music", "video"), inputs),
         )
+        # #602: a snapshot in powersave comes back awake (passthrough), and a box asleep is woken first, alone.
         snap = state("powersave", "input2", "video", "video", "game")
         plan = conformance.plan_restore(snap, state("game", "input1", "game", "game", "game"), inputs)
-        self.assertEqual(
-            [{"mode": "video"}, {"mode": "passthrough"}, {"hdmiSource": "input2"}, {"mode": "powersave"}], plan
-        )
-        self.assertEqual([], conformance.plan_restore(snap, snap, inputs))
+        self.assertEqual([{"mode": "video"}, {"mode": "passthrough"}, {"hdmiSource": "input2"}], plan)
+        self.assertEqual([{"hdmiActive": True}], conformance.plan_restore(snap, snap, inputs))
         moved = state("passthrough", "input2", "video", "video", "game")
-        self.assertEqual([{"mode": "powersave"}], conformance.plan_restore(snap, moved, inputs))
+        self.assertEqual([], conformance.plan_restore(snap, moved, inputs))
+        asleep = state("powersave", "input1", "video", "video", "game")
+        self.assertEqual(
+            [{"hdmiActive": True}, {"hdmiSource": "input2"}], conformance.plan_restore(snap, asleep, inputs)
+        )
+        # The wired input, when named, is where the box ends: syncing there in the snapshot's mode.
+        snap = state("video", "input2", "video", "video", "video")
+        self.assertEqual(
+            [{"hdmiActive": True}, {"hdmiSource": "input1", "mode": "video"}],
+            conformance.plan_restore(snap, state("powersave", "input2", "video", "video", "video"), inputs, "input1"),
+        )
+        for plan in (conformance.plan_restore(s, n, inputs, wired=w) for s, n, w in (
+            (state("powersave", "input1", "game", "game", "game"), state("music", "input2", "music", "music", "music"),
+             None),
+            (state("powersave", "input2", "video", "game", "video"), asleep, "input1"),
+        )):  # fmt: skip
+            self.assertNotIn({"mode": "powersave"}, plan, "the restore never puts the box to sleep")
+            for body in plan:
+                if "hdmiActive" in body:
+                    self.assertEqual({"hdmiActive": True}, body, "a wake goes alone (AR2)")
+
+    def test_the_restore_target_is_the_snapshot_at_rest_awake_on_its_wired_input(self):
+        snap = {
+            "execution": {"mode": "powersave", "hdmiActive": False, "syncActive": False, "hdmiSource": "input2"},
+            "hdmi": {"input1": {"lastSyncMode": "game"}, "input2": {"lastSyncMode": "video"}},
+        }
+        target = conformance.restore_target(snap)
+        self.assertEqual(
+            {"mode": "passthrough", "hdmiActive": True, "syncActive": False, "hdmiSource": "input2"},
+            target["execution"],
+        )
+        self.assertEqual("powersave", snap["execution"]["mode"], "the snapshot itself is left alone")
+        self.assertEqual("input1", conformance.restore_target(snap, "input1")["execution"]["hdmiSource"])
+        syncing = {"execution": {"mode": "video", "hdmiSource": "input2"}, "hdmi": snap["hdmi"]}
+        self.assertEqual("video", conformance.restore_target(syncing, "input1")["hdmi"]["input1"]["lastSyncMode"])
+        awake = {
+            "execution": {"mode": "passthrough", "hdmiActive": True, "syncActive": False, "hdmiSource": "input2"},
+            "hdmi": snap["hdmi"],
+        }
+        self.assertEqual([], conformance.restore_diff(snap, awake))
+        self.assertEqual(
+            [("execution.mode", "powersave", "passthrough"), ("execution.hdmiActive", False, True)],
+            conformance.restore_diff(snap, awake, rest_awake=False),
+        )
+        self.assertEqual(
+            [("execution.hdmiSource", "input1", "input2")], conformance.restore_diff(snap, awake, wired="input1")
+        )
+
+    def test_the_picture_is_read_as_the_driver_reads_it(self):
+        def st(specs, video, mode="video", source="input1"):
+            return {"execution": {"mode": mode, "hdmiSource": source},
+                    "hdmi": {"contentSpecs": specs, "videoSyncSupported": video}}  # fmt: skip
+
+        p = conformance.picture_of
+        self.assertIs(True, p(st("3840 x 2160 @ 60000 - HDR10", True)))
+        self.assertIs(False, p(st("", False)))
+        self.assertIs(False, p(st("0 x 0 @ 0 - SDR", False)), "AF4: the house box's no signal")
+        self.assertIs(False, p(st("3840 x 2160 @ 60000 - HDR10", True, mode="powersave")))
+        self.assertIs(False, p(st("3840 x 2160 @ 60000 - HDR10", True), "input2"), "on another input")
+        self.assertIs(True, p(st("3840 x 2160 @ 60000 - HDR10", True), "input1"))
+        self.assertIsNone(p({"execution": {"mode": "video"}, "hdmi": {}}), "a box that does not say")
+        self.assertIsNone(p(st("3840 x 2160 @ 60000 - HDR10", False)), "specs without the flag")
+        self.assertIsNone(p(None))
 
     def test_the_redactor_replaces_ids_addresses_names_and_secrets(self):
         r = conformance.Redactor()
@@ -1681,6 +1761,550 @@ class TestStep6Command(StepCase):
                     self.assertNotIn(secret, handle.read(), name)
         self.assertRestored()
         self.assertFalse(os.path.exists(self.pending))
+
+
+# -- #602: the restore at rest awake, and the opt-in measurements --------------------------------------
+
+
+class Stuck:
+    """SB132 and SB138 on the fake (the module's text), wrapping its request(). `autosync` plays AF16 as well:
+    a wake by a request onto an input with a picture whose linkAutoSync is 1 starts a sync by itself. Runs under
+    the fake's lock: from its request(), or through fake.call."""
+
+    def __init__(self, fake, autosync=False):
+        self.box = fake.box
+        self.real = fake.box.request
+        self.autosync = autosync
+        st = self.box.state()
+        self.truth = {k: v["status"] for k, v in st["hdmi"].items() if k.startswith("input")}  # the sources
+        self.shown = dict(self.truth)
+        self.slept_on = st["execution"]["hdmiSource"]
+        self.good = {self.slept_on}  # the inputs with a picture since the last wake
+        self.box.request = self.request
+
+    def _now(self):
+        e = self.box.state()["execution"]
+        return e["mode"], e["hdmiSource"]
+
+    def _apply(self):
+        for k, truth in self.truth.items():
+            status = truth if truth != "linked" or k in self.good else "plugged"
+            if self.shown.get(k) != status:
+                self.box.set("hdmi.%s.status" % k, status)
+                self.shown[k] = status
+                if status == "linked":
+                    getattr(self.box, "_lost", set()).discard(k)
+
+    def request(self, method, path, headers=None, body=None):
+        before = self._now()
+        out = self.real(method, path, headers, body)
+        after = self._now()
+        if before[0] != "powersave" and after[0] == "powersave":
+            self.slept_on, self.good = before[1], set()  # asleep after being awake on before[1]
+        elif before[0] == "powersave" and after[0] != "powersave":
+            self.good = {after[1]} if after[1] == self.slept_on else set()
+            self._apply()
+            auto = self.box.state()["behavior"].get(after[1], {}).get("linkAutoSync") == 1
+            if self.autosync and auto and after[0] == "passthrough" and self.shown.get(after[1]) == "linked":
+                self.real("PUT", "/api/v1/execution", headers, {"syncActive": True})  # the box's own (AF16)
+        self._apply()
+        return out
+
+    def signal(self, k, status):
+        """The source on k on (linked) or off (plugged), as the room turns it: a dark input stays dark."""
+        self.truth[k] = status
+        if status == "linked" and k not in self.good:
+            return
+        self.box.event("signal", input=k, status=status)
+        self.shown[k] = status
+
+
+class AwakeCase(StepCase):
+    """A fake HSB2 with the probe registered, the stuck input of Stuck on (unless `stuck` is false), starts with
+    no link syncing as the fake's default; every PUT the probe sends is kept in self.puts."""
+
+    stuck = True
+    autosync = False
+
+    def setUp(self):
+        super().setUp()
+        self.option("never_linked_syncs", True)
+        self.token = self.store.box(BOX_ID)["token"]
+        self.emulation = None
+        if self.stuck:
+            self.emulation = self.fake.call(lambda box: Stuck(self.fake, autosync=self.autosync))
+        self.puts = []
+        self.start = self.state()
+
+    def client(self, *observers):
+        c = client_for(self.fake)
+        c.observers.append(lambda m, p, b, a: self.puts.append((p, b, a.status)) if m == "PUT" else None)
+        c.observers.extend(observers)
+        return c
+
+    def put_box(self, body, path="/execution"):
+        """A write from another client (the Hue Sync app), to set the box up."""
+        status, answer = self.fake.call(lambda box: box.request("PUT", path, model.auth(self.token), body))
+        self.assertEqual(200, status, answer)
+
+    def signal(self, k, status):
+        self.fake.call(lambda box: self.emulation.signal(k, status))
+
+    def asleep_on(self, k):
+        self.put_box({"hdmiSource": k})
+        self.put_box({"mode": "powersave"})
+
+    def picture(self):
+        return conformance.picture_of(self.state(), "input1")
+
+    def executions(self):
+        return [b for p, b, s in self.puts if p == "/execution"]
+
+    def measure(self, step, *observers, **options):
+        opts = dict(FAST, measure=MEASURE_FAST)
+        opts.update(options)
+        return conformance.measure_probe(
+            self.client(*observers), self.store, step, out_dir=self.out, log=self.log, **opts
+        )  # fmt: skip
+
+    def assertAlone(self, bodies):
+        for body in bodies:
+            if "hdmiActive" in body:
+                self.assertEqual({"hdmiActive": True}, body, "a wake goes alone (AR2)")
+
+    def assertNoSecret(self):
+        secrets = [self.token, BOX_ID, BOX_ID.lower(), ADDRESS, "127.0.0.1"]
+        for name in files_under(self.out):
+            with open(name, encoding="utf-8") as handle:
+                text = handle.read()
+            for secret in secrets:
+                self.assertNotIn(secret, text, "%s holds %r" % (name, secret[:6]))
+        self.assertNotIn(self.token, self.log.text)
+
+
+@unittest.skipIf(FAKE_MISSING, FAKE_MISSING or "")
+class TestRestoreAwake(AwakeCase):
+    """The restore ends with the box awake on its wired input with a picture, by the cure there when it has none,
+    never asleep on another input; the power-save check leaves the box seated on its input."""
+
+    def test_a_sync_with_no_picture_at_the_start_is_cured_by_the_restore(self):
+        self.asleep_on("input2")
+        self.put_box({"hdmiActive": True, "hdmiSource": "input1", "mode": "video", "syncActive": True})
+        self.assertIs(False, self.picture(), "stuck: the one-PUT start after a sleep elsewhere (AF18)")
+        self.assertEqual("video", conformance.mode_of(self.state()), "and syncing (AF6)")
+        self.start = self.state()
+        code, final, run = conformance.run_probe(self.client(), self.store, only=["SB2"], out_dir=self.out,
+                                                 log=self.log, **FAST)  # fmt: skip
+        self.assertEqual(0, code, self.log.text)
+        self.assertIs(True, self.picture(), self.log.text)
+        self.assertEqual("video", conformance.mode_of(self.state()))
+        self.assertIn("restore: no picture on input1: the cure there", self.log.text)
+        bodies = self.executions()
+        sleep = bodies.index({"mode": "powersave"})
+        self.assertEqual([{"hdmiActive": True}, {"mode": "video", "syncActive": True}], bodies[sleep + 1 : sleep + 3])
+        self.assertAlone(bodies)
+        self.assertRestored()
+
+    def test_a_snapshot_in_power_save_comes_back_awake_on_its_input(self):
+        self.asleep_on("input2")
+        self.start = self.state()
+        code, final, run = conformance.run_probe(self.client(), self.store, only=["SB2"], out_dir=self.out,
+                                                 log=self.log, **FAST)  # fmt: skip
+        self.assertEqual(0, code, self.log.text)
+        st = self.state()
+        self.assertEqual(("passthrough", "input2"), (conformance.mode_of(st), st["execution"]["hdmiSource"]))
+        self.assertEqual({"hdmiActive": True}, self.executions()[-1], "the last power write is a wake")
+        self.assertNotIn({"hdmiSource": "input2", "hdmiActive": True}, self.executions())
+        self.assertRestored()
+
+    def test_the_wired_input_named_is_where_the_box_ends_with_a_picture(self):
+        self.asleep_on("input2")
+        self.start = self.state()
+        code, final, run = conformance.run_probe(self.client(), self.store, only=["SB2"], out_dir=self.out,
+                                                 log=self.log, wired="input1", **FAST)  # fmt: skip
+        self.assertEqual(0, code, self.log.text)
+        st = self.state()
+        self.assertEqual(("passthrough", "input1"), (conformance.mode_of(st), st["execution"]["hdmiSource"]))
+        self.assertIs(True, self.picture(), "woken on input2, moved to input1 (at risk), then cured there")
+        bodies = self.executions()
+        self.assertEqual([{"hdmiActive": True}, {"hdmiSource": "input1"}], bodies[:2])
+        self.assertIn({"mode": "powersave"}, bodies[2:])
+        self.assertAlone(bodies)
+        self.assertEqual([], conformance.restore_diff(self.start, st, wired="input1"))
+        with self.assertRaisesRegex(conformance.ProbeError, "no input input9"):
+            conformance.run_probe(self.client(), self.store, only=["SB2"], out_dir=self.out, log=self.log,
+                                  wired="input9", **FAST)  # fmt: skip
+
+    def test_the_power_save_check_leaves_the_box_seated_on_its_input(self):
+        code, final, run = conformance.run_probe(self.client(), self.store, only=["SB35"], out_dir=self.out,
+                                                 log=self.log, **FAST)  # fmt: skip
+        self.assertEqual(0, code, self.log.text)
+        for rule in ("SB31", "SB32", "SB34", "SB35", "SB38", "SB39", "SB50", "SB55"):
+            self.assertEqual("confirmed", conformance.combine(run.v.items[rule]), (rule, run.v.items[rule]))
+        bodies = self.executions()
+        sb55 = bodies.index({"hdmiActive": True, "hdmiSource": "input2", "syncActive": True})
+        self.assertEqual([{"mode": "powersave"}, {"hdmiActive": True}], bodies[sb55 + 3 : sb55 + 5], bodies[sb55:])
+        self.assertNotIn("restore: no picture", self.log.text, "the check left a picture behind it")
+        self.assertIs(True, self.picture())
+        self.assertRestored()
+
+
+@unittest.skipIf(FAKE_MISSING, FAKE_MISSING or "")
+class TestRestoreHoldsAutoSync(AwakeCase):
+    """A wired input whose first linkAutoSync is 1 is held at 0 while the restore wakes a box that is not to sync
+    (it would sync by itself, AF16), and gets its 1 back once the input reads linked."""
+
+    autosync = True
+    linkauto = 1
+
+    def setUp(self):
+        super().setUp()
+        self.asleep_on("input2")
+        self.put_box({"hdmiActive": True})
+        self.put_box({"hdmiSource": "input1"})
+        self.start = self.state()
+        self.assertEqual("passthrough", conformance.mode_of(self.start))
+        self.assertIs(False, self.picture(), "at risk: woken on input2, then input1")
+
+    def test_the_wired_inputs_auto_sync_is_held_through_the_restores_wake(self):
+        code, final, run = conformance.run_probe(self.client(), self.store, only=["SB2"], out_dir=self.out,
+                                                 log=self.log, **FAST)  # fmt: skip
+        self.assertEqual(0, code, self.log.text)
+        st = self.state()
+        self.assertEqual("passthrough", conformance.mode_of(st), "no sync by itself")
+        self.assertIs(True, self.picture())
+        self.assertEqual(1, st["behavior"]["input1"]["linkAutoSync"])
+        order = [(p, b) for p, b, s in self.puts]
+        dig = conformance.dig
+        held = next(i for i, (p, b) in enumerate(order) if p == "/behavior" and dig(b, "input1.linkAutoSync") == 0)
+        sleep = order.index(("/execution", {"mode": "powersave"}))
+        back = max(i for i, (p, b) in enumerate(order) if p == "/behavior" and dig(b, "input1.linkAutoSync") == 1)
+        self.assertLess(held, sleep)
+        self.assertGreater(back, sleep)
+        self.assertEqual(0, order[held][1]["input1"]["linkAutoSync"])
+        self.assertEqual(sorted(self.start["behavior"]["input1"]), sorted(order[held][1]["input1"]), "whole")
+        self.assertRestored()
+
+    def test_without_the_hold_the_box_would_end_syncing(self):
+        with mock.patch.object(conformance.Run, "_autosync_hold", return_value=None):
+            code, final, run = conformance.run_probe(self.client(), self.store, only=["SB2"], out_dir=self.out,
+                                                     log=self.log, **FAST)  # fmt: skip
+        self.assertEqual(1, code, "the restore reads incomplete")
+        self.assertEqual("video", conformance.mode_of(self.state()))
+
+
+@unittest.skipIf(FAKE_MISSING, FAKE_MISSING or "")
+class TestMeasure(AwakeCase):
+    """The opt-in measurements against the fake, the stuck input played by Stuck, the owner's room by its events."""
+
+    def room(self, step, phase):
+        if step == "AM6" or step == "AM8":
+            self.signal("input1", "plugged" if phase.startswith("off") else "linked")
+        elif step == "AM13":
+            self.fake.call(lambda box: box.event("reboot"))
+
+    def done(self, step, code, result, run):
+        self.assertEqual(0, code, self.log.text)
+        self.assertRestored()
+        self.assertFalse(os.path.exists(self.pending))
+        with open(os.path.join(self.out, "measure.json"), encoding="utf-8") as handle:
+            self.assertIn(step, json.load(handle)["steps"])
+        with open(os.path.join(self.out, "measure-report.md"), encoding="utf-8") as handle:
+            report = handle.read()
+        self.assertIn("## %s:" % step, report)
+        self.assertIn("**Decides:** %s" % result["decision"], report)
+        self.assertNoSecret()
+        return report
+
+    def test_am24_the_box_wide_keys_land_read_back_and_change_nothing(self):
+        code, result, run = self.measure("am24")
+        self.done("AM24", code, result, run)
+        for rule in ("SB60", "SB61", "SB62", "SB63"):
+            self.assertEqual("confirmed", conformance.combine(run.v.items[rule]), run.v.items[rule])
+        writes = {key: [w["value"] for w in r["writes"]] for key, r in result["keys"].items()}
+        self.assertEqual(
+            {"inactivePowersave": [0, 10000, 20], "cecPowersave": [0, 1], "usbPowersave": [1, 0],
+             "hpdInputSwitch": [1, 0]}, writes,
+        )  # fmt: skip
+        self.assertIn("4.9's settings write as built", result["decision"])
+        self.assertEqual([], [p for p, b, s in self.puts if p == "/execution"], "no execution write")
+
+    def test_am25_a_partial_input_object_is_merged(self):
+        code, result, run = self.measure("AM25")
+        self.done("AM25", code, result, run)
+        self.assertTrue(result["merged"])
+        self.assertEqual(
+            [("input1", "linkAutoSync", 1), ("input2", "cecInputSwitch", 0), ("input2", "hpdInputPortSwitch", 1),
+             ("input2", "linkAutoSync", 1)],
+            [(w["input"], w["key"], w["value"]) for w in result["writes"]],
+        )  # fmt: skip
+        self.assertIn("own.WHOLE_INPUT stays false", result["decision"])
+
+    def test_am25_a_box_that_replaces_the_input_object(self):
+        real = self.fake.box.request
+
+        def replaces(method, path, headers=None, body=None):
+            data = json.loads(body) if isinstance(body, (bytes, str)) and body else body
+            out = real(method, path, headers, body)
+            if method == "PUT" and str(path).endswith("/behavior") and out[0] == 200 and isinstance(data, dict):
+                for port, inner in data.items():
+                    if isinstance(inner, dict) and len(inner) == 1:
+                        for key in self.fake.box.state()["behavior"][port]:
+                            if key not in inner:
+                                self.fake.box.set("behavior.%s.%s" % (port, key), 0)
+            return out
+
+        self.fake.box.request = replaces
+        code, result, run = self.measure("AM25")
+        self.done("AM25", code, result, run)
+        self.assertFalse(result["merged"])
+        self.assertEqual("contradicted", conformance.combine(run.v.items["SB60"]))
+        self.assertIn("own.WHOLE_INPUT = true", result["decision"])
+
+    def test_am30_sr3_a_box_only_a_read_on_its_input_is_cured(self):
+        code, result, run = self.measure("AM30")
+        self.done("AM30", code, result, run)
+        self.assertTrue(result["sr3"])
+        self.assertEqual([True, True], [r["picture"] for r in result["runs"]])
+        self.assertEqual("confirmed", conformance.combine(run.v.items["SB135"]))
+        self.assertIn("SR3 holds", result["decision"])
+        self.assertAlone(self.executions())
+
+    def test_am32_the_cure_after_each_stuck_route(self):
+        code, result, run = self.measure("AM32")
+        self.done("AM32", code, result, run)
+        self.assertEqual(["one_put", "one_put", "asleep_select"], [r["route"] for r in result["runs"]])
+        self.assertEqual([True] * 3, [r["stuck"] for r in result["runs"]])
+        self.assertEqual([True] * 3, [r["picture"] for r in result["runs"]])
+        for rule in ("SB132", "SB138", "SB140"):
+            self.assertEqual("confirmed", conformance.combine(run.v.items[rule]), run.v.items[rule])
+        self.assertIn("the cure holds", result["decision"])
+        self.assertIn("AF17 route", result["decision"])
+        bodies = self.executions()
+        one_put = {"hdmiActive": True, "hdmiSource": "input1", "mode": "video", "syncActive": True}
+        self.assertEqual(2, bodies.count(one_put), "the measured stuck PUT, sent on purpose")
+        self.assertAlone([b for b in bodies if b != one_put])
+        for entry in result["runs"]:
+            self.assertGreaterEqual(entry["wake"], entry["asleep"], "the wake after the read that shows it asleep")
+        with open(os.path.join(self.out, "measure.json"), encoding="utf-8") as handle:
+            rows = json.load(handle)["steps"]["AM32"]["rows"]
+        self.assertTrue(rows and all("mode" in r for r in rows if r.get("read", True)))
+
+    def test_am6_the_room_off_and_on_around_a_wake_elsewhere(self):
+        code, result, run = self.measure("AM6", on_prompt=self.room)
+        report = self.done("AM6", code, result, run)
+        by = {r["variant"]: r for r in result["runs"]}
+        self.assertFalse(by["a"]["picture"], "at risk: dark at Room On")
+        self.assertTrue(by["b"]["picture"], "SR4: the sleep and wake on input1 first")
+        self.assertTrue(by["c"]["picture"] and by["c"]["cured"], "SR0: the cure after the start")
+        self.assertIn("SR4 works", result["decision"])
+        self.assertEqual(6, self.log.text.count(">>> Turn the room"), "one ask at a time: off and on, three times")
+        self.assertIn("(c) a picture", report)
+        code, result, run = self.measure("AM6", on_prompt=self.room, variant="b")
+        self.assertEqual(["b"], [r["variant"] for r in result["runs"]])
+
+    def test_am8_the_idle_timer_at_one_minute(self):
+        def idle(method, path, body, answer):  # the fake has no idle timer: its minute passes at once
+            if method == "PUT" and path == "/behavior" and body == {"inactivePowersave": 1} and answer.status == 200:
+                self.fake.call(lambda box: box.event("idle", minutes=1))
+
+        code, result, run = self.measure("AM8", idle, on_prompt=self.room)
+        self.done("AM8", code, result, run)
+        by = {r["variant"]: r for r in result["runs"]}
+        self.assertTrue(by["off"]["expected"] and by["off"]["slept_s"] is not None)
+        self.assertFalse(by["linked"]["expected"] or by["linked"]["slept_s"] is not None)
+        self.assertEqual("confirmed", conformance.combine(run.v.items["SB77"]))
+        self.assertEqual(20, self.state()["behavior"]["inactivePowersave"])
+
+    def test_am13_the_settings_across_a_restart(self):
+        code, result, run = self.measure("AM13", on_prompt=self.room)
+        self.done("AM13", code, result, run)
+        self.assertTrue(result["persisted"])
+        self.assertEqual({"inactivePowersave": 0, "cecPowersave": 0, "usbPowersave": 0, "hpdInputSwitch": 0},
+                         result["kept"])  # fmt: skip
+        self.assertEqual("confirmed", conformance.combine(run.v.items["SB120"]))
+        self.assertGreater(result["silence_s"], 0)
+
+    def test_a_step_that_needs_a_picture_says_why_and_restores(self):
+        self.signal("input1", "plugged")
+        self.start = self.state()
+        code, result, run = self.measure("AM30")
+        self.assertEqual(1, code)
+        self.assertIn("AM30 needs a picture on input1", result["skipped"])
+        self.assertRestored()
+        with open(os.path.join(self.out, "measure-report.md"), encoding="utf-8") as handle:
+            self.assertIn("Not done: AM30 needs a picture", handle.read())
+
+    def test_the_measurements_go_into_the_report_and_bad_arguments_stop_before_the_box(self):
+        code, result, run = self.measure("AM24")
+        path, final = conformance.write_report(self.out)
+        with open(path, encoding="utf-8") as handle:
+            self.assertIn("measure AM24", handle.read())
+        before = len(self.fake.recent(1000))
+        for step, kwargs, text in (
+            ("AM99", {}, "no measurement"), ("AM24", {"variant": "a"}, "no --variant"),
+            ("AM6", {"variant": "d"}, "the variants a, b, c"),
+        ):  # fmt: skip
+            with self.subTest(step=step), self.assertRaisesRegex(conformance.ProbeError, text):
+                self.measure(step, **kwargs)
+        self.assertEqual(before, len(self.fake.recent(1000)), "nothing reached the box")
+        with self.assertRaisesRegex(conformance.ProbeError, "--away"):
+            self.measure("AM30", away="input1")
+
+
+@unittest.skipIf(FAKE_MISSING, FAKE_MISSING or "")
+class TestMeasureAutoSync(AwakeCase):
+    """AM31 with the box's own auto-sync at a wake played (AF16)."""
+
+    autosync = True
+
+    def test_am31_auto_sync_at_a_wake_the_stop_and_linkautosync_0(self):
+        code, result, run = self.measure("AM31")
+        self.assertEqual(0, code, self.log.text)
+        self.assertIsNotNone(result["auto_s"])
+        self.assertIs(False, result["again"])
+        self.assertIs(False, result["auto_off"])
+        for rule in ("SB139", "SB73"):
+            self.assertEqual("confirmed", conformance.combine(run.v.items[rule]), run.v.items[rule])
+        self.assertIn("8.4's stop holds", result["decision"])
+        self.assertIn("matters only while the setting is on", result["decision"])
+        self.assertEqual(0, self.state()["behavior"]["input1"]["linkAutoSync"], "its first value")
+        self.assertRestored()
+
+
+@unittest.skipIf(FAKE_MISSING, FAKE_MISSING or "")
+class TestMeasurePlainFake(AwakeCase):
+    """The fake as it is (no stuck input): AM32 finds nothing to cure and says so."""
+
+    stuck = False
+
+    def test_am32_on_a_box_that_never_gets_stuck(self):
+        code, result, run = self.measure("AM32")
+        self.assertEqual(0, code, self.log.text)
+        self.assertEqual([False] * 3, [r["stuck"] for r in result["runs"]])
+        self.assertEqual("contradicted", conformance.combine(run.v.items["SB132"]))
+        self.assertNotIn("SB138", run.v.items)
+        self.assertIn("did not get stuck", result["decision"])
+        self.assertRestored()
+
+    @unittest.skipUnless(model and "stuck_input" in getattr(model, "OPTIONS", {}), "the fake has no stuck_input yet")
+    def test_the_fakes_own_stuck_input_is_cured_by_the_restore(self):
+        try:
+            self.option("stuck_input", True)
+        except ValueError as error:
+            self.skipTest("the fake's stuck_input takes another value: %s" % error)
+        self.asleep_on("input2")
+        self.put_box({"hdmiActive": True, "hdmiSource": "input1", "mode": "video", "syncActive": True})
+        # The cure's real numbers on the fake's clock (its time_scale), in case the fake times the cure.
+        cure = {k: v / self.time_scale for k, v in conformance.CURE_DEFAULTS.items() if k != "tries"}
+        code, final, run = conformance.run_probe(self.client(), self.store, only=["SB2"], out_dir=self.out,
+                                                 log=self.log, **dict(FAST, cure=dict(cure, tries=2)))  # fmt: skip
+        self.assertIs(True, self.picture(), self.log.text)
+
+
+FAKE_602 = bool(model) and {"stuck_input", "wake_auto_sync"} <= set(getattr(model, "OPTIONS", {}))
+
+
+@unittest.skipIf(FAKE_MISSING, FAKE_MISSING or "")
+@unittest.skipUnless(FAKE_602, "the fake has no stuck_input or wake_auto_sync yet (agent G's #602 options)")
+class TestMeasureOnTheFakesOwnOptions(StepCase):
+    """The measurements against the fake's own SB132 to SB139 (stuck_input, wake_auto_sync), the probe's real
+    numbers on the fake's clock, so the box's times are the house's."""
+
+    time_scale = 40.0
+
+    def setUp(self):
+        super().setUp()
+        self.option("never_linked_syncs", True)
+        self.option("stuck_input", True)
+        self.start = self.state()
+
+    def measure(self, step, **options):
+        scale = self.time_scale
+        measure = {k: v / scale for k, v in conformance.MEASURE_DEFAULTS.items()}
+        cure = {k: v / scale for k, v in conformance.CURE_DEFAULTS.items() if k != "tries"}
+        opts = dict(FAST, measure=dict(measure, every_s=0.01), cure=dict(cure, tries=2))
+        opts.update(options)
+        return conformance.measure_probe(client_for(self.fake), self.store, step, out_dir=self.out, log=self.log,
+                                         **opts)  # fmt: skip
+
+    def room(self, _step, phase):
+        status = "plugged" if phase.startswith("off") else "linked"
+        self.fake.call(lambda box: box.event("signal", input="input1", status=status))
+
+    def test_am32_and_am30_cure_the_fakes_stuck_input(self):
+        code, result, run = self.measure("AM32")
+        self.assertEqual(0, code, self.log.text)
+        self.assertEqual([True] * 3, [r["stuck"] for r in result["runs"]], result["runs"])
+        self.assertEqual([True] * 3, [r["picture"] for r in result["runs"]])
+        self.assertIn("the cure holds", result["decision"])
+        self.assertRestored()
+        code, result, run = self.measure("AM30")
+        self.assertEqual(0, code, self.log.text)
+        self.assertTrue(result["sr3"], result["runs"])
+        self.assertRestored()
+
+    def test_am6_on_the_fake(self):
+        code, result, run = self.measure("AM6", on_prompt=self.room)
+        self.assertEqual(0, code, self.log.text)
+        by = {r["variant"]: r for r in result["runs"]}
+        self.assertEqual((False, True, True), (by["a"]["picture"], by["b"]["picture"], by["c"]["picture"]))
+        self.assertRestored()
+
+    def test_am31_with_the_fakes_auto_sync_at_a_wake(self):
+        self.option("wake_auto_sync", True)
+        code, result, run = self.measure("AM31")
+        self.assertEqual(0, code, self.log.text)
+        self.assertIsNotNone(result["auto_s"], result)
+        self.assertEqual("confirmed", conformance.combine(run.v.items["SB139"]))
+        self.assertEqual("confirmed", conformance.combine(run.v.items["SB73"]), "linkAutoSync 0: no sync")
+        self.assertRestored()
+
+
+class TestMeasureCommand(unittest.TestCase):
+    """measure on the command line, under python3 -I; nothing reaches an address."""
+
+    def run_script(self, *args):
+        return subprocess.run([sys.executable, "-I", SCRIPT, "measure", *args], capture_output=True, text=True,
+                              timeout=60, check=False)  # fmt: skip
+
+    def test_list_usage_and_a_step_that_does_not_exist(self):
+        result = self.run_script("--list")
+        self.assertEqual(0, result.returncode, result.stderr)
+        lines = result.stdout.strip().splitlines()
+        self.assertEqual(list(conformance.MEASURE_STEPS), [line.split(".", 1)[0] for line in lines])
+        self.assertIn("--variant a|b|c", result.stdout)
+        self.assertEqual(2, self.run_script().returncode, "no step: the list, and usage")
+        result = self.run_script("--step", "AM99", "--address", "127.0.0.1:9")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("no measurement AM99", result.stderr)
+
+    def test_steps_are_named_as_the_contract_names_them(self):
+        self.assertEqual("AM24", conformance.normalise_step("am24"))
+        self.assertEqual("AM6", conformance.normalise_step("6"))
+        with self.assertRaises(conformance.ProbeError):
+            conformance.normalise_step("AM2")  # ran on 2026-12-04 from a one-off script: no step
+        self.assertEqual(
+            ["AM13", "AM24", "AM25", "AM30", "AM31", "AM32", "AM6", "AM8"], sorted(conformance.MEASURE_STEPS)
+        )
+        with open(os.path.join(ROOT, "docs", "syncbox-awake-design.md"), encoding="utf-8") as handle:
+            contract = handle.read()
+        for step in conformance.MEASURE_STEPS:
+            self.assertRegex(contract, r"\| %s \|" % step, "section 14 has a row for %s" % step)
+
+    def test_the_report_of_measurements_reads_measure_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conformance._write_json(os.path.join(tmp, "measure.json"), {"version": 1, "steps": {
+                "AM25": {"time": "t", "runs": [{"text": "input1.linkAutoSync 0: merged"}], "decision": "D25"},
+                "AM6": {"time": "t", "skipped": "AM6 needs the owner"},
+            }})  # fmt: skip
+            path, printout = conformance.write_measure_report(tmp)
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+        self.assertLess(text.index("## AM6:"), text.index("## AM25:"), "in the steps' order")
+        self.assertIn("- input1.linkAutoSync 0: merged", text)
+        self.assertIn("Not done: AM6 needs the owner", text)
+        self.assertEqual(["AM25: D25"], printout)
 
 
 class TestSection16(unittest.TestCase):

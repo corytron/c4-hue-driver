@@ -522,7 +522,7 @@
       "rules": ["SB39"],
       "model": "HSB2",
       "setup": "paired",
-      "assumed": true,
+      "assumed": false,
       "steps": [
         {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}},
         {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input3"}, "expect": {"status": 200, "state": {"execution.mode": "powersave", "execution.hdmiSource": "input3"}}}
@@ -534,7 +534,7 @@
       "rules": ["SB39"],
       "model": "HSB1",
       "setup": "paired",
-      "assumed": true,
+      "assumed": false,
       "steps": [
         {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}, "expect": {"status": 200, "state": {"execution.mode": "passthrough", "execution.hdmiSource": "input1"}}}
       ]
@@ -3074,6 +3074,632 @@
       "steps": [
         {"do": "PUT", "path": "/behavior", "body": {"soloMode": 1}, "expect": {"status": 200, "state": {"behavior.soloMode": 1, "hdmi.output.status": "unplugged", "execution.mode": "video"}}},
         {"do": "PUT", "path": "/behavior", "body": {"soloMode": 0}, "expect": {"status": 200, "state": {"behavior.soloMode": 0, "hdmi.output.status": "linked"}}}
+      ]
+    },
+    {
+      "id": "SC-STUCK-1",
+      "title": "the one-PUT start after a sleep on another input syncs with no picture, for as long as it runs (#602)",
+      "rules": ["SB132", "SB130", "SB74", "SB55"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true, "hdmiSource": "input1", "mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 720000, "expect": {"state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-STUCK-2",
+      "title": "the same input again, hdmiActive again, syncActive off and on: still no picture (#602)",
+      "rules": ["SB132", "SB33", "SB34"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true, "hdmiSource": "input1", "mode": "video", "syncActive": true}},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}, "expect": {"status": 200, "state": {"execution.mode": "passthrough", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR"}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-STUCK-3",
+      "title": "input 1 selected 2.5 s or 20 s after the wake alone: no picture either way (#602)",
+      "rules": ["SB132", "SB139"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}, "expect": {"status": 200, "state": {"execution.mode": "passthrough", "execution.hdmiSource": "input2"}}},
+        {"event": "advance", "ms": 2500},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}},
+        {"event": "advance", "ms": 20000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}, "expect": {"status": 200, "state": {"hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR"}}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-STUCK-4",
+      "title": "input 1 selected while asleep on input 2: taken, still asleep, and woken there it has no picture (#602)",
+      "rules": ["SB140", "SB132", "SB39", "SB72"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}, "expect": {"status": 200, "state": {"execution.mode": "powersave", "execution.hdmiActive": false, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged"}}},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}, "expect": {"status": 200, "state": {"execution.mode": "passthrough", "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false}}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-STUCK-5",
+      "title": "input 1 as the second switch after the wake (through input 3): no picture (#602)",
+      "rules": ["SB132"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}},
+        {"event": "advance", "ms": 4000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input3"}},
+        {"event": "advance", "ms": 4000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-STUCK-6",
+      "title": "the one-PUT start, then at once input 2 for 3 s and back: no picture, re-seats heal or not (#602)",
+      "rules": ["SB132", "SB133"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true, "hdmiSource": "input1", "mode": "video", "syncActive": true}},
+        {"event": "advance", "ms": 2000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.hdmiSource": "input2"}}},
+        {"event": "advance", "ms": 3000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 20000, "expect": {"state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-STUCK-7",
+      "title": "without the option stuck_input the same start has its picture at once, as the fakes always gave it (#602)",
+      "rules": ["SB132", "SB78"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true, "hdmiSource": "input1", "mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.hdmiSource": "input1", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "execution.mode": "video", "execution.syncActive": true, "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-STUCK-8",
+      "title": "a stuck start is accepted and held whatever start_without_link says (#602)",
+      "rules": ["SB125", "SB132"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"event": "option", "name": "start_without_link", "value": "reverts"},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true, "hdmiSource": "input1", "mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 5000, "expect": {"state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}},
+        {"event": "option", "name": "start_without_link", "value": "refused16"},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-CURE-1",
+      "title": "the cure: stuck 10 s, power save, 3 s, the wake alone, 2 s, the start: a picture (#602)",
+      "rules": ["SB138", "SB135", "SB34", "SB35"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true, "hdmiSource": "input1", "mode": "video", "syncActive": true}},
+        {"event": "advance", "ms": 10000},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"status": 200, "state": {"execution.mode": "powersave", "execution.hdmiSource": "input1", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}}},
+        {"event": "advance", "ms": 3000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}, "expect": {"status": 200, "state": {"execution.hdmiSource": "input1", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "execution.mode": "passthrough"}}},
+        {"event": "advance", "ms": 2000},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.hdmiSource": "input1", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "execution.mode": "video", "execution.syncActive": true, "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true, "hue.connectionState": "streaming"}}}
+      ]
+    },
+    {
+      "id": "SC-CURE-2",
+      "title": "the cure on a box stuck by the wake, input 3, input 1 and the start (#602)",
+      "rules": ["SB138", "SB132"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input3"}},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 10000},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}},
+        {"event": "advance", "ms": 3000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}},
+        {"event": "advance", "ms": 2000},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.hdmiSource": "input1", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "execution.mode": "video", "execution.syncActive": true, "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-CURE-3",
+      "title": "the cure on a box stuck by a selection while asleep (the fakes' reading, AM32) (#602)",
+      "rules": ["SB138", "SB140"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 10000},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}},
+        {"event": "advance", "ms": 3000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}},
+        {"event": "advance", "ms": 2000},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.hdmiSource": "input1", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "execution.mode": "video", "execution.syncActive": true, "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-CURE-4",
+      "title": "after the cure the box slept on input 1: input 2 is the one at risk now, input 1 links again at once (#602)",
+      "rules": ["SB138", "SB134", "SB132"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true, "hdmiSource": "input1", "mode": "video", "syncActive": true}},
+        {"event": "advance", "ms": 10000},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}},
+        {"event": "advance", "ms": 3000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}},
+        {"event": "advance", "ms": 2000},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}},
+        {"event": "signal", "input": "input2", "status": "linked"},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}, "expect": {"status": 200, "state": {"execution.mode": "video", "hdmi.input2.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false}}},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}, "expect": {"status": 200, "state": {"execution.hdmiSource": "input1", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "execution.mode": "video", "execution.syncActive": true, "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-RESEAT-1",
+      "title": "a re-seat after 10 s stuck (input 2 for 1 s, then back) gives the picture, the sync and the area kept (#602)",
+      "rules": ["SB133", "SB39"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true, "hdmiSource": "input1", "mode": "video", "syncActive": true}},
+        {"event": "advance", "ms": 10000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 1000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}, "expect": {"status": 200, "state": {"execution.hdmiSource": "input1", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "execution.mode": "video", "execution.syncActive": true, "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-RESEAT-2",
+      "title": "reseat_heals false: the same re-seat leaves no picture in 20 s (#602)",
+      "rules": ["SB133"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"event": "option", "name": "reseat_heals", "value": false},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true, "hdmiSource": "input1", "mode": "video", "syncActive": true}},
+        {"event": "advance", "ms": 10000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"event": "advance", "ms": 1000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 20000, "expect": {"state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-RESEAT-3",
+      "title": "a healed re-seat under link_lag_ms: the picture first, the input still plugged, linked later (#602)",
+      "rules": ["SB133", "SB131"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"event": "option", "name": "link_lag_ms", "value": 4000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true, "hdmiSource": "input1", "mode": "video", "syncActive": true}},
+        {"event": "advance", "ms": 10000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"event": "advance", "ms": 1000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}, "expect": {"status": 200, "state": {"hdmi.input1.status": "plugged", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "execution.mode": "video"}}},
+        {"event": "advance", "ms": 3999, "expect": {"state": {"hdmi.input1.status": "plugged"}}},
+        {"event": "advance", "ms": 1, "expect": {"state": {"hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10"}}}
+      ]
+    },
+    {
+      "id": "SC-LAG-1",
+      "title": "a wake on the input slept on: the picture at once, linked link_lag_ms later (#602)",
+      "rules": ["SB131", "SB135", "SB34"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "link_lag_ms", "value": 3000},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}, "expect": {"status": 200, "state": {"execution.mode": "passthrough", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true}}},
+        {"event": "advance", "ms": 2999, "expect": {"state": {"hdmi.input1.status": "plugged"}}},
+        {"event": "advance", "ms": 1, "expect": {"state": {"hdmi.input1.status": "linked"}}}
+      ]
+    },
+    {
+      "id": "SC-LAG-2",
+      "title": "a change back to an input that had a picture since the wake links at once, the lag or not (#602)",
+      "rules": ["SB134", "SB131"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "link_lag_ms", "value": 3000},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}},
+        {"event": "advance", "ms": 3000},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.mode": "video", "hdmi.input1.status": "linked"}}},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}, "expect": {"status": 200, "state": {"hdmi.input1.status": "linked", "hdmi.input2.status": "plugged"}}},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}, "expect": {"status": 200, "state": {"execution.hdmiSource": "input1", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "execution.mode": "video", "execution.syncActive": true, "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-NOSIG-1",
+      "title": "no signal on the selected input reads 0 x 0 @ 0 - SDR under no_signal zeros, as the house box does (#602)",
+      "rules": ["SB130", "SB78", "SB74"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "no_signal", "value": "zeros"},
+        {"event": "signal", "input": "input1", "status": "plugged", "expect": {"state": {"execution.mode": "passthrough", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": false}}}
+      ]
+    },
+    {
+      "id": "SC-BUTTON-1",
+      "title": "a short press of the box's button selects the next input and keeps the mode, wrapping round (#602)",
+      "rules": ["SB136", "SB39", "SB41"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"event": "button_press", "expect": {"state": {"execution.hdmiSource": "input2", "execution.mode": "video", "execution.syncActive": true, "hdmi.input2.lastSyncMode": "video"}}},
+        {"event": "button_press", "expect": {"state": {"execution.hdmiSource": "input3"}}},
+        {"event": "button_press", "expect": {"state": {"execution.hdmiSource": "input4"}}},
+        {"event": "button_press", "expect": {"state": {"execution.hdmiSource": "input1", "execution.mode": "video", "hdmi.input1.status": "linked"}}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}},
+        {"event": "button_press", "expect": {"state": {"execution.hdmiSource": "input1", "execution.mode": "powersave"}}}
+      ]
+    },
+    {
+      "id": "SC-BUTTON-2",
+      "title": "the button during a film, and input 1 put back: it links at once, the picture had been there since the wake (#602)",
+      "rules": ["SB136", "SB134", "SB132"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"event": "option", "name": "link_lag_ms", "value": 3000},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}},
+        {"event": "advance", "ms": 3000},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.hdmiSource": "input1", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "execution.mode": "video", "execution.syncActive": true, "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "button_press", "expect": {"state": {"execution.hdmiSource": "input2", "execution.mode": "video", "execution.syncActive": true, "hdmi.input1.status": "linked"}}},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}, "expect": {"status": 200, "state": {"execution.hdmiSource": "input1", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "execution.mode": "video", "execution.syncActive": true, "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-BUTTON-3",
+      "title": "the one-input box has no next input: a press changes nothing (#602)",
+      "rules": ["SB136"],
+      "model": "HSB3",
+      "setup": "paired",
+      "assumed": false,
+      "steps": [
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}},
+        {"event": "button_press", "expect": {"state": {"execution.hdmiSource": "input1", "execution.mode": "passthrough"}}}
+      ]
+    },
+    {
+      "id": "SC-WAKE-1",
+      "title": "the wake alone: passthrough at the first read, then a sync by itself 13 s later with linkAutoSync 1 (#602)",
+      "rules": ["SB139", "SB34", "SB73"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "wake_auto_sync", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}, "expect": {"status": 200, "state": {"execution.mode": "passthrough", "execution.syncActive": false, "hdmi.input1.status": "linked"}}},
+        {"event": "advance", "ms": 12999, "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "advance", "ms": 1, "expect": {"state": {"execution.mode": "video", "execution.syncActive": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-WAKE-2",
+      "title": "the wake's auto-sync needs the input's linkAutoSync: a partial behavior write turns it off (#602)",
+      "rules": ["SB139", "SB60", "SB63"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "wake_auto_sync", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}},
+        {"do": "PUT", "path": "/behavior", "body": {"input1": {"linkAutoSync": 0}}, "expect": {"status": 200, "state": {"behavior.input1.linkAutoSync": 0, "behavior.input1.cecInputSwitch": 1, "behavior.input1.hpdInputPortSwitch": 0}}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}},
+        {"event": "advance", "ms": 20000, "expect": {"state": {"execution.mode": "passthrough", "execution.syncActive": false}}}
+      ]
+    },
+    {
+      "id": "SC-WAKE-3",
+      "title": "without wake_auto_sync, and after a start and a stop since the wake, no sync comes by itself (#602)",
+      "rules": ["SB139", "SB73"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}},
+        {"event": "advance", "ms": 20000, "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "option", "name": "wake_auto_sync", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}},
+        {"event": "advance", "ms": 1000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}},
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}},
+        {"event": "advance", "ms": 20000, "expect": {"state": {"execution.mode": "passthrough", "execution.syncActive": false}}}
+      ]
+    },
+    {
+      "id": "SC-RESYNC-20",
+      "title": "a resync on the house: passthrough for 8 s, then the box syncs again by itself (#602)",
+      "rules": ["SB137", "SB123", "SB127"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": true,
+      "steps": [
+        {"event": "resync", "input": "input1", "down_ms": 8000, "heals": "flag", "expect": {"state": {"execution.mode": "passthrough", "hdmi.input1.status": "plugged"}}},
+        {"event": "advance", "ms": 7999, "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "advance", "ms": 1, "expect": {"state": {"execution.mode": "video", "execution.syncActive": true, "hdmi.input1.status": "linked", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-HUEAPP-1",
+      "title": "the Hue app's off and a wake 11 s later on the wired input repair a sync with no picture (#602)",
+      "rules": ["SB135", "SB35", "SB34", "SB88", "SB132"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true, "hdmiSource": "input1", "mode": "video", "syncActive": true}},
+        {"event": "advance", "ms": 10000},
+        {"event": "app_power", "state": "off", "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false, "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": false}, "present": ["registrations.1.lastUsed"]}},
+        {"event": "advance", "ms": 11000},
+        {"event": "app_power", "state": "on", "expect": {"state": {"execution.hdmiSource": "input1", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "execution.mode": "passthrough"}}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "video", "syncActive": true}, "expect": {"status": 200, "state": {"execution.hdmiSource": "input1", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "execution.mode": "video", "execution.syncActive": true, "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
+      ]
+    },
+    {
+      "id": "SC-IDLE-1",
+      "title": "the idle timer at 1 minute on a second output: a linked input keeps the box awake, none lets it sleep (#602)",
+      "rules": ["SB77", "SB129"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}},
+        {"do": "PUT", "path": "/behavior", "body": {"inactivePowersave": 1}, "expect": {"status": 200, "state": {"behavior.inactivePowersave": 1}}},
+        {"event": "idle", "minutes": 1, "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "signal", "input": "input1", "status": "plugged"},
+        {"event": "idle", "minutes": 0, "expect": {"state": {"execution.mode": "passthrough"}}},
+        {"event": "idle", "minutes": 1, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}}
+      ]
+    },
+    {
+      "id": "SC-IDLE-2",
+      "title": "the idle timer at 1 minute in line: with the TV off the box sleeps, its input linked or not (#602)",
+      "rules": ["SB77"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": false,
+      "steps": [
+        {"do": "PUT", "path": "/execution", "body": {"syncActive": false}},
+        {"do": "PUT", "path": "/behavior", "body": {"inactivePowersave": 1}},
+        {"event": "signal", "input": "output", "status": "plugged"},
+        {"event": "idle", "minutes": 1, "expect": {"state": {"execution.mode": "powersave"}}}
+      ]
+    },
+    {
+      "id": "SC-SETTING-1",
+      "title": "the Hue Sync app turns auto-sync back on: merged into the input, its lastUsed moves, the zero written again (#602)",
+      "rules": ["SB63", "SB60", "SB88"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/behavior", "body": {"input1": {"linkAutoSync": 0, "cecInputSwitch": 0}}, "expect": {"status": 200, "state": {"behavior.input1.linkAutoSync": 0, "behavior.input1.cecInputSwitch": 0}}},
+        {"event": "app_behavior", "body": {"input1": {"linkAutoSync": 1}}, "expect": {"state": {"behavior.input1.linkAutoSync": 1, "behavior.input1.cecInputSwitch": 0, "execution.mode": "video"}, "present": ["registrations.1.lastUsed"]}},
+        {"do": "PUT", "path": "/behavior", "body": {"input1": {"linkAutoSync": 0}}, "expect": {"status": 200, "state": {"behavior.input1.linkAutoSync": 0, "behavior.input1.cecInputSwitch": 0}}}
+      ]
+    },
+    {
+      "id": "SC-SETTING-2",
+      "title": "a partial input object changes only the keys it names, box-wide keys beside it (#602)",
+      "rules": ["SB60", "SB63"],
+      "model": "HSB2",
+      "setup": "paired",
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/behavior", "body": {"input1": {"linkAutoSync": 0}}, "expect": {"status": 200, "state": {"behavior.input1.linkAutoSync": 0, "behavior.input1.cecInputSwitch": 1, "behavior.input1.hpdInputPortSwitch": 0, "execution.mode": "video"}}},
+        {"do": "PUT", "path": "/behavior", "body": {"input2": {"cecInputSwitch": 0}, "inactivePowersave": 0, "cecPowersave": 0}, "expect": {"status": 200, "state": {"behavior.input2.cecInputSwitch": 0, "behavior.input2.linkAutoSync": 0, "behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.input1.linkAutoSync": 0}}}
+      ]
+    },
+    {
+      "id": "SC-FW-9",
+      "title": "a firmware update under reset_behavior puts the box's own automations back on, the wiring kept (#602)",
+      "rules": ["SB121", "SB120"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": true,
+      "steps": [
+        {"event": "option", "name": "reset_behavior", "value": true},
+        {"do": "PUT", "path": "/behavior", "body": {"input1": {"linkAutoSync": 0, "cecInputSwitch": 0}}},
+        {"event": "firmware", "version": "3.7.0", "api_level": 14},
+        {"do": "GET", "path": "", "expect": {"no_answer": true}},
+        {"event": "advance", "ms": 30000, "expect": {"state": {"device.firmwareVersion": "3.7.0", "behavior.inactivePowersave": 20, "behavior.cecPowersave": 1, "behavior.usbPowersave": 1, "behavior.hpdInputSwitch": 1, "behavior.soloMode": 1, "behavior.arcBypassMode": 0, "behavior.input1.linkAutoSync": 1, "behavior.input1.cecInputSwitch": 1, "behavior.input1.hpdInputPortSwitch": 1, "behavior.input4.linkAutoSync": 1}}}
+      ]
+    },
+    {
+      "id": "SC-FW-10",
+      "title": "without reset_behavior a firmware update keeps the box's settings as they were (#602)",
+      "rules": ["SB121"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": true,
+      "steps": [
+        {"do": "PUT", "path": "/behavior", "body": {"input1": {"linkAutoSync": 0, "cecInputSwitch": 0}}},
+        {"event": "firmware", "version": "3.7.0", "api_level": 14},
+        {"event": "advance", "ms": 30000, "expect": {"state": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.input1.linkAutoSync": 0, "behavior.input1.cecInputSwitch": 0, "behavior.soloMode": 1}}}
+      ]
+    },
+    {
+      "id": "SC-RESEAT-4",
+      "title": "after an at-once re-seat fails, a later one through two other inputs heals: the way back is no re-seat (#602)",
+      "rules": ["SB133", "SB132"],
+      "model": "HSB2_second_output",
+      "setup": "paired",
+      "given": {"behavior.inactivePowersave": 0, "behavior.cecPowersave": 0, "behavior.usbPowersave": 0, "behavior.hpdInputSwitch": 0, "behavior.input2.cecInputSwitch": 0},
+      "assumed": false,
+      "steps": [
+        {"event": "option", "name": "stuck_input", "value": true},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"do": "PUT", "path": "/execution", "body": {"mode": "powersave"}, "expect": {"state": {"execution.mode": "powersave", "execution.hdmiActive": false}}},
+        {"event": "advance", "ms": 30000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiActive": true, "hdmiSource": "input1", "mode": "video", "syncActive": true}},
+        {"event": "advance", "ms": 2000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input2"}},
+        {"event": "advance", "ms": 3000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}, "expect": {"status": 200, "state": {"execution.mode": "video", "execution.syncActive": true, "execution.hdmiSource": "input1", "hdmi.input1.status": "plugged", "hdmi.contentSpecs": "0 x 0 @ 0 - SDR", "hdmi.videoSyncSupported": false, "hdmi.audioSyncSupported": true, "hue.connectionState": "streaming", "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}},
+        {"event": "advance", "ms": 6000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input3"}},
+        {"event": "advance", "ms": 1000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input4"}},
+        {"event": "advance", "ms": 1000},
+        {"do": "PUT", "path": "/execution", "body": {"hdmiSource": "input1"}, "expect": {"status": 200, "state": {"execution.hdmiSource": "input1", "hdmi.input1.status": "linked", "hdmi.contentSpecs": "3840 x 2160 @ 60000 - HDR10", "hdmi.videoSyncSupported": true, "execution.mode": "video", "execution.syncActive": true, "hue.groups.6a7b8c9d-0000-4000-8000-0000000ea001.active": true}}}
       ]
     }
   ]

@@ -5,6 +5,13 @@ Status: **reviewed with the owner on 2026-11-13; his decisions are O1 to O16
 in section 10**, and O17 and O18 were added on 2026-11-16 (#531). Nothing here is built. Where a decision changed the first
 proposal, the text below follows the decision.
 
+**Amended 2026-12-04 (#602).** The owner's answers of 2026-12-03 and
+2026-12-04 make the box rest awake and let Control4 run it
+([`syncbox-awake-design.md`](syncbox-awake-design.md), its decisions AD1 to
+AD12 and the rules it amends in its 2.6). The text below stays as it was
+decided; a dated **Superseded 2026-12-04** or **Amended 2026-12-04** note
+after a passage says what changed and points at the decision.
+
 The wire-level details every builder works against are in
 [`hdmi-sync-contracts.md`](hdmi-sync-contracts.md).
 
@@ -53,6 +60,14 @@ Control4 as a standard HDMI switch.
   command as done while the lamp keeps following the TV. When a sync ends,
   the lights go back to what they were set to before it started.
 
+**Superseded 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) AD1, AD9; amended 2026-12-05): Room Off
+stops syncing and the box stays awake, so it is not switched off at Room
+Off (3.1). When a sync ends, the lights fade back to their state from
+before it, whatever was asked of them during the sync, except a command
+given in its last seconds (R8; 10.2). The last word of 2026-12-04 is
+withdrawn (the owner, 2026-12-05).
+
 ## 3. Scope
 
 ### 3.1 Devices
@@ -87,6 +102,22 @@ every model, and each model shows only the controls it has.
   off the box's own input switching).
 - Automatic, as the owner decided: taking over a sync another app runs
   (O12), and putting the lights back as they were when a sync ends (O11).
+
+**Superseded 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md)):
+- **Power** is a wake only (AD7, 3.4): programming's Power Save is kept for
+  old programming and refused, and the driver never rests the box in power
+  save. The one power save it sends is the cure's few seconds on the wired
+  input, on a sync with no picture (R7, 7.4).
+- **Handing input selection to Control4** is automatic (AD6, AD10, 4.9):
+  once the box is paired the driver turns the box's own automations off by
+  itself (its input switching, its auto-sync and its power-save triggers)
+  and keeps them off while the box is in the project; a second output with
+  Follow Room None keeps its own auto-sync (N4). During a session an input
+  Control4 did not select is put back (AD8, 8.2).
+- **Putting the lights back** always sends the state from before the sync,
+  faded over 3 s, a command given in the last seconds of the sync merged
+  (AD9, 10.2; amended 2026-12-05, the last word withdrawn).
 
 ### 3.3 Out of 2.0
 
@@ -176,6 +207,26 @@ Control4 owns routing. The driver carries it out and never steers it.
   only resumes a sync Control4 started, after evidence of an HDMI change,
   under a plan that still says sync.
 
+**Superseded 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md)):
+- **OFF** (AD1, 3.1): Room Off stops syncing (`{"syncActive": false}`) and
+  the box stays awake in passthrough; `OFF` reaches the proxy once a read
+  shows it. A source that leaves the box does the same.
+- **SET_INPUT and ON** (5.2, 5.3): a start from rest waits for one fresh
+  read (the pre-flight). Where the box slept on the input Control4 routes,
+  the start goes as one PUT; into an input at risk (the box woke on
+  another), the start is followed by the cure when no picture comes within
+  10 s (SR0).
+- **The driver switches back** (AQ3, AD8, 8.2): reversed by the owner.
+  While Control4 watches or listens through the box (a session), an input
+  Control4 did not select is put back at once, whatever the other input
+  holds, in every wiring; on a receiver's second output with a room
+  followed, also at rest (R4). The box's changes are still reported, and
+  Director itself is still never corrected. Handing inputs to Control4 is
+  no longer an offer (5.4 below). The exception of rule 2 of the Resume
+  Guard widens to the put-back and to the stop of a sync Control4 did not
+  ask for (8.4).
+
 ### 5.3 What routing does to sync (O5, O6)
 
 **Every source syncs, in its own way.** When Control4 routes a source
@@ -211,6 +262,12 @@ can override the guess per input.
   boundary (the owner, 2026-11-13). It holds until the source changes or
   sync stops.
 
+**Amended 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) 7.4, 7.6): the cure
+stops and starts a sync with no picture for a few seconds. That stop,
+inside the cure's window, is no sync stop: a hand-set hold stays, and the
+cure's start carries the levels the box had.
+
 **When the box leaves the path:**
 
 | What happens | The box |
@@ -220,6 +277,13 @@ can override the guess per input.
 
 Probe P4 confirms which command Director sends in each case; the contract
 follows it.
+
+**Superseded 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) AD1, 3.1, 3.2): O6's
+power save at Room Off is withdrawn. Both cases stop syncing and keep the
+picture, and the box rests awake in every wiring. The properties At Room
+Off and When The Source Leaves The Box are removed; an install that had
+Power save selected now stops syncing at Room Off (3.3).
 
 ### 5.4 One owner for input switching
 
@@ -235,6 +299,22 @@ The driver treats these like the Hue automations of 1.5:
   CEC and hot-plug switching off; "Restore the box's input switching" puts
   it back.
 - **Never changed by itself.**
+
+**Superseded 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, AD10, 4.9):
+reversed by the owner (AQ1, AQ5) for the sync box. Once the box is paired
+the driver turns these settings off by itself, with no click: the
+power-save triggers (`inactivePowersave`, `cecPowersave`, `usbPowersave`),
+the input switching (`hpdInputSwitch`, and per input `cecInputSwitch` and
+`hpdInputPortSwitch`) and auto-sync (`linkAutoSync`). It keeps them off for
+as long as the box is in the project, writing a key again whenever a read
+shows it on, with a back-off against a fight. On a receiver's second output
+with Follow Room None, `linkAutoSync` stays the box's own (N4). The values
+the box had are recorded once: Forget Pairing puts them back, and so does
+deleting the device, best effort. "Let Control4 choose inputs" and
+"Restore the box's input switching" leave Sync Box Settings; the Input
+Switching row reads `Kept off by Control4`. The Hue Bridge's automation
+audit (#280) keeps its click: it is about the bridge, not the box.
 
 ### 5.5 Programming
 
@@ -256,6 +336,15 @@ The names and ids are fixed at release; the contract lists them all.
   HDMI_INPUT_NAME, ENTERTAINMENT_AREA, POWER, ONLINE.
 - **No events at start-up** for values that did not change, so a Director
   restart during a film never runs "sync started" programming again.
+
+**Amended 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) AD7, 3.4, 5.4): Power
+Save keeps its name and place for old programming but is refused: it sends
+nothing and says so on Last Action. Added: the command Get Ready, the
+events Sync Ready and Sync Not Ready, the conditional Sync Ready and the
+variable SYNC_READY. Powered On and Power Save still fire for the rare
+sleep the box takes and the driver's wake after it; the cure's seconds fire
+neither.
 
 ### 5.6 Navigator, remotes and keypads (O7, O16)
 
@@ -287,6 +376,14 @@ released, so the four are frozen before `v2.0-beta.1`.
   - **Diagnostics.**
   - **Forget Pairing.**
 
+**Amended 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) 3.2, 4.9): the Room
+Off and out-of-path properties are removed (AD1); Input Switching reads
+`Kept off by Control4` (AD6); Sync Box Settings loses the input-switching
+offers of 5.4 and gains the repair choices of a sync with no picture (the
+cure, its watch) and of the sink watch; Forget Pairing first puts the box's
+own settings back.
+
 ### 5.8 Every wiring, and no CEC (O17, O18)
 
 The drivers are open source for anyone, so the box works in each of the
@@ -314,11 +411,22 @@ three wirings its own settings know, not only the house's (O17):
   `soloMode`, shows the wiring, and offers to change it with one reversible
   click under Sync Box Settings. It never changes it by itself (as 5.4).
 
+**Superseded 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) AD1, 3.1): on a second
+output the followed room drives sync start, mode and stop; its off plan and
+its leave plan both stop syncing, and the box stays awake. The wiring
+offer keeps its click (4.9).
+
 **No CEC (O18).** Control4 orchestrates power, the signal path and volume.
 The driver relies on nothing the box learns over CEC. The offer of 5.4
 covers every CEC behaviour of the box: input switching (`cecInputSwitch`,
 `hpdInputSwitch`, `hpdInputPortSwitch`) and power save on the TV's standby
 (`cecPowersave`).
+
+**Superseded 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, AD10, 4.9): every
+CEC behaviour of the box is turned off by the driver itself and kept off,
+not offered (the note under 5.4). The driver still relies on no CEC.
 
 **Open before stage 3** (research for #531, verified versus assumed as
 usual):
@@ -399,6 +507,31 @@ it started (O11).**
   streaming" setting is never written.
 - The restore is a Control4 change: programming sees it like any other.
 
+**Amended 2026-12-05** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2; the owner's
+decision of 2026-12-05, AQ4 reversed: "override their changes in deference
+to what the original state was"; it replaces the last word of 2026-12-04).
+With After A Sync Ends = `Put the lights back`:
+- **The state from before the sync wins** (PB1, PB6): what was asked of a
+  lamp during the sync, from Control4 or from Hue (the Hue app, a switch, a
+  scene, a Hue automation), is overridden; the lamp gets its state from
+  before the sync (a gradient's points and an effect included, N2), as
+  this section first said.
+- **Always sent, faded** (PB3): every lamp that streamed gets one PUT at the
+  end, even where Hue's view already matches, because the lamp keeps the
+  TV's last frame until a command reaches it (AF10); the PUT fades over 3 s
+  (`dynamics.duration` 3000). A lamp that never streamed gets nothing.
+- **A command to a streaming lamp is refused** (PB12), as in the table
+  above, to a Hue Light or to a zone light whose lamps all stream. One
+  given in the last 10 s before the sync ends, or after, is merged into the
+  put-back (R8, PB11): a Goodnight's off fades the lamp out.
+- With `As Hue decides` nothing is sent after the sync (PB5).
+- The scene-aware restore (the room's scene recalled after the film, off or
+  warm by the room's light) is #613.
+
+O9 stands in its first half: the sync keeps running and the device says
+so.
+
 This departs from the lighting guidelines while a stream runs (L6, L9, L53,
 L68): Hue reports no state for a streamed lamp. That departure is **D21**,
 written into `docs/c4-lighting-guidelines.md` with the reason.
@@ -419,6 +552,11 @@ written into `docs/c4-lighting-guidelines.md` with the reason.
   find it in the Hue Sync app.
 - **Forget Pairing** deletes the box's registration. Deleting the device in
   Composer leaves the registration on the box.
+- **Amended 2026-12-04** (#602,
+  [`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, 4.9): Forget
+  Pairing first puts back the box's own settings that the driver turned
+  off, reads them, then deletes the registration. Deleting the device sends
+  them back once, best effort, and still leaves the registration.
 
 ### 7.2 Identity
 
@@ -524,21 +662,21 @@ His answers, quoted where they changed the proposal:
 | O1 | Hardware | The house has a **Hue Play HDMI Sync Box 8K (HSB2)** |
 | O2 | Models | **Bridge-linked boxes only:** HSB1, HSB2, HSB3 with a bridge. No standalone mode, no camera |
 | O3 | Areas | **The box owns its area**, picked from its list; its Control4 rooms are derived |
-| O4 | Input switching | **Control4 owns inputs.** The box's own switching is offered off with one reversible click; the driver never switches back |
+| O4 | Input switching | **Control4 owns inputs.** The box's own switching is offered off with one reversible click; the driver never switches back. **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md)): the first half by AD6 and AD10 (the driver turns the box's switching off by itself and keeps it off, 4.9); the second by AD8 (during a session an input Control4 did not select is put back at once, 8.2). "Control4 owns inputs" stands |
 | O5 | Selecting a source | Changed: "I always want syncing, but I want to do different things depending on the source. If it's an apple TV you'd get movie style syncing, if it's a game console you switch to the game mode, if it's an audio only source you get the music style syncing. The brightness or intensity of the syncing depends on time of day, but can be manually adjusted easily from navigators or remotes, or halo remotes or touch screens" (5.3) |
-| O6 | Room Off | Changed: "If the room turns off power save, if the box drops out of the path but room still on, stop sync, keep picture" (5.3) |
+| O6 | Room Off | Changed: "If the room turns off power save, if the box drops out of the path but room still on, stop sync, keep picture" (5.3). **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD1): "For all wiring topologies, lets just design for rest awake, not power save": Room Off stops syncing and keeps the picture too |
 | O7 | Navigator | **Watch-menu buttons** (5.6) |
 | O8 | Sync brightness as a light | **No:** commands, a variable, the buttons |
-| O9 | A command to a syncing lamp | **Leave the sync running and say so** |
+| O9 | A command to a syncing lamp | **Leave the sync running and say so**. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, PB12): stands in its first half; with After A Sync Ends = Put the lights back the command is also sent, kept by the bridge and applied when the sync ends |
 | O10 | Streams with no box | **The bridge's Sync Started and Sync Stopped events**, for any streamer |
-| O11 | After a sync ends | Changed: "Go back to whatever those lights were set to before sync started" (6.3) |
+| O11 | After a sync ends | Changed: "Go back to whatever those lights were set to before sync started" (6.3). **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9): "we should queue up whatever was asked of the light during sync and apply the end state, if nothing is asked during sync we apply the before sync state": the last word wins, a Hue automation's change included. **Reversed 2026-12-05** (#606 AQ4, #613): "override their changes in deference to what the original state was": the state from before the sync again, always sent, faded, a command given as the sync ends aside (R8) |
 | O12 | Another app is syncing | Changed: **take over silently** (7.3) |
 | O13 | Adding a box | **From Composer's driver list** only |
 | O14 | Names | **Two-way for the box's name**; input names only offered |
 | O15 | The "until 2.0" promises | **Removed in 2.0 as announced** |
 | O16 | Adjusting from Navigators and remotes | **Several Watch-menu buttons:** Hue Sync, Sync Brighter, Sync Dimmer, Sync Intensity (5.6) |
 | O17 | Wirings (2026-11-16, #531) | "I'd still want the sync box driver to work in all the modes, this driver isn't just for me": **in line, behind a receiver, and from a receiver's second output** (5.8) |
-| O18 | CEC (2026-11-16, #531) | "I want control 4 to orchestrate the power and signal path and volume control": **the driver relies on no CEC**, and offers to turn the box's CEC behaviours off (5.8) |
+| O18 | CEC (2026-11-16, #531) | "I want control 4 to orchestrate the power and signal path and volume control": **the driver relies on no CEC**, and offers to turn the box's CEC behaviours off (5.8). **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, AD10): the driver turns them off by itself and keeps them off (4.9); it still relies on no CEC |
 
 Settled the same day, after the first round:
 - **The house's box** is in the bedroom: sources → box → AV receiver → TV
@@ -546,4 +684,17 @@ Settled the same day, after the first round:
 - **The periods:** Evening starts 1 hour before the controller's sunset; a
   manual adjustment is never overridden by a period boundary (5.3).
 - **Commands during a sync** are not applied when it ends; the lamps go
-  back to their state from before the sync (6.3).
+  back to their state from before the sync (6.3). **Superseded 2026-12-04**
+  (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9): with
+  Put the lights back, what was asked during the sync is what the lamps get
+  when it ends, and their state from before the sync only when nothing was
+  asked.
+
+**Added 2026-12-04 (#602, owner, #606):** the answers AQ1 to AQ5 and the
+decisions AD1 to AD12 of
+[`syncbox-awake-design.md`](syncbox-awake-design.md) 2.1 and 2.2 (the box
+rests awake; its own automations are kept off by the driver; an input
+Control4 did not select is put back during a session; the last word wins
+when a sync ends (amended 2026-12-05: the state from before the sync
+wins, R8 aside); a sync Control4 did not ask for is stopped while its plan
+says off or Do not sync).

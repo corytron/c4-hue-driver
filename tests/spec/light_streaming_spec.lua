@@ -4,7 +4,11 @@
 -- docs/hdmi-sync-design.md §10. Against the fake runtime, with a bridge
 -- standing behind binding 1 as device 15. The bridge's HUE_STATE carries
 -- `streaming` ("true" / "false"), `stream_label` while it is true, and for a
--- zone or room light `lamps` and `streaming_lamps`.
+-- zone or room light `lamps` and `streaming_lamps`. #602
+-- (docs/syncbox-awake-design.md PB11, PB12, 2026-12-05): a command to a
+-- syncing device is refused as before, and a refused HUE_SET is still passed
+-- on to the bridge, without `group`, which notes it for the sync's end and
+-- sends nothing to Hue (R8); a HUE_DIM, or a hold's turn-on, never is.
 
 local fake = require("helpers.fake_c4")
 local log = require("common.log")
@@ -86,6 +90,23 @@ local function commands(c4)
 	local out = {}
 	for _, m in ipairs(c4.sent) do
 		if m.command == "HUE_SET" or m.command == "HUE_DIM" then out[#out + 1] = m end
+	end
+	return out
+end
+
+-- The HUE_SETs passed on to the bridge (their params), and the HUE_DIMs sent.
+local function passed(c4)
+	local out = {}
+	for _, m in ipairs(commands(c4)) do
+		if m.command == "HUE_SET" then out[#out + 1] = m.params end
+	end
+	return out
+end
+
+local function dims(c4)
+	local out = {}
+	for _, m in ipairs(commands(c4)) do
+		if m.command == "HUE_DIM" then out[#out + 1] = m.params end
 	end
 	return out
 end
@@ -195,12 +216,13 @@ describe("Hue Light while its lamp syncs with the TV (#514, §5.1)", function()
 		end)
 	end)
 
-	describe("commands are not sent; the proxy hears the known state (O9)", function()
+	describe("commands are refused; the proxy hears the known state (O9)", function()
 		it("a brightness target: CHANGING to it, then CHANGED at the level the light shows, and Last Action", function()
 			local env, c4 = lit() -- on at 40 %
 			sync(env)
 			env.ReceivedFromProxy(5001, "SET_BRIGHTNESS_TARGET", { LIGHT_BRIGHTNESS_TARGET = "75", RATE = "500" })
-			assert.same({}, commands(c4))
+			assert.same({ { rid = "l1", on = "true", brightness = "75", rate = "500" } }, passed(c4),
+				"passed on for the sync's end (#602 PB11); the bridge sends nothing to Hue")
 			assert.same({ { LIGHT_BRIGHTNESS_CURRENT = 40, LIGHT_BRIGHTNESS_TARGET = 75, RATE = 500 } }, changing(c4))
 			assert.same({ { LIGHT_BRIGHTNESS_CURRENT = 40 } }, changed(c4))
 			assert.equal(NOT_CHANGED, fake.last_action(env))
@@ -209,7 +231,7 @@ describe("Hue Light while its lamp syncs with the TV (#514, §5.1)", function()
 			-- The stops, with nothing running, only report, as before.
 			env.ReceivedFromProxy(5001, "SET_BRIGHTNESS_STOP", {})
 			env.ReceivedFromProxy(5001, "SET_COLOR_STOP", {})
-			assert.same({}, commands(c4))
+			assert.equal(1, #commands(c4), "nothing more")
 			assert.same({ { LIGHT_BRIGHTNESS_CURRENT = 40 }, { LIGHT_BRIGHTNESS_CURRENT = 40 } }, changed(c4))
 		end)
 
@@ -223,7 +245,8 @@ describe("Hue Light while its lamp syncs with the TV (#514, §5.1)", function()
 				local env, c4 = lit()
 				sync(env)
 				env.ReceivedFromProxy(5001, case[1], case[2])
-				assert.same({}, commands(c4), case[1])
+				assert.same({}, dims(c4), case[1])
+				assert.equal(1, #passed(c4), case[1] .. ": passed on (#602 PB11)")
 				assert.equal(1, #changing(c4), case[1])
 				assert.same({ { LIGHT_BRIGHTNESS_CURRENT = 40 } }, changed(c4), case[1])
 				assert.equal(NOT_CHANGED, fake.last_action(env), case[1])
@@ -239,7 +262,8 @@ describe("Hue Light while its lamp syncs with the TV (#514, §5.1)", function()
 			for _, command in ipairs({ "ON", "TOGGLE", "DYNAMIC_ON" }) do
 				env.ReceivedFromProxy(5001, command, {})
 			end
-			assert.same({}, commands(c4))
+			assert.same({}, dims(c4))
+			assert.equal(3, #passed(c4), "each passed on (#602 PB11)")
 			assert.equal(3, #changing(c4))
 			assert.same({ { LIGHT_BRIGHTNESS_CURRENT = 0 }, { LIGHT_BRIGHTNESS_CURRENT = 0 },
 				{ LIGHT_BRIGHTNESS_CURRENT = 0 } }, changed(c4))
@@ -251,7 +275,8 @@ describe("Hue Light while its lamp syncs with the TV (#514, §5.1)", function()
 				sync(env)
 				env.ReceivedFromProxy(5001, "SET_COLOR_TARGET", { LIGHT_COLOR_TARGET_X = "0.2", LIGHT_COLOR_TARGET_Y = "0.3",
 					LIGHT_COLOR_TARGET_COLOR_MODE = mode, LIGHT_COLOR_TARGET_RATE = "500" })
-				assert.same({}, commands(c4), "mode " .. mode)
+				assert.equal(1, #passed(c4), "mode " .. mode .. ": the colour passed on (#602 PB11)")
+				assert.is_nil(passed(c4)[1].group)
 				local target = notifies(c4, "LIGHT_COLOR_CHANGING")
 				assert.equal(1, #target, "mode " .. mode)
 				assert.equal(0.2, target[1].LIGHT_COLOR_TARGET_X)
@@ -283,7 +308,8 @@ describe("Hue Light while its lamp syncs with the TV (#514, §5.1)", function()
 			env.ReceivedFromProxy(200, "DO_PUSH", {})
 			env.ReceivedFromProxy(200, "DO_RELEASE", {})
 			env.ReceivedFromProxy(200, "DO_CLICK", {})
-			assert.same({}, commands(c4))
+			assert.same({}, dims(c4))
+			assert.equal(1, #passed(c4), "the tap's target passed on: a tap ramp counts (#602 PB11, AC93)")
 			assert.same({ { LIGHT_BRIGHTNESS_CURRENT = 40, LIGHT_BRIGHTNESS_TARGET = 100, RATE = 1800,
 				LIGHT_BRIGHTNESS_TARGET_PRESET_ID = 1 } }, changing(c4))
 			assert.same({ { LIGHT_BRIGHTNESS_CURRENT = 40 } }, changed(c4))
@@ -298,7 +324,7 @@ describe("Hue Light while its lamp syncs with the TV (#514, §5.1)", function()
 			sync(env)
 			env.ReceivedFromProxy(5001, "BUTTON_ACTION", { BUTTON_ID = "0", ACTION = "1" })
 			c4.advance(400) -- the hold timer
-			assert.same({}, commands(c4))
+			assert.same({}, commands(c4), "a hold passes nothing on (#602 PB11)")
 			assert.same({ { LIGHT_BRIGHTNESS_CURRENT = 40, LIGHT_BRIGHTNESS_TARGET = 100, RATE = 3000 } }, changing(c4))
 			assert.same({ { LIGHT_BRIGHTNESS_CURRENT = 40 } }, changed(c4))
 			assert.equal(NOT_CHANGED, fake.last_action(env))
@@ -328,7 +354,11 @@ describe("Hue Light while its lamp syncs with the TV (#514, §5.1)", function()
 			env.ReceivedFromProxy(5001, "GROUP_RAMP_TO_LEVEL", { GROUP_ID = "1234", LEVEL = "70", TIME = "2000" })
 			env.ReceivedFromProxy(5001, "GROUP_START_RAMP", { GROUP_ID = "1234", RAMP_UP = "1", RATE = "4000" })
 			env.ReceivedFromProxy(5001, "GROUP_STOP_RAMP", { GROUP_ID = "1234" })
-			assert.same({}, commands(c4))
+			assert.same({}, dims(c4), "the group's hold sends no dim")
+			assert.equal(2, #passed(c4), "its level and ramp passed on, without the group (#602 PB11)")
+			for _, p in ipairs(passed(c4)) do
+				assert.is_nil(p.group)
+			end
 			assert.equal(3, #changing(c4))
 			for _, n in ipairs(changed(c4)) do
 				assert.same({ LIGHT_BRIGHTNESS_CURRENT = 40 }, n)
@@ -347,7 +377,7 @@ describe("Hue Light while its lamp syncs with the TV (#514, §5.1)", function()
 			assert.equal(NOT_CHANGED, fake.last_action(env))
 			env.ExecuteCommand("Restore Saved Level", { ["Ramp (ms)"] = "0" })
 			assert.equal(NOT_CHANGED, fake.last_action(env))
-			assert.same({}, commands(c4))
+			assert.same({}, commands(c4), "programming's relative commands pass nothing on")
 			assert.same({}, changing(c4), "programming sent these, not the proxy: nothing to close")
 			assert.equal(40, c4.persist.saved_level.level, "the saved level stays for after the sync")
 			assert.equal(60, c4.persist.saved_level.target)
@@ -417,13 +447,15 @@ describe("Hue zone light while its lamps sync with the TV (#514, §5.1)", functi
 		sync(env, ZONE_RID, { lamps = "6", streaming_lamps = "6" })
 		assert.equal(SYNCING, env.Properties["Status"])
 		env.ReceivedFromProxy(5001, "SET_BRIGHTNESS_TARGET", { LIGHT_BRIGHTNESS_TARGET = "75", RATE = "0" })
-		assert.same({}, commands(c4))
+		assert.same({ { rid = ZONE_RID, on = "true", brightness = "75", rate = "0" } }, passed(c4),
+			"passed on: the bridge refuses it too and notes it for each lamp (#602 PB11, PB12)")
 		assert.same({ { LIGHT_BRIGHTNESS_CURRENT = 40 } }, changed(c4))
 		assert.equal(NOT_CHANGED_ZONE, fake.last_action(env))
 		env.ReceivedFromProxy(200, "DO_PUSH", {})
 		env.ReceivedFromProxy(200, "DO_RELEASE", {})
 		env.ReceivedFromProxy(200, "DO_CLICK", {})
-		assert.same({}, commands(c4))
+		assert.same({}, dims(c4))
+		assert.equal(2, #passed(c4))
 	end)
 
 	it("from all to some to none: Status follows, back to what it showed", function()

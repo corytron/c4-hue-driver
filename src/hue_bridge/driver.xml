@@ -227,7 +227,13 @@
 				<readonly>true</readonly>
 			</property>
 			<!-- O11: when a sync ends, put its lamps back as they were before it
-				 started, or leave them as Hue's own setting leaves them. -->
+				 started, or leave them as Hue's own setting leaves them. #602
+				 (docs/syncbox-awake-design.md 10.2, rewritten 2026-12-05, the owner's
+				 AQ4 reversed): Put the lights back always fades every lamp that synced
+				 back to its state from before the sync, over 3 s, whatever was asked of
+				 it during the sync; a command given in the last 10 s before the sync
+				 ends is applied (R8). A command to a syncing lamp is refused under both
+				 values, as before #602. -->
 			<property>
 				<name>After A Sync Ends</name>
 				<type>LIST</type>
@@ -237,7 +243,7 @@
 				</items>
 				<default>Put the lights back</default>
 				<readonly>false</readonly>
-				<tooltip>When a TV or music sync ends, put its lamps back as they were before it started, or leave them as Hue leaves them</tooltip>
+				<tooltip>When a TV or music sync ends: Put the lights back fades each of its lamps back to its state from before the sync, whatever was asked of it during the sync (a command given in the last seconds before the sync ends is applied); As Hue decides leaves them as Hue leaves them</tooltip>
 			</property>
 			<property>
 				<name>Stream Address</name>

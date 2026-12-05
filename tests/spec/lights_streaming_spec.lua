@@ -701,4 +701,73 @@ describe("bridge.lights while lamps stream (#514)", function()
 			assert.is_true(saw_log("entertainment stream_label failed"))
 		end)
 	end)
+
+	-- #602 (docs/syncbox-awake-design.md PB6b, PB12, PB13, rewritten 2026-12-05):
+	-- the device shows a streaming lamp's view as Hue reports it, and every event
+	-- that changes a lamp's view is told to the entertainment module (PB2's echo,
+	-- PB13's change after the stream). The last word's `stream_keeps` is
+	-- withdrawn: HUE_STATE no longer carries it, a command to a streaming lamp
+	-- is refused under both After A Sync Ends values.
+	describe("the put-back's part (#602)", function()
+		local views
+
+		before_each(function()
+			views = {}
+			function ent:keeps()
+				return true
+			end
+			function ent:lamp_changed(rid, changed)
+				views[#views + 1] = { rid = rid, changed = changed, streaming = L.models[rid].streaming }
+				timeline[#timeline + 1] = "lamp_changed@" .. rid
+			end
+		end)
+
+		it("carries no stream_keeps next to streaming true, whatever the module says (withdrawn 2026-12-05)", function()
+			import_all()
+			clear()
+			light_event({ mode = "streaming" })
+			assert.same({ rid = LIVING, reason = "event", streaming = "true", stream_label = "another app",
+				online = "true" }, c4.sent[1].params)
+			L:hello(LIVING, { device_id = tostring(ID.living) })
+			local state = sent_to(ID.living, "HUE_STATE")[2].params
+			assert.same({ "hello", "true" }, { state.reason, state.streaming })
+			assert.is_nil(state.stream_keeps)
+			assert.is_nil(L.stream_keeps, "lights:stream_keeps is gone")
+			assert.is_nil(L.tell_stream_keeps, "lights:tell_stream_keeps is gone")
+		end)
+
+		it("tells the device a streaming lamp's view as Hue reports it, nothing put over it (PB6b)", function()
+			import_all()
+			light_event({ mode = "streaming" })
+			clear()
+			assert.equal(1, light_event({ dimming = { brightness = 12 } }))
+			assert.same({ rid = LIVING, reason = "event", brightness = "12" }, c4.sent[1].params)
+		end)
+
+		it("tells the module of every event that changes a lamp's view, before the stream's change", function()
+			import_all()
+			clear()
+			light_event({ mode = "streaming", dimming = { brightness = 40 } })
+			assert.same({ "lamp_changed@" .. LIVING, "lamp_mode@" .. LIVING, "HUE_STATE@" .. ID.living, "settle" },
+				timeline)
+			assert.same({ "brightness" }, views[1].changed, "the view's fields, not the stream's")
+			light_event({ mode = "normal" })
+			assert.equal(1, #views, "a mode alone changes no view")
+			light_event({ on = { on = false } })
+			assert.same({ LIVING, { "on" }, false }, { views[2].rid, views[2].changed, views[2].streaming })
+			light_event({ metadata = { name = "Lounge" } })
+			assert.equal(2, #views, "a rename changes no view")
+			L = new_lights({ entertainment = ent })
+			L:absorb({ light = json.decode(F.light).data })
+			L:on_container({ type = "update", data = { { id = F.rids.hallway, type = "light", dimming = { brightness = 9 } } } })
+			assert.equal(F.rids.hallway, views[3].rid, "a lamp Control4 has no device for too")
+		end)
+
+		it("survives a lamp_changed that raises", function()
+			import_all()
+			ent.lamp_changed = function() error("lamp_changed broke") end
+			assert.equal(1, light_event({ dimming = { brightness = 40 } }))
+			assert.is_true(saw_log("entertainment lamp_changed failed"))
+		end)
+	end)
 end)

@@ -1,23 +1,33 @@
 -- The box's AV switch proxy (5001) and what its commands do to the box
 -- (#557, docs/hdmi-sync-stage3-design.md §1 and §3, contracts C4 in
 -- docs/hdmi-sync-contracts.md, design docs/hdmi-sync-design.md §5.2, §5.3
--- and §5.8): Director routes, this module turns each command into writes
--- for syncbox/queue.lua and answers the proxy only once a read of the box
--- shows the write done.
+-- and §5.8; #602, docs/syncbox-awake-design.md 3.1, 5.2, 8.1, 8.2 and 8.4):
+-- Director routes, this module turns each command into writes for
+-- syncbox/queue.lua and answers the proxy only once a read of the box shows
+-- the write done. The box rests awake (#602 AD1): no command here puts it
+-- in power save, and no write of this module carries mode powersave,
+-- hdmiActive false or toggleHdmiActive (the one power save of the driver is
+-- the seat module's cure, syncbox/seat.lua, 7.4).
 --
 --   local a = av.new{ queue, state_now, wiring_now, sources, room, notify,
---                     last_action, properties, period, timer, now, log }
+--                     last_action, properties, period, timer, now, log,
+--                     preflight, start_plan, started }
 --   a:received(command, params)  a command from the proxy (ReceivedFromProxy
 --                    on 5001): true when it is the AV switch's (acted on,
 --                    noted or ignored as C4 says), false for anything else
 --   a:confirm(model) every good read: the queue checks its writes against
---                    it (q:observe), and the proxy hears ON, OFF and
---                    INPUT_OUTPUT_CHANGED for the commands it shows done
+--                    it (q:observe), the proxy hears ON, OFF and
+--                    INPUT_OUTPUT_CHANGED for the commands it shows done, and
+--                    the session notes a picture on the route's input
 --   a:room_changed(state, prev)  the followed room changed (syncbox/room.lua's
 --                    on_change; not its baseline): behind a receiver the
---                    sync mode follows the room's source
---   a:reset()        forget the routes and a pending source-leaves
---                    (a wiring change, a restart of the routing)
+--                    sync mode follows the room's source, and the input is
+--                    named again when a read shows the box on another (8.1)
+--   a:reset()        forget the routes, a pending source-leaves, a start
+--                    waiting for its read and the session (a wiring change,
+--                    a restart of the routing, Forget Pairing)
+--   a:stop()         OnDriverDestroyed: no timer left, a waiting start
+--                    forgotten without its callbacks
 --   a:bound_inputs() the box inputs Composer binds (BINDING_CHANGE_ACTION)
 --   a:routes()       { video = n, audio = n }: the inputs Director routes
 --   a:wanted()       what Control4 plans for the box, the Resume Guard's
@@ -30,13 +40,52 @@
 --                    answered "leave", or a second output: follow.lua's) or
 --                    "unknown" (behind a receiver, no room state yet). Reads
 --                    only, never a write.
---   a:resume_now()   the "Resume Sync Now" click (design 3.6): the route's
---                    own sync start again, an ordinary start (the
---                    take-over may serve it), no proxy notification ->
---                    true, or false and why (a text for Last Action)
+--   a:resume_now([done])  the "Resume Sync Now" click (design 3.6), and the
+--                    seat module's put-back when a move ended the sync (#602
+--                    8.2): the route's own sync start again, on Control4's
+--                    input (the target, below), an ordinary start (the
+--                    take-over may serve it), no proxy notification -> true,
+--                    or false and why (a text for Last Action). With `done`,
+--                    done(ok, why) once when that start's write ends (ok true
+--                    when a read shows it); never called when false is
+--                    returned.
+--   a:session()      #602 8.2 and 8.4, read only: { state, plan, selected,
+--                    target, why, room } (below)
+--   a:selected(n)    programming's Select HDMI Input or Get Ready chose input
+--                    n (the driver's deps.selected, 8.2): the put-back's
+--                    target, in a session until the route changes, at rest
+--                    until the next Room On or Off
+--
+-- The session (#602 8.2, 8.4; docs/syncbox-awake-design.md 16.2):
+--   state    "start" (a route through the box, no read since it began has
+--            shown a picture on its input) | "watching" (one has; behind a
+--            receiver a Listen session is "watching" at once) | "rest" (no
+--            route: ON with no SET_INPUT yet, or a source that left the box)
+--            | "off" (only after Director's OFF in line, or the followed
+--            room off behind a receiver) | "unknown" (after a restart or a
+--            reset, until Director routes again, W23; a second output,
+--            follow.lua's)
+--   plan     "sync" | "no_sync" (the route's source is Do not sync, or the
+--            room watches a source that leaves the box, which Control4 told
+--            with its leave plan) | "off" | "unknown": Control4's plan,
+--            "off" and "no_sync" only when positively known. Behind a
+--            receiver from the room's state as wanted() reads it, never from
+--            Director's OFF alone: a room that listens while Listen syncs
+--            behind the receiver is "sync"
+--   selected the input Control4 last wrote: Director's SET_INPUT, a start's
+--            hdmiSource, programming's Select HDMI Input or Get Ready
+--            (a:selected); in a session until the route changes, at rest
+--            until the next Room On or Off; nil otherwise
+--   target   selected, else Control4's input of 8.1: the route's input while
+--            routed; behind a receiver the one input Composer connects to
+--            the receiver (a:bound_inputs) when exactly one; else nil
+--   why      "selected" | "route" | "connection", or for a nil target "no
+--            route" | "no connection" | "several connections"
+--   room     "on" | "off" | "bypass" (on, watching a source that skips the
+--            box) | "unknown": keep-awake's room() (4.4, R5), for the driver
 --
 -- deps:
---   queue        syncbox/queue.lua's
+--   queue        syncbox/queue.lua's (through the driver's take-over view)
 --   state_now()  the last good read's model (syncbox/poller.lua
 --                p:last_model()); nil before the first
 --   wiring_now() "in_line" | "behind_receiver" | "second_output" (the
@@ -55,10 +104,26 @@
 --                sends a NOTIFY for a binding of 1000 or more [verified: SDK
 --                docs-driverworks-api 25_proxy/_6-SendToProxy.md]
 --   last_action(text)        Last Action
---   properties   a function(name) or the Properties table: HDMI n Sync Mode,
---                At Room Off, When The Source Leaves The Box (contracts C1.4)
+--   properties   a function(name) or the Properties table: HDMI n Sync Mode
+--                (contracts C1.4; At Room Off and When The Source Leaves
+--                The Box are gone, #602 3.2)
 --   period(n, mode)  optional (stage 4): { intensity, brightness } for a sync
 --                start; stage 3 leaves both as the box has them (§1)
+--   preflight(go)    optional, the driver's (#602 5.2; av.waiter below):
+--                go(model) once, with a read no older than FRESH_MS, or the
+--                last read after PREFLIGHT_MAX_MS. Without it a start goes at
+--                once on state_now()
+--   start_plan(fields, model, tag, cb) -> fields, after   optional, the seat
+--                module's s:start_plan (#602 5.2, 5.3): the start's merged
+--                fields and the read it is planned on; `after` "cure" (SR0:
+--                the seat cures on its own verdict once the start lands) or
+--                "seat" (SR3: the fields shrink to the wake or nothing, and
+--                the seat sends the start itself, with `tag` and `cb`, the
+--                start's own, so the guard arms on its landing). Asked only
+--                for a write set that starts a sync. A failure or a nil
+--                answer keeps the fields as they are
+--   started(origin)  optional, keep-awake's a:started (#602 4.6): "av" at
+--                every start this module queues (a wake, a Watch, a sync)
 --
 -- What Director sends (docs/syncbox-control4-research.md §1.3 to §1.5;
 -- docs-driverworks-proxyprotocol 8_audio_video_switch_proxy_commands
@@ -78,12 +143,11 @@
 --                         INPUT_OUTPUT_CHANGED {INPUT, OUTPUT, AUDIO, VIDEO}
 --                         once a read shows input n; after 4 tries Last
 --                         Action "Not switched: the box did not change input"
---   OFF                -> At Room Off: Power save (mode powersave) or Stop
---                         syncing and keep the picture (syncActive false);
---                         OFF once done
---   DISCONNECT_OUTPUT  -> without OFF: When The Source Leaves The Box,
---                         Stop syncing and keep the picture (syncActive
---                         false) or Power save
+--   OFF                -> syncActive false (#602 3.1: Room Off stops syncing
+--                         and the box stays awake); OFF once a read shows it
+--                         (at once on a box that does not sync, SB33)
+--   DISCONNECT_OUTPUT  -> without OFF (the source leaves the box): syncActive
+--                         false
 --   CONNECT_OUTPUT, GET_AUDIO_INPUTS, SET_ROOM_BINDING_NAME,
 --   IS_AV_OUTPUT_TO_INPUT_VALID, PULSE_INPUT  -> noted only
 --   BINDING_CHANGE_ACTION {BINDING_ID, IS_BOUND}  -> which inputs are bound
@@ -97,7 +161,28 @@
 -- or after OFF (the order is probe P4's question). A DISCONNECT_OUTPUT that
 -- leaves no route through the box waits OFF_WINDOW_MS; an OFF within that
 -- time, before or after it, or a SET_INPUT that routes the box again, means
--- At Room Off (or the new route) decides instead.
+-- the OFF (or the new route) decides instead. Both now send the same stop.
+--
+-- The pre-flight (#602 5.2). Every write a command makes is staged first,
+-- then planned and queued in the order it came. A start from rest (the box
+-- not syncing at its last read and no session through it: no route, and
+-- behind a receiver no Listen sync) waits for the driver's fresh read
+-- (deps.preflight), and every command that comes meanwhile joins it, so
+-- Room On's ON, SET_INPUT video and SET_INPUT audio are planned as one
+-- start; a change while watching (zapping, a mode change) goes at once.
+-- Within the staged writes the latest wins as in the queue (a write that
+-- names a field another holds with another value ends that one
+-- "superseded"). A stop that comes while a start waits (OFF, a source that
+-- leaves the box) ends the staged sync starts as the queue's latest-wins
+-- would (5.2 step 6) and sends the rest at once, then the stop. Planning a
+-- start: the merged fields lose the hdmiSource of the input an asleep box
+-- already reads (the measured wakes on the input slept on carried none,
+-- AF20, and AR2 keeps a wake apart from an input; whether that input is at
+-- risk is the seat module's), then go through deps.start_plan; each staged
+-- write then sends the planned values of its own fields (a field the plan
+-- added goes with the sync start). A write the plan empties is sent as it
+-- came, unless the plan hands the start to the seat (SR3), whose start then
+-- answers it.
 --
 -- The sync mode (design 5.3, O5; research docs/syncbox-wirings-research.md
 -- §7.2):
@@ -105,12 +190,16 @@
 --                    route (AUDIO without VIDEO, and no video route on that
 --                    input), else the input's type in the Hue Sync app
 --                    (GAME_TYPES Game, MUSIC_TYPES Music), else Video
---   behind a receiver  every source arrives on HDMI 1, so the mode is the
---                    followed room's source's (sources:mode_for); a source
---                    change that sends the box nothing comes through
---                    a:room_changed. A Listen selection starts music sync
---                    anyway (owner's provisional answer, #536, stage 3 §2:
---                    LISTEN_BEHIND_RECEIVER)
+--   behind a receiver  every source arrives on the input the receiver feeds,
+--                    so the mode is the followed room's source's
+--                    (sources:mode_for); a source change that sends the box
+--                    nothing comes through a:room_changed. A Listen
+--                    selection starts music sync anyway (owner's provisional
+--                    answer, #536, stage 3 §2: LISTEN_BEHIND_RECEIVER), on
+--                    the input Composer connects to the receiver (one bound
+--                    input), else the route's, else HDMI 1 as before (design
+--                    5.8; that fallback is no Control4 selection, so it is
+--                    never the put-back's target, #602 8.1)
 --   second output    Director never routes through the box (research §4.2):
 --                    a command is only logged; syncbox/follow.lua drives
 -- Do not sync sends the input and no sync start; it also sends syncActive
@@ -120,11 +209,24 @@
 -- changes nothing on a box that does not sync (SB33).
 --
 -- A change the box makes by itself (its CEC or hot-plug switching, the Hue
--- Sync app) never reaches the proxy: only a write this module queued, and
--- that a read then shows, is answered (C4; Control4 ignores unsolicited AV
--- notifications and does not run its pathing backwards [verified: SDK
--- docs-driverworks-proxyprotocol 116_proxy_and_protocol_best_practices/
--- _1-AVPATHINGUNSOLICITEDNOTIFICATIONSANDCONTROL4UI.md]).
+-- Sync app, its button) never reaches the proxy: only a write this module
+-- queued, and that a read then shows, is answered (C4; Control4 ignores
+-- unsolicited AV notifications and does not run its pathing backwards
+-- [verified: SDK docs-driverworks-proxyprotocol
+-- 116_proxy_and_protocol_best_practices/
+-- _1-AVPATHINGUNSOLICITEDNOTIFICATIONSANDCONTROL4UI.md]). Putting
+-- Control4's input back during a session is the seat module's (#602 8.2,
+-- AQ3); this module answers its questions (a:session, a:resume_now).
+--
+-- The pre-flight's waiter (#602 5.2), for the driver's deps.preflight:
+--   local w = av.waiter{ now, after, soon, log }
+--   w:wait(go)       go(model) at once when the last read is no older than
+--                    FRESH_MS; else soon("preflight") and go(model) at the
+--                    next read, or with the last read after PREFLIGHT_MAX_MS.
+--                    Each go is called once
+--   w:observe(model) every good read (after the guard, the seat and
+--                    keep-awake have seen it)
+--   w:stop()         no go is called after it (OnDriverDestroyed)
 
 local num = require("common.num")
 local queue = require("syncbox.queue")
@@ -132,10 +234,6 @@ local queue = require("syncbox.queue")
 local av = {}
 
 av.MODE_PROPERTY = "HDMI %d Sync Mode"
-av.ROOM_OFF_PROPERTY = "At Room Off"
-av.LEAVES_PROPERTY = "When The Source Leaves The Box"
-av.POWER_SAVE = "Power save"
-av.KEEP_PICTURE = "Stop syncing and keep the picture"
 av.OFF_WINDOW_MS = 1500
 -- #536, stage 3 §2: behind a receiver, a Listen selection in the followed
 -- room starts music sync anyway ("sync"), or is a source that leaves the
@@ -146,6 +244,10 @@ av.VIDEO_IN, av.AUDIO_IN = 1000, 3000      -- input n is 999 + n and 2999 + n (C
 av.VIDEO_OUT, av.AUDIO_OUT = 2000, 4000
 av.PARAM_MAX = 40                          -- bytes of a parameter in a text
 av.MEMO_MS = 60000                         -- how long wanted() remembers a source's mode (A:_wanted_mode)
+-- #602 5.2: a start from rest waits for a read no older than FRESH_MS, at
+-- most PREFLIGHT_MAX_MS.
+av.FRESH_MS = 2000
+av.PREFLIGHT_MAX_MS = 3000
 -- Design 5.3: the input types that call for Game and for Music.
 av.GAME_TYPES = { xbox = true, playstation = true, nintendoswitch = true, game = true }
 av.MUSIC_TYPES = { avreceiver = true, soundbar = true, music = true, speaker = true }
@@ -159,10 +261,8 @@ av.TEXT = {
 	sync = { no = "Not syncing", landed = "the box did not start syncing" },
 	no_sync = { no = "Not stopped", landed = "the box did not stop syncing" },
 	on = { no = "Not turned on", landed = "the box did not wake from power save" },
-	off = { no = "Not turned off", landed = "the box did not go to power save" },
-	off_keep = { no = "Not turned off", landed = "the box did not stop syncing" },
-	leave = { no = "Not stopped", landed = "the box did not go to power save" },
-	leave_keep = { no = "Not stopped", landed = "the box did not stop syncing" },
+	off = { no = "Not turned off", landed = "the box did not stop syncing" },
+	leave = { no = "Not stopped", landed = "the box did not stop syncing" },
 	BUSY = "another app streams to the Hue Bridge's entertainment area, so the box is busy",
 	REFUSED = "the box refused it (%s)",
 	NOT_PAIRED = "the box is not paired; run Pair Sync Box",
@@ -185,6 +285,8 @@ local ACTING = { ON = true, OFF = true, SET_INPUT = true, SET_OUTPUT_INPUT = tru
 -- sync), or nil.
 local MODE_WORDS = { automatic = "automatic", video = "video", game = "game", music = "music",
 	["do not sync"] = "none", ["do_not_sync"] = "none", none = "none", off = "none" }
+
+local SYNC_MODES = { video = true, game = true, music = true }
 
 function av.mode_word(v)
 	if type(v) == "table" then
@@ -245,6 +347,55 @@ local function shown(v)
 	return #s > av.PARAM_MAX and (s:sub(1, av.PARAM_MAX) .. "...") or s
 end
 
+-- The state model's words (syncbox/state.lua): whether a read shows the box
+-- asleep (model.awake false, or, before #602's field, power save), and a
+-- picture on its selected input (model.picture, else non-zero specs with
+-- videoSyncSupported true, #602 5.3).
+local function asleep(model)
+	if type(model) ~= "table" then
+		return false
+	end
+	if model.awake ~= nil then
+		return model.awake == false
+	end
+	return model.power == "powersave" or model.mode == "powersave"
+end
+av.asleep = asleep
+
+local function picture(model)
+	if type(model) ~= "table" then
+		return false
+	end
+	if model.picture ~= nil then
+		return model.picture == true
+	end
+	return type(model.specs) == "table" and model.specs.none == false and model.video_supported == true
+end
+av.picture = picture
+
+local function starts(fields)
+	return fields.syncActive == true or SYNC_MODES[fields.mode] == true
+end
+
+local function input_number(v)
+	if type(v) == "number" then
+		return num.int(v, 1, av.INPUTS)
+	end
+	if type(v) == "string" then
+		local d = v:match("^input([1-4])$")
+		return d and tonumber(d) or nil
+	end
+	return nil
+end
+
+local function copy(t)
+	local out = {}
+	for k, v in pairs(t) do
+		out[k] = v
+	end
+	return out
+end
+
 local A = {}
 A.__index = A
 
@@ -263,6 +414,9 @@ function av.new(deps)
 	a.last_action = deps.last_action
 	a.properties = deps.properties
 	a.period = deps.period
+	a.preflight = deps.preflight
+	a.start_plan = deps.start_plan
+	a.started = deps.started
 	a.log = deps.log or require("common.log")
 	a.timer = deps.timer or function(ms, fn)
 		return C4:SetTimer(ms, function() fn() end)
@@ -276,7 +430,19 @@ function av.new(deps)
 	a.off_at = nil    -- when the last OFF came (ms)
 	a.leave_timer = nil
 	a.memo = nil      -- { key, mode, at }: the source's mode wanted() remembers
+	a.batch = nil     -- the staged writes of a start (the pre-flight, #602 5.2)
+	a:_forget()
 	return a
+end
+
+-- The session's memory (#602 8.2, 8.4), none of it persisted: after a
+-- restart the session is unknown until Director routes again (W23).
+function A:_forget()
+	self.heard = false   -- Director sent ON, SET_INPUT, OFF or DISCONNECT_OUTPUT since
+	self.is_off = false  -- OFF came, and no ON or SET_INPUT since
+	self.left = false    -- the source left the box (no OFF), and no ON or SET_INPUT since
+	self.chosen = nil    -- the input Control4 last wrote (session().selected)
+	self.pic_on = nil    -- the route's input a read has shown a picture on since the route began
 end
 
 -- Reading the driver -----------------------------------------------------------------------
@@ -336,6 +502,24 @@ end
 function A:_listening()
 	local st = self:_room()
 	return av.LISTEN_BEHIND_RECEIVER == "sync" and st ~= nil and st.kind == "listen"
+end
+
+function A:_routed()
+	return self.route.video or self.route.audio
+end
+
+-- #602 5.2: a start from rest is one with the box not syncing at its last
+-- read and no session through it (no route; behind a receiver no Listen
+-- sync either).
+function A:_at_rest()
+	local m = self:_model()
+	if type(m) == "table" and m.syncing == true then
+		return false
+	end
+	if self:_routed() then
+		return false
+	end
+	return not (self:_wiring() == "behind_receiver" and self:_listening())
 end
 
 function A:_say(text)
@@ -400,6 +584,248 @@ function A:_failed(kind, why, detail)
 	self:_say(t.no .. ": " .. words)
 end
 
+-- The staged writes (#602 5.2) ------------------------------------------------------------
+
+local function answer(self, w, ok, model, why, detail)
+	if type(w.cb) ~= "function" then
+		return
+	end
+	local fine, err = pcall(w.cb, w.tag, ok, model, why, detail)
+	if not fine then
+		self.log.warn("av: a write's callback failed: %s", tostring(err))
+	end
+end
+
+-- Whether two writes name a field with two values (the queue's latest-wins
+-- for the writes a command stages: a wake, an input, a sync or a stop).
+local function conflict(a, b)
+	for k, v in pairs(a) do
+		if b[k] ~= nil and b[k] ~= v then
+			return true
+		end
+	end
+	return false
+end
+
+function A:_stage(fields, tag, cb)
+	local b = self.batch
+	if not b then
+		b = { writes = {} }
+		self.batch = b
+	end
+	local kept, ended = {}, {}
+	for _, w in ipairs(b.writes) do
+		if conflict(w.fields, fields) then
+			ended[#ended + 1] = w
+		else
+			kept[#kept + 1] = w
+		end
+	end
+	kept[#kept + 1] = { fields = fields, tag = tag, cb = cb }
+	b.writes = kept
+	for _, w in ipairs(ended) do
+		answer(self, w, false, nil, queue.SUPERSEDED)
+	end
+end
+
+-- One write to the queue; a period's settings the queue refuses are dropped
+-- and the start goes with the box's own (stage 4).
+function A:_send(fields, tag, cb)
+	local queued = self.queue:set(fields, tag, cb)
+	if not queued and (fields.intensity ~= nil or fields.brightness ~= nil) then
+		self.log.warn("av: the period's settings were refused; syncing with the box's own")
+		fields = copy(fields)
+		fields.intensity, fields.brightness = nil, nil
+		queued = self.queue:set(fields, tag, cb)
+	end
+	return queued
+end
+
+-- The staged writes go now or after the pre-flight's read. -> true, or
+-- false when the queue refused the start (a:resume_now's answer).
+function A:_commit(rest)
+	local b = self.batch
+	if not b or b.waiting then
+		return true
+	end
+	if rest and type(self.preflight) == "function" then
+		b.waiting = true
+		local ok, err = pcall(self.preflight, function(model)
+			self:_go(b, model)
+		end)
+		if not ok then
+			self.log.warn("av: the pre-flight failed (%s); the start goes on the last read", tostring(err))
+			self:_go(b, self:_model())
+		end
+		return true
+	end
+	return self:_go(b, self:_model())
+end
+
+-- Every staged write ends with `why` (a:reset).
+function A:_drop(why)
+	local b = self.batch
+	if not b then
+		return
+	end
+	self.batch, b.done = nil, true
+	for _, w in ipairs(b.writes) do
+		answer(self, w, false, nil, why)
+	end
+end
+
+-- A stop came while a start waits for its read (5.2 step 6): the staged
+-- sync starts end as the queue's latest-wins would end them, and the rest
+-- (the wake, the input) goes now, ahead of the stop.
+function A:_stop_staged()
+	local b = self.batch
+	if not b then
+		return
+	end
+	self.batch, b.done = nil, true
+	for _, w in ipairs(b.writes) do
+		if starts(w.fields) then
+			answer(self, w, false, nil, queue.SUPERSEDED)
+		else
+			self:_send(w.fields, w.tag, w.cb)
+		end
+	end
+end
+
+-- The input a write waiting in the queue names (q:target(), the merged
+-- fields of its waiting writes), or nil.
+function A:_queued_input()
+	local q = self.queue
+	local ok, t = pcall(function() return q:target() end)
+	if ok and type(t) == "table" then
+		return input_number(t.hdmiSource)
+	end
+	return nil
+end
+
+-- The plan of a staged start (5.2, 5.3): fields, after, the chain of the
+-- callbacks the seat's start answers under SR3.
+function A:_plan(writes, model)
+	local merged = {}
+	for _, w in ipairs(writes) do
+		for k, v in pairs(w.fields) do
+			merged[k] = v
+		end
+	end
+	if not starts(merged) then
+		return merged, nil, nil
+	end
+	-- 5.2: an asleep box woken on the input it reads gets no hdmiSource,
+	-- unless a write still in the queue names another input (the read is
+	-- older than that write, and this selection must supersede it).
+	local n = input_number(merged.hdmiSource)
+	if merged.hdmiActive == true and n and asleep(model) and model.input == n then
+		local queued = self:_queued_input()
+		if queued == nil or queued == n then
+			merged.hdmiSource = nil
+		end
+	end
+	if type(self.start_plan) ~= "function" then
+		return merged, nil, nil
+	end
+	local sync
+	for _, w in ipairs(writes) do
+		if starts(w.fields) then
+			sync = w
+		end
+	end
+	local chain = {}
+	local function start_done(_, ok, m, why, detail)
+		for _, w in ipairs(chain) do
+			answer(self, w, ok, m, why, detail)
+		end
+	end
+	local ok, fields, after = pcall(self.start_plan, copy(merged), model, sync.tag, start_done)
+	if not ok then
+		self.log.warn("av: the start's plan failed (%s); the start goes as it is", tostring(fields))
+		return merged, nil, nil
+	end
+	if type(fields) ~= "table" then
+		return merged, nil, nil
+	end
+	return fields, after, chain
+end
+
+function A:_go(b, model)
+	if b.done then
+		return true
+	end
+	b.done = true
+	if self.batch == b then
+		self.batch = nil
+	end
+	local writes = b.writes
+	if #writes == 0 then
+		return true
+	end
+	if type(model) ~= "table" then
+		model = self:_model()
+	end
+	local planned, after, chain = self:_plan(writes, model)
+	if after ~= nil then
+		self.log.debug("av: the start is planned with %s after it", tostring(after))
+	end
+	-- Each write sends the planned values of its own fields; a field the
+	-- plan added goes with the sync start (else the last write).
+	local used, home = {}, writes[#writes]
+	for _, w in ipairs(writes) do
+		local f, lost = {}, false
+		for k in pairs(w.fields) do
+			if planned[k] ~= nil then
+				f[k], used[k] = planned[k], true
+			else
+				lost = true
+			end
+		end
+		w.planned, w.lost = f, lost
+		if starts(w.fields) then
+			home = w
+		end
+	end
+	for k, v in pairs(planned) do
+		if not used[k] then
+			home.planned[k] = v
+		end
+	end
+	local queued, woke = true, false
+	for _, w in ipairs(writes) do
+		local f = w.planned
+		local empty = next(f) == nil
+		if after == "seat" and chain and (empty or w.lost) then
+			-- SR3: the seat's start (with the start's tag and callback) answers it.
+			chain[#chain + 1] = w
+			if not empty then
+				self:_send(f, w.tag, function(_, ok, _, why)
+					if ok ~= true then
+						self.log.info("av: the wake before the seat's start ended: %s", tostring(why))
+					end
+				end)
+			end
+		else
+			if empty then
+				f = w.fields -- nothing planned for it: as it came
+			end
+			if not self:_send(f, w.tag, w.cb) and starts(w.fields) then
+				queued = false
+			end
+		end
+		-- 4.6: a wake, a Watch or a sync is a Control4 start-type intent.
+		woke = woke or w.fields.hdmiActive == true or starts(w.fields)
+	end
+	if woke and type(self.started) == "function" then
+		local ok, err = pcall(self.started, "av")
+		if not ok then
+			self.log.warn("av: keep-awake's started failed: %s", tostring(err))
+		end
+	end
+	return queued
+end
+
 -- The writes -------------------------------------------------------------------------------
 
 function A:_cancel_leave()
@@ -409,14 +835,24 @@ function A:_cancel_leave()
 	end
 end
 
--- The sync for input n in `mode` ("none": Do not sync).
-function A:_queue_mode(n, mode, on_ok)
+-- The sync for input n in `mode` ("none": Do not sync). on_end(ok, why) once
+-- when the write ends.
+function A:_queue_mode(n, mode, on_end)
+	local function ended(ok, why)
+		if type(on_end) == "function" then
+			local fine, err = pcall(on_end, ok, why)
+			if not fine then
+				self.log.warn("av: a start's callback failed: %s", tostring(err))
+			end
+		end
+	end
 	if mode == "none" then
-		return self.queue:set({ syncActive = false }, { kind = "no_sync", input = n }, function(_, ok, _, why, detail)
+		return self:_stage({ syncActive = false }, { kind = "no_sync", input = n }, function(_, ok, _, why, detail)
 			if ok then
-				return on_ok and on_ok()
+				return ended(true)
 			end
 			self:_failed("no_sync", why, detail)
+			ended(false, why)
 		end)
 	end
 	local fields = { mode = mode, syncActive = true }
@@ -426,29 +862,28 @@ function A:_queue_mode(n, mode, on_ok)
 			fields.intensity, fields.brightness = p.intensity, p.brightness
 		end
 	end
-	local function done(_, ok, _, why, detail)
+	self:_stage(fields, { kind = "sync", input = n, mode = mode }, function(_, ok, _, why, detail)
 		if ok then
 			self.log.info("av: syncing %s on HDMI %d", mode, n)
-			return on_ok and on_ok()
+			return ended(true)
 		end
 		self:_failed("sync", why, detail)
-	end
-	local tag = { kind = "sync", input = n, mode = mode }
-	local queued = self.queue:set(fields, tag, done)
-	if not queued and (fields.intensity ~= nil or fields.brightness ~= nil) then
-		self.log.warn("av: the period's settings were refused; syncing with the box's own")
-		fields.intensity, fields.brightness = nil, nil
-		queued = self.queue:set(fields, tag, done)
-	end
-	return queued
+		ended(false, why)
+	end)
 end
 
 -- `reply` is the INPUT_OUTPUT_CHANGED the proxy hears once a read shows the
--- input; nil (a Resume Sync Now) selects the input and tells the proxy
--- nothing: Director's route is not touched (design 7.6).
-function A:_queue_input(n, reply)
-	local tag = { kind = "input", input = n, reply = reply }
-	self.queue:set({ hdmiActive = true, hdmiSource = "input" .. n }, tag, function(_, ok, _, why, detail)
+-- input; nil (a Resume Sync Now, a source change behind a receiver) selects
+-- the input and tells the proxy nothing: Director's route is not touched
+-- (design 7.6). Either is Control4's selection (#602 8.2). `kind`
+-- "listen_input" (a Listen behind a receiver) is not: its input is the
+-- connection's, which stays the target while it does (8.1).
+function A:_queue_input(n, reply, kind)
+	if kind == nil then
+		self.chosen = n
+	end
+	local tag = { kind = kind or "input", input = n, reply = reply }
+	self:_stage({ hdmiActive = true, hdmiSource = "input" .. n }, tag, function(_, ok, _, why, detail)
 		if ok then
 			if reply == nil then
 				self.log.info("av: HDMI %d confirmed", n)
@@ -541,79 +976,115 @@ local function inputs_of(model)
 	return nil
 end
 
--- Behind a receiver, Listen: the box wakes on HDMI 1 and syncs music (or
--- the source's own mode); `on_ok` once a read shows it.
-function A:_listen_sync(mode, on_ok)
-	self.queue:set({ hdmiActive = true, hdmiSource = "input1" }, { kind = "listen_input", input = 1 },
-		function(_, ok, _, why, detail)
-			if not ok then
-				self:_failed("input", why, detail)
-			end
-		end)
-	return self:_queue_mode(1, mode or "music", on_ok)
+-- Control4's input of #602 8.1: the route's input while routed; behind a
+-- receiver the one input Composer connects to the receiver. -> n, why.
+function A:_control4_input(wiring)
+	local n = self:_routed()
+	if n then
+		return n, "route"
+	end
+	if wiring == "behind_receiver" then
+		local bound = self:bound_inputs()
+		if #bound == 1 then
+			return bound[1], "connection"
+		end
+		return nil, #bound == 0 and "no connection" or "several connections"
+	end
+	return nil, "no route"
+end
+
+-- Behind a receiver, Listen: the box wakes on the receiver's input and
+-- syncs music (or the source's own mode); on_end(ok) once the sync's write
+-- ends. The input is the one Composer connects to the receiver, else the
+-- route's; with neither HDMI 1 as before (design 5.8), which is no Control4
+-- selection (8.1).
+function A:_listen_sync(mode, on_end)
+	local n = self:_control4_input("behind_receiver")
+	if n then
+		self:_queue_input(n, nil, "listen_input")
+	else
+		n = 1
+		self:_stage({ hdmiActive = true, hdmiSource = "input1" }, { kind = "listen_input", input = 1 },
+			function(_, ok, _, why, detail)
+				if not ok then
+					self:_failed("input", why, detail)
+				end
+			end)
+	end
+	self:_queue_mode(n, mode or "music", on_end)
 end
 
 -- Proxy commands ---------------------------------------------------------------------------
 
 function A:_on()
-	self.queue:set({ hdmiActive = true }, { kind = "on" }, function(_, ok, _, why, detail)
+	local rest = self:_at_rest()
+	if not self:_routed() then
+		self.chosen = nil -- Room On ends a selection made at rest (8.2)
+	end
+	self.heard, self.is_off, self.left = true, false, false
+	self:_stage({ hdmiActive = true }, { kind = "on" }, function(_, ok, _, why, detail)
 		if ok then
 			return self:_notify("ON", {})
 		end
 		self:_failed("on", why, detail)
 	end)
+	self:_commit(rest)
 end
 
 function A:_off()
 	self:_cancel_leave()
+	self:_stop_staged()
 	self.off_at = self.now()
 	self.route = {}
-	local function notify_off()
-		self:_notify("OFF", {})
-	end
+	self.heard, self.is_off, self.left = true, true, false
+	self.chosen, self.pic_on = nil, nil
 	if self:_wiring() == "behind_receiver" and self:_listening() then
 		local mode = self:_source_mode(1, true)
 		if mode ~= "none" then
 			self.log.info("av: OFF while the room listens: music sync goes on behind the receiver (#536)")
-			return self:_listen_sync(mode, notify_off)
+			self:_listen_sync(mode, function(ok)
+				if ok then
+					self:_notify("OFF", {})
+				end
+			end)
+			return self:_commit(false)
 		end
 	end
-	local keep = self:_prop(av.ROOM_OFF_PROPERTY) == av.KEEP_PICTURE
-	local fields = keep and { syncActive = false } or { mode = "powersave" }
-	local kind = keep and "off_keep" or "off"
-	self.queue:set(fields, { kind = "off" }, function(_, ok, _, why, detail)
+	-- #602 3.1: Room Off stops syncing; the box rests awake.
+	self.queue:set({ syncActive = false }, { kind = "off" }, function(_, ok, _, why, detail)
 		if ok then
-			return notify_off()
+			return self:_notify("OFF", {})
 		end
-		self:_failed(kind, why, detail)
+		self:_failed("off", why, detail)
 	end)
 end
 
--- When The Source Leaves The Box, once the window passed without an OFF.
+-- The source left the box, once the window passed without an OFF.
 function A:_leave()
 	local wiring = self:_wiring()
-	if wiring == "second_output" or self.route.video or self.route.audio then
+	if wiring == "second_output" or self:_routed() then
 		return
 	end
+	self:_stop_staged()
+	self.left, self.chosen, self.pic_on = true, nil, nil
 	if wiring == "behind_receiver" and self:_listening() then
 		local mode = self:_source_mode(1, true)
 		if mode ~= "none" then
 			self.log.info("av: the box left the path for a Listen source: music sync behind the receiver (#536)")
-			return self:_listen_sync(mode)
+			self:_listen_sync(mode)
+			return self:_commit(false)
 		end
 	end
-	local power_save = self:_prop(av.LEAVES_PROPERTY) == av.POWER_SAVE
-	local fields = power_save and { mode = "powersave" } or { syncActive = false }
-	local kind = power_save and "leave" or "leave_keep"
-	self.log.info("av: the source left the box: %s", power_save and "power save" or "stop syncing")
-	self.queue:set(fields, { kind = "leave" }, function(_, ok, _, why, detail)
+	self.log.info("av: the source left the box: stop syncing")
+	self.queue:set({ syncActive = false }, { kind = "leave" }, function(_, ok, _, why, detail)
 		if not ok then
-			self:_failed(kind, why, detail)
+			self:_failed("leave", why, detail)
 		end
 	end)
 end
 
 function A:_disconnect(params)
+	self.heard = true
 	local video, audio = flag(params.VIDEO), flag(params.AUDIO)
 	if not video and not audio then
 		local out = num.int(params.OUTPUT)
@@ -631,12 +1102,12 @@ function A:_disconnect(params)
 	if audio then
 		self.route.audio = nil
 	end
-	if self.route.video or self.route.audio then
+	if self:_routed() then
 		self.log.debug("av: DISCONNECT_OUTPUT: the box still carries the %s", self.route.video and "picture" or "sound")
 		return
 	end
 	if self.off_at and self.now() - self.off_at < av.OFF_WINDOW_MS then
-		self.log.debug("av: DISCONNECT_OUTPUT with OFF: At Room Off decides")
+		self.log.debug("av: DISCONNECT_OUTPUT with OFF: the OFF decides")
 		return
 	end
 	self:_cancel_leave()
@@ -670,14 +1141,20 @@ function A:_set_input(params)
 	if count and not has[n] then
 		return self:_say(string.format(av.TEXT.NO_INPUT, count, count == 1 and "" or "s"))
 	end
+	local rest = self:_at_rest() -- before the route changes (5.2)
 	self:_cancel_leave()
 	self.off_at = nil -- routed again: a later DISCONNECT_OUTPUT is no part of that Room Off
+	self.heard, self.is_off, self.left = true, false, false
+	local was = self:_routed()
 	local audio_only = audio and not video and self.route.video ~= n
 	if video then
 		self.route.video = n
 	end
 	if audio then
 		self.route.audio = n
+	end
+	if self:_routed() ~= was then
+		self.pic_on = nil -- a new route: no picture on it yet
 	end
 	local output = num.int(params.OUTPUT, av.VIDEO_OUT, 4999) or (video and av.VIDEO_OUT or av.AUDIO_OUT)
 	local reply = {
@@ -692,6 +1169,7 @@ function A:_set_input(params)
 		wiring, mode == "none" and "off (Do not sync)" or mode)
 	self:_queue_input(n, reply)
 	self:_queue_mode(n, mode)
+	self:_commit(rest)
 end
 
 function A:_binding(params)
@@ -743,6 +1221,11 @@ function A:confirm(model)
 	if type(self.queue.observe) == "function" then
 		self.queue:observe(model)
 	end
+	-- #602 8.2: "start" turns "watching" at the first picture on the route's input.
+	local n = self:_routed()
+	if n and self.pic_on ~= n and model.input == n and picture(model) then
+		self.pic_on = n
+	end
 end
 
 function A:room_changed(state, prev)
@@ -752,6 +1235,13 @@ function A:room_changed(state, prev)
 	if prev.selected == state.selected and prev.kind == state.kind then
 		return
 	end
+	-- 8.2: Room On or Off ends a selection made at rest, and a new source
+	-- one made in a session; the new source has shown no picture yet.
+	self.chosen, self.pic_on = nil, nil
+	local model = self:_model()
+	local n = self:_routed()
+	local listened = prev.kind == "listen" and av.LISTEN_BEHIND_RECEIVER == "sync"
+	local rest = not (type(model) == "table" and model.syncing == true) and not n and not listened
 	if state.kind == "listen" then
 		if av.LISTEN_BEHIND_RECEIVER == "sync" then
 			local mode = self:_source_mode(1, true, state)
@@ -759,17 +1249,21 @@ function A:room_changed(state, prev)
 				self:_cancel_leave()
 				self.log.info("av: the room listens: music sync behind the receiver (#536)")
 				self:_listen_sync(mode)
+				self:_commit(rest)
 			end
 		end
 		return
 	end
-	local n = self.route.video or self.route.audio
 	if state.kind ~= "watch" or not n then
 		return -- the box is not on the path; Director's commands decide
 	end
 	local mode = self:_source_mode(n, self.route.video == nil, state)
 	self.log.info("av: the room's source changed behind the receiver: sync %s", mode == "none" and "off" or mode)
+	if type(model) == "table" and model.input ~= nil and model.input ~= n then
+		self:_queue_input(n, nil) -- 8.1: Control4's input, the box being on another
+	end
 	self:_queue_mode(n, mode)
+	self:_commit(rest)
 end
 
 -- What Control4 plans for the box (design 3.5): kind, key. It reads and
@@ -794,7 +1288,7 @@ function A:wanted()
 			end
 			return "sync", room_key(st)
 		elseif kind == "watch" then
-			local n = self.route.video or self.route.audio
+			local n = self:_routed()
 			if not n or self:_wanted_mode(n, self.route.video == nil, st) == "none" then
 				return "none" -- the box is not on the path, or the source is Do not sync
 			end
@@ -802,7 +1296,7 @@ function A:wanted()
 		end
 		return "unknown" -- no state yet, or a kind that is not known
 	end
-	local n = self.route.video or self.route.audio
+	local n = self:_routed()
 	if not n then
 		return "none"
 	end
@@ -812,12 +1306,81 @@ function A:wanted()
 	return "sync", "input" .. n
 end
 
--- "Resume Sync Now" (design 3.6): the sync start of Director's own route
--- again, as SET_INPUT or a room change would queue it, minus the
+-- The session of #602 8.2 and 8.4 (the header). Reads only.
+function A:_session_of(wiring)
+	local n = self:_routed()
+	local on_route = n and (self.pic_on == n and "watching" or "start") or nil
+	if wiring == "behind_receiver" then
+		local st = self:_room()
+		local kind = st and st.kind
+		if kind == "off" then
+			return "off", "off", "off"
+		elseif kind == "listen" then
+			if av.LISTEN_BEHIND_RECEIVER == "sync" and self:_wanted_mode(1, true, st) ~= "none" then
+				return "watching", "sync", "on"
+			end
+			if n then
+				return on_route, "no_sync", "on"
+			end
+			return "rest", "no_sync", "bypass"
+		elseif kind == "watch" then
+			if n then
+				local mode = self:_wanted_mode(n, self.route.video == nil, st)
+				return on_route, mode == "none" and "no_sync" or "sync", "on"
+			end
+			if self.heard then
+				return "rest", "no_sync", "bypass"
+			end
+			return "unknown", "unknown", "on" -- K14: after a restart Director has not routed yet
+		end
+		if n then
+			return on_route, "unknown", "unknown"
+		end
+		return "unknown", "unknown", "unknown"
+	end
+	if n then
+		local mode = self:_mode_for(n, self.route.video == nil, self:_model(), wiring)
+		return on_route, mode == "none" and "no_sync" or "sync", "on"
+	elseif self.is_off then
+		return "off", "off", "off"
+	elseif self.left then
+		return "rest", "no_sync", "bypass"
+	elseif self.heard then
+		return "rest", "unknown", "on" -- ON with no SET_INPUT yet
+	end
+	return "unknown", "unknown", "unknown"
+end
+
+function A:session()
+	local wiring = self:_wiring()
+	local out = { selected = self.chosen }
+	if wiring == "second_output" then
+		out.state, out.plan, out.room = "unknown", "unknown", "unknown" -- follow.lua's session
+		return out
+	end
+	out.state, out.plan, out.room = self:_session_of(wiring)
+	if self.chosen then
+		out.target, out.why = self.chosen, "selected"
+	else
+		out.target, out.why = self:_control4_input(wiring)
+	end
+	return out
+end
+
+function A:selected(n)
+	n = num.int(n, 1, av.INPUTS)
+	if n then
+		self.chosen = n
+	end
+end
+
+-- "Resume Sync Now" (design 3.6), and the seat's put-back when a move ended
+-- the sync (#602 8.2): the sync start of Director's own route again, on
+-- Control4's input, as SET_INPUT or a room change would queue it, minus the
 -- notification (the route does not change). It goes through the same queue
 -- as every start, so a take-over may serve it and the guard arms on
 -- landing. -> true, or false and why.
-function A:resume_now()
+function A:resume_now(done)
 	local wiring = self:_wiring()
 	if wiring == "second_output" then
 		return false, av.TEXT.RESUME.second_output
@@ -826,24 +1389,29 @@ function A:resume_now()
 	if kind ~= "sync" then
 		return false, av.TEXT.RESUME[kind]
 	end
-	local queued
-	if wiring == "behind_receiver" then
-		local st = self:_room()
-		if st.kind == "listen" then
-			queued = self:_listen_sync(self:_source_mode(1, true, st))
-		else
-			local n = self.route.video or self.route.audio
-			queued = self:_queue_mode(n, self:_source_mode(n, self.route.video == nil, st))
-		end
+	local on_end = type(done) == "function" and done or nil
+	local model = self:_model()
+	local st = wiring == "behind_receiver" and self:_room() or nil
+	if st and st.kind == "listen" then
+		self:_listen_sync(self:_source_mode(1, true, st), on_end)
 	else
-		local n = self.route.video or self.route.audio
-		local model = self:_model()
-		if type(model) ~= "table" or model.input ~= n then
-			self:_queue_input(n, nil) -- the box is on another input: select Director's
+		local n = self:_routed()
+		local t = self.chosen or n
+		local mode
+		if wiring == "behind_receiver" then
+			mode = self:_source_mode(n, self.route.video == nil, st)
+			if type(model) == "table" and model.input ~= nil and model.input ~= t then
+				self:_queue_input(t, nil) -- 8.1: the box is on another input
+			end
+		else
+			mode = self:_mode_for(n, self.route.video == nil, model, wiring)
+			if type(model) ~= "table" or model.input ~= t then
+				self:_queue_input(t, nil) -- the box is on another input: select Control4's
+			end
 		end
-		queued = self:_queue_mode(n, self:_mode_for(n, self.route.video == nil, model, wiring))
+		self:_queue_mode(t, mode, on_end)
 	end
-	if not queued then
+	if not self:_commit(false) then
 		return false, av.TEXT.RESUME.refused
 	end
 	self.log.info("av: Resume Sync Now: the route's sync starts again")
@@ -852,9 +1420,21 @@ end
 
 function A:reset()
 	self:_cancel_leave()
+	self:_drop(queue.CANCELLED)
 	self.route = {}
 	self.off_at = nil
 	self.memo = nil
+	self:_forget()
+end
+
+-- OnDriverDestroyed (the driver's loop calls each module's stop): no timer
+-- left, and a start waiting for its read is forgotten, its callbacks never
+-- called.
+function A:stop()
+	self:_cancel_leave()
+	if self.batch then
+		self.batch.done, self.batch = true, nil
+	end
 end
 
 function A:routes()
@@ -869,6 +1449,96 @@ function A:bound_inputs()
 		end
 	end
 	return out
+end
+
+-- The pre-flight's waiter (#602 5.2): the driver's deps.preflight ---------------------------
+
+local W = {}
+W.__index = W
+
+function av.waiter(deps)
+	deps = deps or {}
+	local w = setmetatable({}, W)
+	w.now = deps.now or function()
+		return C4:GetTime()
+	end
+	w.after = deps.after
+	w.soon = deps.soon
+	w.log = deps.log or require("common.log")
+	w.model, w.at = nil, nil
+	w.waiting = {}
+	w.timer = nil
+	w.stopped = false
+	return w
+end
+
+function W:_cancel()
+	if self.timer then
+		local t = self.timer
+		self.timer = nil
+		pcall(function() t:Cancel() end)
+	end
+end
+
+function W:_flush(model)
+	self:_cancel()
+	local list = self.waiting
+	self.waiting = {}
+	for _, go in ipairs(list) do
+		local ok, err = pcall(go, model)
+		if not ok then
+			self.log.warn("av: a start after the pre-flight failed: %s", tostring(err))
+		end
+	end
+end
+
+function W:wait(go)
+	if type(go) ~= "function" or self.stopped then
+		return
+	end
+	local now = self.now()
+	if self.at and now - self.at <= av.FRESH_MS then
+		local ok, err = pcall(go, self.model)
+		if not ok then
+			self.log.warn("av: a start after the pre-flight failed: %s", tostring(err))
+		end
+		return
+	end
+	self.waiting[#self.waiting + 1] = go
+	if self.timer then
+		return
+	end
+	if type(self.after) == "function" then
+		self.timer = self.after(av.PREFLIGHT_MAX_MS, function()
+			self.timer = nil
+			self:_flush(self.model)
+		end)
+	end
+	if type(self.soon) == "function" then
+		local ok, err = pcall(self.soon, "preflight")
+		if not ok then
+			self.log.warn("av: the pre-flight's read could not be asked: %s", tostring(err))
+		end
+	end
+	if not self.timer and type(self.after) ~= "function" then
+		self:_flush(self.model) -- no clock to wait on: the last read
+	end
+end
+
+function W:observe(model)
+	if type(model) ~= "table" or self.stopped then
+		return
+	end
+	self.model, self.at = model, self.now()
+	if #self.waiting > 0 then
+		self:_flush(model)
+	end
+end
+
+function W:stop()
+	self.stopped = true
+	self:_cancel()
+	self.waiting = {}
 end
 
 return av

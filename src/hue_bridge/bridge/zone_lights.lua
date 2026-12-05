@@ -52,6 +52,24 @@
 -- while all stream, the group shows what Hue reports, as a light does (T2:
 -- Hue keeps reporting the state from before the stream).
 -- streaming_changed(rids) re-sends the state when lamps start or stop.
+--
+-- The put-back's part (#602, docs/syncbox-awake-design.md PB2, PB11, PB12,
+-- rewritten 2026-12-05: the state from before the sync wins). A command to a
+-- zone light whose lamps all stream is refused here too, as the light driver
+-- refuses it (set, dim: no grouped_light PUT, the device answered with the
+-- state the bridge knows, send_state "streaming"): the light driver passes a
+-- refused HUE_SET on to the bridge for R8's late window, so the bridge must
+-- not send it. Every group command, refused or sent, is noted for each member
+-- lamp (the entertainment module's asked(light_rid, word, how): the light
+-- fields of a set, nothing of a hold; how "group" when it went to Hue,
+-- "refused" when it did not): for a lamp no sync holds a sent one is on its
+-- way to it (PB2 (b)), for one that syncs a late command (PB11; a sent one's
+-- echo may still reach its view, PB13), for one that left the sync a word
+-- given after it (PB13). A zone or room light with only
+-- some lamps streaming sends as before (stage 1 §5.1): its other lamps obey,
+-- and its streaming lamps' views take it and are overridden at the end (PB6).
+-- HUE_STATE carries no `stream_keeps` (the last word's field of 2026-12-04 is
+-- withdrawn).
 
 local num = require("common.num")
 local hue_model = require("bridge.hue_model")
@@ -156,7 +174,9 @@ zone_lights.REFRESH_CLEARS = { "id_v1" }
 --                            (docs/keypad-design.md); `level` (number or nil) is the device's estimate sent
 --                            with a stop, for the queue's fallback should the bridge refuse it; true when queued
 --   entertainment            the bridge.entertainment instance, or a function returning it (optional): its
---                            stream_label(light_rid) names who streams (#514); STREAM_LABEL without it
+--                            stream_label(light_rid) names who streams (#514); STREAM_LABEL without it;
+--                            since #602 its asked(light_rid, word) hears every group command for each
+--                            member lamp (PB2 (b), PB11, PB13)
 function zone_lights.new(ctx)
 	ctx = ctx or {}
 	assert(type(ctx.http) == "function", "zone_lights.new: ctx.http is required")
@@ -511,12 +531,17 @@ local function stream_signature(lamps, streaming_lamps, stream_label)
 	return tostring(lamps) .. ":" .. tostring(streaming_lamps) .. ":" .. tostring(stream_label or "")
 end
 
+-- Every lamp of the group streams (the zone light reads `streaming` "true").
+local function all_stream(view)
+	return view.lamps > 0 and view.streaming == view.lamps
+end
+
 -- HUE_STATE's streaming fields for a stream_view: lamps, streaming_lamps,
 -- and streaming "true" with stream_label while every lamp streams, else
 -- streaming "false". The second value is their signature (stream_signature).
 local function stream_fields(view)
 	local fields = { lamps = tostring(view.lamps), streaming_lamps = tostring(view.streaming), streaming = "false" }
-	if view.lamps > 0 and view.streaming == view.lamps then
+	if all_stream(view) then
 		fields.streaming = "true"
 		fields.stream_label = view.label or zone_lights.STREAM_LABEL
 	end
@@ -1397,6 +1422,39 @@ function zone_lights:entry_for_command(params, what)
 	return rid, entry, grouped
 end
 
+-- #602 (PB2 (b), PB11, PB13): a group command for registered group `rid`
+-- told to the entertainment module for each member lamp, `word` the light
+-- fields of a set (no rate, urgent or group) or nil for a hold, `how`
+-- "group" when it went to Hue (its echo may reach a streaming lamp's view)
+-- or "refused" when it did not; each call pcall-wrapped (logged). Nothing
+-- without the module or its asked.
+function zone_lights:ask_lamps(rid, word, how)
+	local e = self:entertainment()
+	if not e or type(e.asked) ~= "function" then
+		return
+	end
+	local group = self:group_of(rid)
+	for _, light_rid in ipairs(group and self:member_lights(group) or {}) do
+		local ok, err = pcall(e.asked, e, light_rid, word, how)
+		if not ok then
+			self.ctx.log.warn("zone_lights: entertainment asked failed: %s", tostring(err))
+		end
+	end
+end
+
+-- #602 (PB12): every lamp of registered group `rid` streams, so a command to
+-- it is refused (logged; the device answered with the state the bridge
+-- knows). True when it was.
+function zone_lights:refused_streaming(rid, entry, what)
+	if not all_stream(self:stream_view(rid)) then
+		return false
+	end
+	self.ctx.log.info("zone_lights: %s %s (device %d): its lamps sync with the TV; not sent", what,
+		self:entry_label(rid, entry), entry.device_id)
+	self:send_state(rid, "streaming")
+	return true
+end
+
 -- HUE_SET { rid, on?, brightness?, x?, y?, mirek?, rate?, urgent? } (strings):
 -- the absolute body of Decision 5 on the group's grouped_light through
 -- ctx.group_set (coalesced per group by the driver's group queue, which
@@ -1443,11 +1501,18 @@ function zone_lights:set(params)
 			tostring(fields.brightness), tostring(fields.x), tostring(fields.y), tostring(fields.mirek),
 			tostring(fields.rate), fields.urgent and " urgent" or "")
 	end
+	-- #602 (PB11, PB12, PB2 (b)): the light fields of the command, for each lamp.
+	local word = { on = fields.on, brightness = fields.brightness, x = fields.x, y = fields.y, mirek = fields.mirek }
+	if self:refused_streaming(rid, entry, "HUE_SET") then
+		self:ask_lamps(rid, word, "refused")
+		return true
+	end
 	if self.ctx.group_set(grouped, fields) ~= true then
 		self.ctx.log.warn("zone_lights: HUE_SET for %s (device %d): nothing queued", self:entry_label(rid, entry),
 			entry.device_id)
 		return false
 	end
+	self:ask_lamps(rid, word, "group")
 	return true
 end
 
@@ -1473,6 +1538,10 @@ function zone_lights:dim(params)
 			self:entry_label(rid, entry), entry.device_id, util.echo(direction, util.LOG_MAX))
 		return false
 	end
+	-- #602 (PB12): a hold on a zone light whose lamps all stream is refused.
+	if self:refused_streaming(rid, entry, "HUE_DIM") then
+		return true
+	end
 	local body, level
 	if direction == "stop" then
 		body = { dimming_delta = { action = "stop" } }
@@ -1490,6 +1559,7 @@ function zone_lights:dim(params)
 			entry.device_id)
 		return false
 	end
+	self:ask_lamps(rid, nil, "group")  -- #602: a hold is noted for PB13, its end not carried (PB11)
 	return true
 end
 

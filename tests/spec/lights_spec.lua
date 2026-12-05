@@ -1326,6 +1326,22 @@ describe("bridge.lights", function()
 			assert.equal(0, #c4.sent)
 		end)
 
+		-- #602 (docs/syncbox-awake-design.md PB3, N2): the put-back reads a
+		-- gradient's points and an effect from the model; HUE_STATE never carries them.
+		it("models a light's effect and gradient for the put-back, and tells the device nothing of them", function()
+			assert.equal("no_effect", L.models[F.rids.living].effect, "from the fixture's effects.status")
+			assert.equal(0, L:on_container({ type = "update", data = { { id = F.rids.kitchen, type = "light",
+				effects = { status = "candle" }, gradient = { points = { { color = { xy = { x = 0.2, y = 0.3 } } } },
+					mode = "interpolated_palette" } } } }))
+			assert.equal(0, #c4.sent)
+			local model = L.models[F.rids.kitchen]
+			assert.same({ "candle", { { x = 0.2, y = 0.3 } }, "interpolated_palette" },
+				{ model.effect, model.gradient, model.gradient_mode })
+			assert.equal(1, L:on_container({ type = "update", data = { { id = F.rids.kitchen, type = "light",
+				dimming = { brightness = 33 }, effects = { status = "no_effect" } } } }))
+			assert.same({ rid = F.rids.kitchen, brightness = "33", reason = "event" }, c4.sent[1].params)
+		end)
+
 		it("fans a zigbee_connectivity event out to the device's lights as online", function()
 			assert.equal(1, L:on_container(container(F.events.connectivity)))
 			assert.equal(ID.garage, c4.sent[1].id)

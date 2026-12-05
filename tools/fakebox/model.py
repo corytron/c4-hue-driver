@@ -3,7 +3,8 @@
 The box is the GET /api/v1 document of docs/syncbox-api-research.md (R1) §2.4 (device, execution, hdmi,
 behavior, hue, ir, registrations, presets), starting from a fixture of tests/fixtures/hue_syncbox.json
 (generated from tests/fixtures/hue_syncbox.lua, so the Lua fake and this one start from the same
-bodies). The rules are those of docs/syncbox-behaviour.md (SB1 to SB129), cited as SB<n> in each docstring with R1's
+bodies). The rules are those of docs/syncbox-behaviour.md (SB1 to SB140; SB130 to SB140 are the house box's stuck
+input, the cure, the re-seat and the button of #602), cited as SB<n> in each docstring with R1's
 section where R1 shows the fact; SB<n> marks which are [assumed] and the house check that settles
 each. Field names only: nothing here is copied from Signify's reference or from a library.
 
@@ -32,14 +33,26 @@ API
   box.options                             the quirks the rules leave open, by name (OPTIONS):
                                           output_loss_ends_sync (SB124), start_without_link and
                                           never_linked_syncs (SB125), relink_auto_sync (SB127), hold_ms
-                                          and hold_state (SB128), no_signal (SB78, Q7)
+                                          and hold_state (SB128), no_signal (SB78, Q7, SB130); and those of
+                                          #602, each off by default: stuck_input (SB132: after a sleep
+                                          while awake on input A, another input B reads plugged with
+                                          SB130's values while the box syncs, until B shows a picture or is
+                                          healed; a sleep while awake on B cures it, SB138), reseat_heals
+                                          (SB133: whether another input and back heals B; only after
+                                          RESEAT_SETTLE_MS stuck), reset_behavior (AC66: a firmware event
+                                          puts the fixtures' behavior_defaults back), link_lag_ms (SB131: a
+                                          new picture's input reads plugged that long before linked, but a
+                                          switch back to one that showed a picture since the wake, SB134)
+                                          and wake_auto_sync (SB139: WAKE_AUTO_SYNC_MS after a wake, a box
+                                          still in passthrough on a linked input with linkAutoSync 1 syncs)
   auth(token) -> headers                  {"Authorization": "Bearer <token>"}
 
 Clocks (docs/syncbox-behaviour.md §12): milliseconds. ManualClock moves only on the "advance" event
 (the tests' and the scenarios'); ScaledClock is wall time times --time-scale plus whatever "advance"
 adds (the server's). Only the pairing window (SB82), the restart (SB120), a resync's return and a start with no
-link ending (SB123, SB125), the held area (SB128) and the times written by SB49 and SB88 read
-it; idle time passes only through the "idle" event (SB77).
+link ending (SB123, SB125), the held area (SB128), a wake's auto-sync (SB139), a link's lag (SB131), how long a
+box sat stuck on an input (SB133) and the times written by SB49 and SB88 read it; idle time passes only through
+the "idle" event (SB77).
 
 Events (contract §4; arguments by name):
   button [window]                 the link button held: one registration within 5 s (SB82); window in s
@@ -67,6 +80,14 @@ Events (contract §4; arguments by name):
                                   (the sync it ended starts again, as SB73) or flag (SB73 and SB127)
   app_stop [registration]         another registration's PUT ends a sync, the link steady, and moves
                                   its lastUsed (SB126); by default the lowest id that is not c4-hue's
+  app_power state [registration]  another registration's power (AF8, #602): off puts the box in
+                                  powersave (SB35), on wakes it (SB34); its lastUsed moves (SB88)
+  app_behavior body [registration]  another registration's PUT /behavior (AC65, #602: the Hue Sync
+                                  app turns a setting back on), checked as the request is (SB60-SB62;
+                                  a refusal is a ValueError and changes nothing); its lastUsed moves
+  button_press                    a short press of the box's button selects the next input, keeping
+                                  the mode (SB136); ignored in powersave (AM11), while the box
+                                  restarts and on a one-input box
   option name value               sets one of the box's options (above)
 An input the model lacks makes cec_active_source, hotplug and signal do nothing (SB70).
 """
@@ -129,6 +150,10 @@ REVERT_MS = 2000  # SB125: how long a start with no link reads true
 APP_NAME = "c4-hue"  # the drivers' registrations (app_stop never picks them)
 OTHER_APP = "other-app"  # SB92: the owner of another app's stream
 HISTORY_MAX = 1000
+# SB133 [fake]: a re-seat heals only a box stuck on the input this long (AM5's 2 s never healed, AM20's 10 s
+# did; no rule was found on the house, AF19).
+RESEAT_SETTLE_MS = 5000
+WAKE_AUTO_SYNC_MS = 13000  # SB139: the house box synced by itself 13.0 s after a wake (AF16)
 
 # The quirks of the world (module docstring): name -> (default, check). The Lua fake has the same names.
 OPTIONS = {
@@ -139,7 +164,14 @@ OPTIONS = {
     "hold_ms": (0, lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0),
     "hold_state": ("busy", lambda v: v in ("busy", "connected")),
     "no_signal": ("empty", lambda v: v in ("empty", "zeros")),
+    # #602 (docs/syncbox-awake-design.md; SB130 to SB140)
+    "stuck_input": (False, lambda v: isinstance(v, bool)),
+    "reseat_heals": (True, lambda v: isinstance(v, bool)),
+    "reset_behavior": (False, lambda v: isinstance(v, bool)),
+    "link_lag_ms": (0, lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0),
+    "wake_auto_sync": (False, lambda v: isinstance(v, bool)),
 }
+SIGNAL_OPTIONS = ("no_signal", "stuck_input")  # the options whose change the seat's look follows at once
 
 # PUT /execution's keys (R1 §2.6, SB30-SB51) and how each value is checked.
 EXECUTION_KEYS = {
@@ -334,6 +366,8 @@ class Box:
         self._timed = []  # what falls due on the clock: a resync's return, a start with no link ending
         self._lost = set()  # the ports whose link was lost (SB125)
         self._stale = None  # the area held after a stop (SB128)
+        self._fixtures = fixtures  # behavior_defaults for reset_behavior (AC66); loaded when needed if None
+        self._seat = self._new_seat()
 
     # -- reading ------------------------------------------------------------------------------------
 
@@ -353,13 +387,20 @@ class Box:
         """SB129: wired on a receiver's second output, the box's own output has nothing on it."""
         return (self._doc.get("behavior") or {}).get("soloMode") == 1
 
-    def _read_status(self, port):
-        """SB72: in powersave a linked port reads plugged; SB129: the output of a solo box reads unplugged."""
+    def _read_status(self, port, view=False):
+        """SB72: in powersave a linked port reads plugged, and so does a stuck selected input (SB132); SB129: the
+        output of a solo box reads unplugged. `view`: what a read shows, a new picture's link held back for
+        link_lag_ms too (SB131); the rules see the link as it is."""
         status = ((self._doc.get("hdmi") or {}).get(port) or {}).get("status")
         if port == "output" and status is not None and self._solo():
             return "unplugged"
-        if status == "linked" and (self._doc.get("execution") or {}).get("mode") == "powersave":
-            return "plugged"
+        if status == "linked":
+            execution = self._doc.get("execution") or {}
+            if execution.get("mode") == "powersave" or (port == execution.get("hdmiSource") and self._stuck(port)):
+                return "plugged"
+            lag = self._seat["lag"] if view else None
+            if lag is not None and lag["input"] == port and self._now() < lag["due"]:
+                return "plugged"
         return status
 
     def _view(self):
@@ -370,16 +411,157 @@ class Box:
         hdmi = view.get("hdmi")
         if isinstance(hdmi, dict):
             for port in self._ports():
-                hdmi[port]["status"] = self._read_status(port)
-            linked = self._read_status((view.get("execution") or {}).get("hdmiSource")) == "linked"
+                hdmi[port]["status"] = self._read_status(port, view=True)
+            picture, dark = self._picture(), self._dark()
             if "contentSpecs" in hdmi:
-                none = NO_SIGNAL_ZEROS if self.options["no_signal"] == "zeros" else ""  # SB78, Q7
-                hdmi["contentSpecs"] = (self._specs or DEFAULT_SPECS) if linked else none
-            flags = self._spec_flags if self._specs else (True, True)
-            for key, flag in zip(("videoSyncSupported", "audioSyncSupported"), flags, strict=True):
-                if key in hdmi:
-                    hdmi[key] = bool(flag) if linked else False
+                none = NO_SIGNAL_ZEROS if dark or self.options["no_signal"] == "zeros" else ""  # SB78, Q7, SB130
+                hdmi["contentSpecs"] = (self._specs or DEFAULT_SPECS) if picture else none
+            video, audio = self._spec_flags if self._specs else (True, True)
+            if "videoSyncSupported" in hdmi:
+                hdmi["videoSyncSupported"] = bool(video) if picture else False
+            if "audioSyncSupported" in hdmi:
+                hdmi["audioSyncSupported"] = bool(audio) if picture or dark else False  # AF4: may still read true
         return view
+
+    # -- the seat (#602: SB131 to SB135, SB138, SB139) -----------------------------------------------
+
+    def _new_seat(self):
+        """What the box keeps of its last sleep and wake: slept_on (the input it was awake on when it last went to
+        sleep; a box that starts asleep, its selected input; None before any sleep, when nothing is stuck), fine
+        (the inputs that showed a picture, or were healed, since the wake), pictured (those that showed a
+        picture), showing (the input showing a picture at the last look), on_since (when the box woke or last
+        changed input awake), away (the stuck input it last left and how long it sat stuck there), lag (a new
+        picture's link, held back until due), wake (the count of wakes), synced (whether it synced since)."""
+        execution = self._doc.get("execution") or {}
+        source = execution.get("hdmiSource")
+        seat = {
+            "slept_on": source if execution.get("mode") == "powersave" and source in self._inputs() else None,
+            "fine": set(),
+            "pictured": set(),
+            "showing": None,
+            "on_since": self._now(),
+            "away": None,
+            "lag": None,
+            "wake": 0,
+            "synced": False,
+        }
+        self._seat = seat
+        if self._picture():
+            seat["showing"] = source
+            seat["fine"].add(source)
+            seat["pictured"].add(source)
+        return seat
+
+    def _stuck(self, port):
+        """SB132: the option on, the box awake after a sleep the fake saw, and the input neither the one it slept
+        on nor fine since the wake."""
+        seat = getattr(self, "_seat", None)
+        return (
+            self.options.get("stuck_input") is True
+            and seat is not None
+            and seat["slept_on"] is not None
+            and port is not None
+            and self._mode() != "powersave"
+            and port != seat["slept_on"]
+            and port not in seat["fine"]
+        )
+
+    def _picture(self):
+        """SB78: the selected input shows a picture: the box awake, its source linked, the input not stuck."""
+        execution = self._doc.get("execution") or {}
+        source = execution.get("hdmiSource")
+        port = (self._doc.get("hdmi") or {}).get(source)
+        return (
+            isinstance(port, dict)
+            and execution.get("mode") != "powersave"
+            and port.get("status") == "linked"
+            and not self._stuck(source)
+        )
+
+    def _dark(self):
+        """SB130, SB132: the selected input is stuck while its source plays: zeros, no video flag."""
+        execution = self._doc.get("execution") or {}
+        source = execution.get("hdmiSource")
+        port = (self._doc.get("hdmi") or {}).get(source)
+        return (
+            isinstance(port, dict)
+            and port.get("status") == "linked"
+            and execution.get("mode") != "powersave"
+            and self._stuck(source)
+        )
+
+    def _seat_mode(self, was, mode):
+        """A mode change: a sleep from an awake mode records the input the box was awake on (SB135, SB138; an
+        input switched to while asleep never counts, SB140); a wake starts a new seat and, under
+        wake_auto_sync, the clock of SB139's auto-sync."""
+        seat = self._seat
+        source = (self._doc.get("execution") or {}).get("hdmiSource")
+        if mode == "powersave" and was != "powersave":
+            if source in self._inputs():
+                seat["slept_on"] = source
+            seat["away"] = seat["lag"] = None
+        elif was == "powersave" and mode != "powersave":
+            seat["fine"], seat["pictured"], seat["away"], seat["lag"] = set(), set(), None, None
+            seat["on_since"] = self._now()
+            seat["wake"] += 1
+            seat["synced"] = False
+            if self.options["wake_auto_sync"]:
+                self._timed.append(
+                    {"kind": "wake_sync", "due": self._now() + WAKE_AUTO_SYNC_MS, "wake": seat["wake"], "input": source}
+                )
+        if mode in SYNC_MODES:
+            seat["synced"] = True
+
+    def _seat_switch(self, old, new):
+        """SB133: leaving a stuck input awake notes how long the box sat stuck there (unless the box is already
+        away from another one: the inputs it passes through on the way back are no re-seat of their own); coming
+        back to it heals it when reseat_heals is on and that was RESEAT_SETTLE_MS or more. An asleep box notes
+        nothing (SB140)."""
+        if self._mode() == "powersave":
+            return
+        seat, now = self._seat, self._now()
+        if old is not None and self._stuck(old) and (seat["away"] is None or seat["away"]["input"] == old):
+            seat["away"] = {"input": old, "stuck_ms": now - seat["on_since"]}
+        away = seat["away"]
+        if away is not None and away["input"] == new:
+            if self.options["reseat_heals"] and away["stuck_ms"] >= RESEAT_SETTLE_MS:
+                seat["fine"].add(new)
+                self._note("hdmi", "%s re-seated: a picture again" % new)
+            seat["away"] = None
+        seat["on_since"] = now
+
+    def _look(self, switched=False):
+        """After every change that can start or end a picture: an input that starts to show one is fine and
+        pictured from then on; its link reads plugged for link_lag_ms first (SB131), unless an input change
+        brought the box back to one that showed a picture since the wake (SB134)."""
+        if not isinstance(self._doc.get("hdmi"), dict):
+            return
+        seat = self._seat
+        showing = (self._doc.get("execution") or {}).get("hdmiSource") if self._picture() else None
+        if showing is not None and seat["showing"] != showing:
+            lag = self.options["link_lag_ms"]
+            if lag > 0 and not (switched and showing in seat["pictured"]):
+                seat["lag"] = {"input": showing, "due": self._now() + lag}
+            else:
+                seat["lag"] = None
+            seat["fine"].add(showing)
+            seat["pictured"].add(showing)
+        elif showing is None:
+            seat["lag"] = None
+        seat["showing"] = showing
+
+    def _wake_sync(self, item):
+        """SB139: WAKE_AUTO_SYNC_MS after a wake, a box still awake in passthrough on the input it woke on, not
+        synced since, whose input links (with the output, SB73) and has linkAutoSync 1, syncs in the input's
+        lastSyncMode when the link takes a stream."""
+        seat = self._seat
+        execution = self._doc["execution"]
+        if item["wake"] != seat["wake"] or seat["synced"] or self._mode() != "passthrough":
+            return
+        if execution.get("hdmiSource") != item["input"] or not self._both_linked() or not self._link_ok():
+            return
+        if ((self._doc.get("behavior") or {}).get(item["input"]) or {}).get("linkAutoSync") == 1:
+            self._sync(self._resume_mode(), "linkAutoSync after the wake")
 
     def get(self, path):
         """The value at a dotted path of state() ("execution.mode"); KeyError when absent."""
@@ -605,11 +787,12 @@ class Box:
             len(self.history),
             list(self._timed),
             copy.deepcopy(self._stale),
+            copy.deepcopy(self._seat),
         )
         try:
             apply()
         except BoxError:
-            self._doc, self._regs, self._specs, n, timed, self._stale = saved
+            self._doc, self._regs, self._specs, n, timed, self._stale, self._seat = saved
             self._timed[:] = timed
             del self.history[n:]
             raise
@@ -942,6 +1125,7 @@ class Box:
         elif port.get("status") == "linked":
             self._lost.add(name)
         port["status"] = status
+        self._look()
 
     def _request_sync(self, mode, why):
         """SB125: a start asked for by a request, with no link on the selected input: ignored (the box wakes,
@@ -963,7 +1147,8 @@ class Box:
         """SB3-SB6, SB31: syncing in `mode`, waking the box; lastSyncMode (box and input) follow, and in
         bridge mode the link streams to the hueTarget area."""
         execution = self._doc["execution"]
-        changed = execution.get("mode") != mode
+        was = execution.get("mode")
+        changed = was != mode
         execution["mode"] = mode
         execution["syncActive"] = True
         if "hdmiActive" in execution:
@@ -972,6 +1157,8 @@ class Box:
         port = (self._doc.get("hdmi") or {}).get(execution.get("hdmiSource"))
         if isinstance(port, dict):
             port["lastSyncMode"] = mode
+        self._seat_mode(was, mode)
+        self._look()
         self._stream(True)
         if changed:
             self._note("execution", "syncing %s (%s)" % (mode, why))
@@ -981,29 +1168,35 @@ class Box:
         if not self._syncing():
             return
         execution = self._doc["execution"]
+        was = execution.get("mode")
         execution["mode"] = "passthrough"
         execution["syncActive"] = False
         if "hdmiActive" in execution:
             execution["hdmiActive"] = True
+        self._seat_mode(was, "passthrough")
+        self._look()
         self._stream(False)
         self._note("execution", "passthrough (%s)" % why)
 
     def _powersave(self, why):
-        """SB4, SB35: powersave from any mode, ending a sync."""
+        """SB4, SB35: powersave from any mode, ending a sync; the seat notes the input the box slept on (SB135)."""
         if self._mode() == "powersave":
             return
         execution = self._doc["execution"]
+        was = execution.get("mode")
         was_syncing = self._syncing()
         execution["mode"] = "powersave"
         execution["syncActive"] = False
         if "hdmiActive" in execution:
             execution["hdmiActive"] = False
+        self._seat_mode(was, "powersave")
+        self._look()
         if was_syncing:
             self._stream(False)
         self._note("execution", "powersave (%s)" % why)
 
     def _wake(self, why):
-        """SB34: powersave to passthrough; any other mode is kept."""
+        """SB34: powersave to passthrough; any other mode is kept. A wake starts a new seat (SB132, SB139)."""
         if self._mode() != "powersave":
             return
         execution = self._doc["execution"]
@@ -1011,6 +1204,8 @@ class Box:
         execution["syncActive"] = False
         if "hdmiActive" in execution:
             execution["hdmiActive"] = True
+        self._seat_mode("powersave", "passthrough")
+        self._look()
         self._note("execution", "passthrough: woken (%s)" % why)
 
     def _stream(self, on, area=None):
@@ -1059,9 +1254,11 @@ class Box:
         execution = self._doc["execution"]
         if execution.get("hdmiSource") == port:
             return
+        self._seat_switch(execution.get("hdmiSource"), port)
         execution["hdmiSource"] = port
         if self._syncing():
             self._doc["hdmi"][port]["lastSyncMode"] = self._mode()
+        self._look(switched=True)
         self._note("execution", "input %s (%s)" % (port, why))
 
     def _area_key(self, value):
@@ -1270,6 +1467,7 @@ class Box:
         hdmi_port = self._doc["hdmi"][port]
         if hdmi_port.get("status") not in ("plugged", "linked"):
             hdmi_port["status"] = "plugged"
+            self._look()
         behavior = self._doc.get("behavior") or {}
         if behavior.get("hpdInputSwitch") == 1 or (behavior.get(port) or {}).get("hpdInputPortSwitch") == 1:
             self._switch(port, "hot-plug")
@@ -1370,8 +1568,28 @@ class Box:
         if api_level is not None:
             device["apiLevel"] = int(api_level)
             self._upgrade(old, int(api_level))
+        if self.options["reset_behavior"]:
+            self._reset_behavior()
         self._note("device", "firmware %s installed" % version)
         self._restart("firmware update")
+
+    def _reset_behavior(self):
+        """AC66 (#602): the option reset_behavior puts the box's own automations back to the fixtures'
+        behavior_defaults at a firmware update, each only where the box has the key; the wiring and picture
+        settings are kept."""
+        behavior = self._doc.get("behavior")
+        defaults = (self._fixtures or load_fixtures()).get("behavior_defaults") or {}
+        if not isinstance(behavior, dict):
+            return
+        for key, value in (defaults.get("box") or {}).items():
+            if key in behavior and not isinstance(behavior[key], dict):
+                behavior[key] = value
+        for key, flags in behavior.items():
+            if re.fullmatch(r"input\d+", key) and isinstance(flags, dict):
+                for name, value in (defaults.get("input") or {}).items():
+                    if name in flags:
+                        flags[name] = value
+        self._note("behavior", "the firmware update put the box's own automations back on")
 
     def _upgrade(self, old, new):
         """SB122: level 10 adds hue.groupId (= hueTarget), each input's hpdInputPortSwitch 0,
@@ -1504,23 +1722,76 @@ class Box:
         Sync app's "1" in the fixtures); ValueError when there is none. Ignored while the box restarts."""
         if self._down_until is not None:
             return
+        reg_id = self._app_registration(registration)
+        self._regs[reg_id]["lastUsed"] = self._stamp()
+        self._stop_sync("an app stopped it")
+        self._note("registrations", "registration %s stopped the sync" % reg_id)
+
+    def _app_registration(self, registration=None):
+        """The registration an app event names, or the lowest-numbered one that is not the drivers' (the Hue Sync
+        app's "1" in the fixtures); ValueError when there is none."""
         if registration is not None:
             reg_id = str(registration)
             if reg_id not in self._regs:
                 raise ValueError("no registration %s" % reg_id)
-        else:
-            others = [k for k, r in self._regs.items() if r.get("appName") != APP_NAME and k.isdigit()]
-            if not others:
-                raise ValueError("no registration besides the drivers'")
-            reg_id = min(others, key=int)
+            return reg_id
+        others = [k for k, r in self._regs.items() if r.get("appName") != APP_NAME and k.isdigit()]
+        if not others:
+            raise ValueError("no registration besides the drivers'")
+        return min(others, key=int)
+
+    def _ev_app_power(self, state, registration=None):
+        """AF8 (#602): another registration's power, as the Hue Sync app's or the Hue app's switch sends it: off
+        puts the box in powersave (SB35), on wakes it to passthrough (SB34; a request, so no auto-sync at once);
+        its lastUsed moves (SB88). Ignored while the box restarts."""
+        if state not in ("off", "on"):
+            raise ValueError("state is off or on")
+        if self._down_until is not None:
+            return
+        reg_id = self._app_registration(registration)
         self._regs[reg_id]["lastUsed"] = self._stamp()
-        self._stop_sync("an app stopped it")
-        self._note("registrations", "registration %s stopped the sync" % reg_id)
+        if state == "off":
+            self._powersave("registration %s turned it off" % reg_id)
+        else:
+            self._wake("registration %s turned it on" % reg_id)
+
+    def _ev_app_behavior(self, body, registration=None):
+        """AC65 (#602): another registration's PUT /behavior (the Hue Sync app turns a setting back on), checked
+        whole as the request is (SB60-SB62, SB20): a refusal is a ValueError and changes nothing. Its lastUsed
+        moves (SB88). Ignored while the box restarts."""
+        if not isinstance(body, dict) or not body:
+            raise ValueError("body is a behavior object")
+        if not isinstance(self._doc.get("behavior"), dict):
+            raise ValueError("this box has no behavior resource")
+        if self._down_until is not None:
+            return
+        reg_id = self._app_registration(registration)
+        try:
+            self._atomic(lambda: self._put_behavior(copy.deepcopy(body)))
+        except BoxError as error:
+            raise ValueError("the box refuses the body: code %s" % error.body["code"]) from None
+        self._regs[reg_id]["lastUsed"] = self._stamp()
+
+    def _ev_button_press(self):
+        """SB136 (#602): a short press of the box's button selects the next input in the model's order, wrapping
+        round, keeping the mode (SB39), then auto-sync as a switch by itself (SB73). Ignored in powersave (AM11
+        asks what a box does), while the box restarts and on a one-input box."""
+        if self._down_until is not None or self._mode() == "powersave" or not isinstance(self._doc.get("hdmi"), dict):
+            return
+        current = self._doc["execution"].get("hdmiSource")
+        nxt = self._cycle(self._inputs(), current, "next")
+        if nxt == current:
+            return
+        before = self._snapshot()
+        self._select(nxt, "the box's button")
+        self._autosync(before)
 
     def _ev_option(self, name, value):
         """Sets one of the box's options (OPTIONS): the answers the probe of docs/syncbox-resync-design.md
         §13 will give, so each world is testable."""
         self._set_option(name, value)
+        if name in SIGNAL_OPTIONS:
+            self._look()
 
     def _set_option(self, name, value):
         if name not in OPTIONS:
@@ -1545,6 +1816,8 @@ class Box:
         elif item["kind"] == "revert":
             if self._mode() == item["mode"] and not self._input_linked():
                 self._stop_sync("a start with no link ended")  # SB125
+        elif item["kind"] == "wake_sync":
+            self._wake_sync(item)  # SB139
 
     def _relink(self, item):
         """The end of a resync (SB123): the ports still pending read linked again, the new signal shows

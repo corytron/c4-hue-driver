@@ -150,7 +150,8 @@ interface.
   stops, and the bridge names it on the lights that sync. It does not
   control the box yet.
 - **Later 2.0 betas**, as planned: Control4's routing switches the box's
-  inputs, wakes it and puts it to power save with the room; each source
+  inputs and starts and stops its sync with the room, the box resting awake
+  rather than in power save (#602); each source
   syncs in its own mode (video, game or music) at an intensity and
   brightness that follow the time of day; programming commands, events and
   variables; and four buttons for a room's Watch menu.

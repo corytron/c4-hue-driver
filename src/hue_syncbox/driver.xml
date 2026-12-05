@@ -169,9 +169,10 @@
 				<readonly>false</readonly>
 				<tooltip>The Hue entertainment area this box syncs to, from the box's own list; pick one, then click Set</tooltip>
 			</property>
-			<!-- Stage 4 (§1.4, design 5.4, O4, O18): what the box does by itself, and
-			     Attention while Control4 routes through the box and the box
-			     switches inputs by itself; Sync Box Settings turns it off. -->
+			<!-- Stage 4 (§1.4, design 5.4, O4, O18): what the box does by itself.
+			     Since #602 (docs/syncbox-awake-design.md 4.9) the driver keeps the
+			     box's own automations off by itself: "Kept off by Control4", and
+			     any key the box refuses. -->
 			<property>
 				<name>Input Switching</name>
 				<default></default>
@@ -380,37 +381,18 @@
 				<readonly>false</readonly>
 				<tooltip>The sync brightness during the Night, in %: 100 leaves the picture's brightness as it is</tooltip>
 			</property>
-			<!-- Contracts C1.4, O6: what Room Off (OFF) and a source that no longer
-			     passes the box (DISCONNECT_OUTPUT, or the followed room choosing
-			     one) do to the box. -->
-			<property>
-				<name>At Room Off</name>
-				<type>LIST</type>
-				<items>
-					<item>Power save</item>
-					<item>Stop syncing and keep the picture</item>
-				</items>
-				<default>Power save</default>
-				<readonly>false</readonly>
-				<tooltip>What the box does when the room turns off</tooltip>
-			</property>
-			<property>
-				<name>When The Source Leaves The Box</name>
-				<type>LIST</type>
-				<items>
-					<item>Stop syncing and keep the picture</item>
-					<item>Power save</item>
-				</items>
-				<default>Stop syncing and keep the picture</default>
-				<readonly>false</readonly>
-				<tooltip>What the box does when the room stays on but watches a source that does not pass the box</tooltip>
-			</property>
+			<!-- #602 (docs/syncbox-awake-design.md 3.2): At Room Off and When The
+			     Source Leaves The Box are gone. The box rests awake: Room Off and a
+			     source that leaves the box stop syncing and keep the picture.
+			     Properties may be removed in a driver update [verified: FUND
+			     14_updating_released_drivers/_2-DRIVERUPDATECONSIDERATIONS.md]. -->
 			<!-- 2.0 beta 5 (#586, docs/syncbox-resync-design.md 8; contracts C1.4):
 			     the Resume Guard's policy. The default resumes only a stop the box's
 			     own readings show was an HDMI change; the second also resumes a stop
-			     with no such sign once; Leave it is the behaviour before #586. A
-			     LIST item never changes meaning once released [verified: FUND
-			     14_updating_released_drivers/_2]. -->
+			     with no such sign once; Leave it resumes nothing. Since #602 (N5:
+			     the box's own auto-sync is kept off) Leave it means an HDMI change
+			     ends the sync, and the help text says so. A LIST item never changes
+			     meaning once released [verified: FUND 14_updating_released_drivers/_2]. -->
 			<property>
 				<name>When Sync Ends By Itself</name>
 				<type>LIST</type>
@@ -421,7 +403,7 @@
 				</items>
 				<default>Resume after an HDMI change only</default>
 				<readonly>false</readonly>
-				<tooltip>What the driver does when the box stops syncing by itself, as an HDMI change makes it do (HDR or Dolby Vision, another frame rate, a screensaver, the receiver changing input)</tooltip>
+				<tooltip>What the driver does when the box stops syncing by itself, as an HDMI change makes it do (HDR or Dolby Vision, another frame rate, a screensaver, the receiver changing input). Leave it: such a change ends the sync and nothing starts it again, since the box's own auto-sync is kept off</tooltip>
 			</property>
 		</properties>
 		<!-- The actions of stage 2 (docs/hdmi-sync-stage2-design.md §5, contracts
@@ -468,13 +450,30 @@
 					</param>
 				</params>
 			</action>
+			<!-- #602 (docs/syncbox-awake-design.md 7.7, the owner's decision AD13 of
+			     2026-12-05): Fix Sync Picture runs the repair of a sync with no
+			     picture once, now: the input re-seat, then a short power save and
+			     wake on the wired input if there is still no picture. Composer sends
+			     it as LUA_ACTION with this <command> in ACTION [verified: FUND
+			     12.3_custom_select_implementation/_1-Overview.md], which the driver's
+			     dispatch unwraps to Fix_Sync_Picture, the key of the programming
+			     command of the same name below: one handler, one set of texts. An
+			     action's sort_order only orders Composer's Actions list (all or
+			     none, no two alike) [verified: FUND
+			     15_composerpro_interface_into_the_sdk/_6-ACTIONS.md], so the actions
+			     after it move down one. -->
+			<action>
+				<name>Fix Sync Picture</name>
+				<command>Fix Sync Picture</command>
+				<sort_order>3</sort_order>
+			</action>
 			<!-- Research §7.2: the sync mode of one source behind a receiver or on a
 			     second output; the sources are those found upstream of the box and
 			     those seen in the followed room. -->
 			<action>
 				<name>Set Source Sync Mode</name>
 				<command>Set Source Sync Mode</command>
-				<sort_order>3</sort_order>
+				<sort_order>4</sort_order>
 				<params>
 					<param>
 						<name>Source</name>
@@ -497,7 +496,7 @@
 			<action>
 				<name>Diagnostics</name>
 				<command>Diagnostics</command>
-				<sort_order>4</sort_order>
+				<sort_order>5</sort_order>
 				<params>
 					<param>
 						<name>What</name>
@@ -514,7 +513,7 @@
 			<action>
 				<name>Forget Pairing</name>
 				<command>Forget Pairing</command>
-				<sort_order>5</sort_order>
+				<sort_order>6</sort_order>
 				<params>
 					<param>
 						<name>Confirm</name>
@@ -699,9 +698,13 @@
 					</param>
 				</params>
 			</command>
+			<!-- #602 (docs/syncbox-awake-design.md 3.4): kept in its place for old
+			     programming, refused (the box rests awake); a command is never
+			     removed from a released driver [verified: FUND
+			     14_updating_released_drivers/_2-DRIVERUPDATECONSIDERATIONS.md]. -->
 			<command>
 				<name>Power Save</name>
-				<description>Put NAME in power save</description>
+				<description>Kept for old programming: does nothing, the box stays awake</description>
 				<sort_order>10</sort_order>
 			</command>
 			<command>
@@ -725,6 +728,24 @@
 						</items>
 					</param>
 				</params>
+			</command>
+			<!-- #602 (docs/syncbox-awake-design.md 5.4): appended; a scene that wants
+			     the box ready first runs it and waits for Sync Ready. -->
+			<command>
+				<name>Get Ready</name>
+				<description>Get NAME ready for video: wake it and put it on Control4's input (no sync starts)</description>
+				<sort_order>13</sort_order>
+			</command>
+			<!-- #602 (docs/syncbox-awake-design.md 7.7, AD13 of 2026-12-05):
+			     appended, so no command moves [verified: FUND
+			     14_updating_released_drivers/_2-DRIVERUPDATECONSIDERATIONS.md]; the
+			     same handler as the Fix Sync Picture action above (Director sends a
+			     command to ExecuteCommand by its <name>, FUND 9_commands/_1-COMMANDS.md),
+			     for a Navigator custom button or a remote's programming. -->
+			<command>
+				<name>Fix Sync Picture</name>
+				<description>Fix the sync picture of NAME now: re-seat its input, then a short power save and wake if there is still no picture</description>
+				<sort_order>14</sort_order>
 			</command>
 		</commands>
 	</config>
@@ -784,6 +805,10 @@
 			<description>When NAME takes over the entertainment area from another app's sync</description>
 			<sort_order>7</sort_order>
 		</event>
+		<!-- #602 (docs/syncbox-awake-design.md 3.4): the box rests awake, so
+		     Power Save fires only for a sleep outside Control4 (which the driver
+		     then wakes) and Powered On for that wake; neither fires for the few
+		     seconds of the driver's own picture repair. -->
 		<event>
 			<id>9</id>
 			<name>Powered On</name>
@@ -793,7 +818,7 @@
 		<event>
 			<id>10</id>
 			<name>Power Save</name>
-			<description>When NAME goes to power save</description>
+			<description>When NAME goes to power save outside Control4 (the driver wakes it again)</description>
 			<sort_order>9</sort_order>
 		</event>
 		<event>
@@ -828,6 +853,21 @@
 			<name>Sync Resume Given Up</name>
 			<description>When the driver stops trying to start the sync of NAME again after an HDMI change</description>
 			<sort_order>14</sort_order>
+		</event>
+		<!-- #602 (docs/syncbox-awake-design.md 5.4, 5.5): appended; fired on a
+		     settled change of the variable SYNC_READY, set first, never at the
+		     baseline after a start and never for the picture repair. -->
+		<event>
+			<id>16</id>
+			<name>Sync Ready</name>
+			<description>When NAME is ready to sync (awake, on Control4's input)</description>
+			<sort_order>15</sort_order>
+		</event>
+		<event>
+			<id>17</id>
+			<name>Sync Not Ready</name>
+			<description>When NAME is no longer ready to sync</description>
+			<sort_order>16</sort_order>
 		</event>
 	</events>
 	<!-- Contracts C1.8: TestCondition in driver.lua answers each by its name
@@ -920,6 +960,17 @@
 			<true_text>True</true_text>
 			<false_text>False</false_text>
 			<sort_order>6</sort_order>
+		</conditional>
+		<!-- #602 (docs/syncbox-awake-design.md 5.4): appended. -->
+		<conditional>
+			<id>7</id>
+			<name>BOOL_SYNC_READY</name>
+			<type>BOOL</type>
+			<condition_statement>Sync Ready</condition_statement>
+			<description>NAME Sync Ready is STRING</description>
+			<true_text>True</true_text>
+			<false_text>False</false_text>
+			<sort_order>7</sort_order>
 		</conditional>
 	</conditionals>
 	<!-- Contracts C1.1, frozen for good from the first release: a driver may

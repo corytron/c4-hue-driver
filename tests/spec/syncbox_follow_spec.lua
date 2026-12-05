@@ -10,7 +10,10 @@
 -- the ones about the room and the sources alone are in syncbox_room_spec.lua
 -- and syncbox_sources_spec.lua. The Resume Guard's questions to the plan
 -- (#586, docs/syncbox-resync-design.md 3.5, 3.6, 3.8; K46, K49): wanted(),
--- resume_now() and the adopt dependency. Ids and names are made up.
+-- resume_now() and the adopt dependency. #602 (docs/syncbox-awake-design.md
+-- 3.1, 5.2, 8.1, 8.2, 8.4; 16.3 B): Room Off and a source that leaves the
+-- box stop syncing and nothing here is a power save, the pre-flight, the
+-- start's plan, keep-awake's started, the session. Ids and names are made up.
 
 if not package.path:find("src/hue_syncbox/?.lua", 1, true) then
 	package.path = "src/hue_syncbox/?.lua;" .. package.path
@@ -83,22 +86,26 @@ describe("syncbox/follow.lua (#557)", function()
 	end
 
 	-- The driver's wiring of the three modules (agent C does the same in driver.lua).
-	local function start(room_id, name)
+	-- `extra`: more dependencies (#602: preflight, start_plan, started).
+	local function start(room_id, name, extra)
 		q = { sets = {} }
-		function q.set(self, fields, tag) self.sets[#self.sets + 1] = { fields = fields, tag = tag } end
+		function q.set(self, fields, tag, cb) self.sets[#self.sets + 1] = { fields = fields, tag = tag, cb = cb } end
 		s = sources.new()
-		f = follow.new({
+		local deps = {
 			queue = q, sources = s,
 			box_id = function() return BOX end,
 			wiring = function() return wiring end,
 			model = function() return model end,
 			online = function() return online end,
+			-- #602 3.2: the two properties are gone; a driver that still passes them changes nothing.
 			settings = function() return settings end,
 			peer_syncing = function() return peer end,
 			own_name = function() return "Bedroom Sync Box" end,
 			notify = function(kind, text) notes[#notes + 1] = { kind, text } end,
 			adopt = function(origin) adopted[#adopted + 1] = origin end,
-		})
+		}
+		for k, v in pairs(extra or {}) do deps[k] = v end
+		f = follow.new(deps)
 		r = room.new({
 			on_baseline = function(st) f:baseline(st) end,
 			on_change = function(st, prev) f:changed(st, prev) end,
@@ -220,28 +227,29 @@ describe("syncbox/follow.lua (#557)", function()
 			assert.equal(n + 1, #notes, "said again after music synced once")
 		end)
 
-		it("Room Off: At Room Off, Power save by default", function()
+		it("Room Off stops syncing and leaves the box awake (#602 3.1)", function()
 			model = syncing("video")
 			watch(BEDROOM, APPLE)
 			settle()
 			room_off(BEDROOM)
 			settle()
-			assert.same({ { fields = { mode = "powersave" }, tag = "follow:off" } }, q.sets)
-			assert.equal("Bedroom off: power save", last_action())
+			assert.same({ { fields = { syncActive = false }, tag = "follow:off" } }, q.sets)
+			assert.equal("Bedroom off: sync stopped", last_action())
 			assert.equal("Follows Bedroom (off)", f:status())
 		end)
 
-		it("Room Off: Stop syncing and keep the picture when At Room Off says so", function()
-			model = syncing("video")
-			watch(BEDROOM, APPLE)
-			settle()
-			settings = { at_room_off = "Stop syncing and keep the picture" }
-			room_off(BEDROOM)
-			settle()
-			assert.same({ syncActive = false }, q.sets[1].fields)
-		end)
+		it("Room Off reads no At Room Off any more: an old Power save value stops syncing all the same (#602 3.2)",
+			function()
+				model = syncing("video")
+				watch(BEDROOM, APPLE)
+				settle()
+				settings = { at_room_off = "Power save", source_leaves = "Power save" }
+				room_off(BEDROOM)
+				settle()
+				assert.same({ syncActive = false }, q.sets[1].fields)
+			end)
 
-		it("Room Off with the box already in power save sends nothing", function()
+		it("Room Off with the box asleep sends nothing: keep-awake wakes it (syncbox/awake.lua)", function()
 			watch(BEDROOM, APPLE)   -- unsent: the spec's box never woke
 			model = asleep()
 			q.sets = {}
@@ -257,12 +265,12 @@ describe("syncbox/follow.lua (#557)", function()
 			assert.same({ { fields = { syncActive = false }, tag = "follow:leave" } }, q.sets)
 			assert.equal("Bedroom on Roku, which does not pass the box: sync stopped", last_action())
 			model = syncing("video")
-			settings = { source_leaves = "Power save" }
+			settings = { source_leaves = "Power save" }   -- the property is gone (#602 3.2)
 			watch(BEDROOM, APPLE)
 			settle()
 			watch(BEDROOM, ROKU, false)
 			settle()
-			assert.same({ mode = "powersave" }, q.sets[#q.sets].fields)
+			assert.same({ syncActive = false }, q.sets[#q.sets].fields)
 		end)
 
 		it("W17 (choice A): with nothing bound upstream only a source set to Do not sync leaves", function()
@@ -398,7 +406,7 @@ describe("syncbox/follow.lua (#557)", function()
 			room_off(BEDROOM)
 			model = syncing("video")
 			settle()
-			assert.same({ mode = "powersave" }, q.sets[1].fields, "Room Off takes nothing from anyone")
+			assert.same({ syncActive = false }, q.sets[1].fields, "Room Off takes nothing from anyone")
 		end)
 
 		it("W10: a box busy with another stream (code 16) is reported, never retried, never taken over", function()
@@ -532,7 +540,7 @@ describe("syncbox/follow.lua (#557)", function()
 				assert.same({}, adopted)
 			end)
 
-			it("does not adopt a skipped stop, power save or leave plan", function()
+			it("does not adopt a skipped stop or leave plan", function()
 				model = asleep()
 				room_off(BEDROOM)
 				settle()
@@ -772,6 +780,22 @@ describe("syncbox/follow.lua (#557)", function()
 				assert.same({ hdmiSource = "input1", mode = "video", syncActive = true }, q.sets[1].fields)
 			end)
 
+			it("names the input Control4 last selected, not the Composer connection's (#602 8.2: the put-back's "
+				.. "resume)", function()
+				model = { power = "on", mode = "passthrough", syncing = false, input = 2 }
+				watch(BEDROOM, APPLE)
+				settle()
+				f:selected(3) -- programming's Select HDMI Input during the session
+				q.sets = {}
+				assert.is_true(f:resume_now())
+				assert.same({ hdmiSource = "input3", mode = "video", syncActive = true }, q.sets[1].fields)
+				assert.equal(3, f:session().target)
+				model = { power = "on", mode = "passthrough", syncing = false, input = 3 }
+				q.sets = {}
+				assert.is_true(f:resume_now())
+				assert.same({ mode = "video", syncActive = true }, q.sets[1].fields, "already on it: no selection")
+			end)
+
 			it("adopts and sends nothing when the box already shows the sync", function()
 				watch(BEDROOM, APPLE)
 				settle()
@@ -847,6 +871,331 @@ describe("syncbox/follow.lua (#557)", function()
 				assert.same({ false, "the box's queue did not take the start" }, { f:resume_now() })
 				q.set = function() error("full") end
 				assert.same({ false, "the box's queue did not take the start" }, { f:resume_now() })
+			end)
+		end)
+	end)
+
+	-- #602 (docs/syncbox-awake-design.md 3.1, 5.2, 5.3, 8.1, 8.2, 8.4; 16.3 B).
+	describe("#602: rest awake, the pre-flight, the start's plan and the session", function()
+		local gos, plans, heard
+
+		local function awake_on(input, extra)
+			local m = { power = "on", mode = "passthrough", syncing = false, input = input }
+			for k, v in pairs(extra or {}) do m[k] = v end
+			return m
+		end
+
+		local function go(m)
+			local g = assert(table.remove(gos, 1), "no pre-flight waits")
+			g(m or model)
+		end
+
+		local function rig(extra)
+			local deps = {
+				preflight = function(g) gos[#gos + 1] = g end,
+				start_plan = function(fields, m, tag, cb)
+					plans[#plans + 1] = { fields = fields, model = m, tag = tag, cb = cb }
+					return fields
+				end,
+				started = function(origin) heard[#heard + 1] = origin end,
+			}
+			for k, v in pairs(extra or {}) do deps[k] = v end
+			start(BEDROOM, "Bedroom", deps)
+		end
+
+		before_each(function()
+			gos, plans, heard = {}, {}, {}
+			rig()
+		end)
+
+		it("sends no power save for any plan, old property value or wiring change (3.1)", function()
+			for _, setting in ipairs({ "Power save", "power save", "Stop syncing and keep the picture" }) do
+				settings = { at_room_off = setting, source_leaves = setting }
+				for _, m in ipairs({ asleep(), syncing("video"), awake_on(3) }) do
+					model = m
+					rig()
+					s:set_mode(PS5, "Do not sync")
+					watch(BEDROOM, APPLE)
+					settle()
+					watch(BEDROOM, PS5)
+					settle()
+					watch(BEDROOM, ROKU, false)
+					settle()
+					listen(BEDROOM, RADIO)
+					settle()
+					room_off(BEDROOM)
+					settle()
+					while #gos > 0 do go() end
+					f:resume_now()
+					wiring = "in_line"
+					f:wiring_changed("in_line")
+					wiring = "second_output"
+					f:wiring_changed("second_output")
+					while #gos > 0 do go() end
+				end
+			end
+			for _, e in ipairs(q.sets) do
+				assert.is_true(e.fields.mode ~= "powersave", "never mode powersave")
+				assert.is_true(e.fields.hdmiActive ~= false, "never hdmiActive false")
+				assert.is_nil(e.fields.toggleHdmiActive)
+			end
+			assert.is_nil(follow.POWER_SAVE)
+			assert.is_nil(follow.DEFAULT_AT_ROOM_OFF)
+		end)
+
+		describe("the pre-flight (5.2)", function()
+			it("holds a start from an off room for the fresh read, and works it out on that read", function()
+				model = asleep()
+				watch(BEDROOM, APPLE)
+				settle()
+				assert.same({}, q.sets, "nothing before the fresh read")
+				assert.equal(1, #gos)
+				go(awake_on(3))
+				assert.same({ { fields = { hdmiSource = "input1", mode = "video", syncActive = true },
+					tag = "follow:sync:video" } }, q.sets, "the fresh read shows the box awake on HDMI 3")
+				assert.equal("Bedroom on Apple TV: syncing video", last_action())
+				assert.same({ "follow" }, heard)
+			end)
+
+			it("does not hold a source change while the box syncs", function()
+				watch(BEDROOM, APPLE)
+				settle()
+				go()
+				model = syncing("video")
+				q.sets = {}
+				watch(BEDROOM, PS5)
+				settle()
+				assert.same({ mode = "game", syncActive = true }, q.sets[1].fields)
+				assert.equal(0, #gos)
+			end)
+
+			it("lets a later change take the waiting start's place, and Room Off end it", function()
+				watch(BEDROOM, APPLE)
+				settle()
+				watch(BEDROOM, PS5)
+				settle()
+				assert.equal(1, #gos, "one wait")
+				go()
+				assert.equal(1, #q.sets)
+				assert.equal("game", q.sets[1].fields.mode, "the latest change")
+				room_off(BEDROOM)
+				settle()
+				model = awake_on(1)
+				watch(BEDROOM, APPLE)
+				settle()
+				model = syncing("video") -- something started the box meanwhile
+				room_off(BEDROOM)
+				settle()
+				assert.same({ syncActive = false }, q.sets[#q.sets].fields, "the off plan goes at once")
+				local n = #q.sets
+				go()
+				assert.equal(n, #q.sets, "the ended start sends nothing at its read")
+			end)
+
+			it("sends the start on the last read when the pre-flight raises, and goes at once on a fresh read", function()
+				rig({ preflight = function() error("no poller") end })
+				watch(BEDROOM, APPLE)
+				settle()
+				assert.equal(1, #q.sets)
+				room_off(BEDROOM)
+				settle()
+				rig({ preflight = function(g) g(awake_on(1)) end })
+				watch(BEDROOM, APPLE)
+				settle()
+				assert.same({ mode = "video", syncActive = true }, q.sets[1].fields)
+			end)
+
+			it("is forgotten at stop() and at a wiring change", function()
+				watch(BEDROOM, APPLE)
+				settle()
+				f:stop()
+				go()
+				assert.same({}, q.sets)
+				room_off(BEDROOM)
+				settle()
+				watch(BEDROOM, APPLE)
+				settle()
+				wiring = "in_line"
+				f:wiring_changed("second_output")
+				f:wiring_changed("in_line")
+				go()
+				assert.same({}, q.sets)
+			end)
+		end)
+
+		describe("the start's plan (5.2, 5.3)", function()
+			it("is asked with the start's fields, the read and the tag; its fields are what goes", function()
+				rig({ start_plan = function(fields, m, tag)
+					plans[#plans + 1] = { fields = fields, model = m, tag = tag }
+					return { mode = fields.mode, syncActive = true, brightness = 90 }, "cure"
+				end })
+				model = awake_on(3)
+				watch(BEDROOM, APPLE)
+				settle()
+				go()
+				assert.same({ hdmiSource = "input1", mode = "video", syncActive = true }, plans[1].fields)
+				assert.equal("follow:sync:video", plans[1].tag)
+				assert.equal(model, plans[1].model)
+				assert.same({ { fields = { mode = "video", syncActive = true, brightness = 90 }, tag = "follow:sync:video" } },
+					q.sets)
+			end)
+
+			it("is not asked for an off or leave plan, nor for a start the box already shows", function()
+				model = syncing("video")
+				watch(BEDROOM, APPLE)
+				settle()
+				room_off(BEDROOM)
+				settle()
+				watch(BEDROOM, ROKU, false)
+				settle()
+				assert.equal(0, #plans)
+				assert.same({ "follow" }, adopted)
+			end)
+
+			it("SR3 (after 'seat'): only the wake goes, as follow:wake; the seat sends the start with follow's tag", function()
+				rig({ start_plan = function(fields, m, tag)
+					plans[#plans + 1] = { fields = fields, model = m, tag = tag }
+					return { hdmiActive = true }, "seat"
+				end })
+				watch(BEDROOM, APPLE)
+				settle()
+				go()
+				assert.same({ { fields = { hdmiActive = true }, tag = "follow:wake" } }, q.sets)
+				assert.is_true(follow.owns("follow:wake"))
+				assert.is_true(f:done("follow:wake", true, model))
+				assert.is_true(f:done(plans[1].tag, true, syncing("video")), "the seat's start answers f:done")
+			end)
+
+			it("keeps the fields when the plan raises or answers nothing", function()
+				for _, bad in ipairs({ function() error("seat") end, function() return nil end }) do
+					room_off(BEDROOM)
+					settle()
+					rig({ start_plan = bad })
+					watch(BEDROOM, APPLE)
+					settle()
+					go()
+					assert.same({ hdmiActive = true, mode = "video", syncActive = true }, q.sets[1].fields)
+				end
+			end)
+
+			it("passes Resume Sync Now's start too, and tells keep-awake of it", function()
+				model = awake_on(1)
+				watch(BEDROOM, APPLE)
+				settle()
+				go()
+				q.sets, plans, heard = {}, {}, {}
+				assert.is_true(f:resume_now())
+				assert.equal(1, #plans)
+				assert.same({ "follow" }, heard)
+			end)
+		end)
+
+		describe("session() (8.2, 8.4)", function()
+			it("is unknown with no room followed (W2: no session), before the baseline, and on any other wiring", function()
+				r:stop()
+				f:set_room(nil)
+				local st = f:session()
+				assert.same({ "unknown", "unknown", 1, "connection" }, { st.state, st.plan, st.target, st.why })
+				local fresh = follow.new({ queue = q, sources = s, box_id = function() return BOX end,
+					wiring = function() return "second_output" end })
+				fresh:set_room(BEDROOM, "Bedroom")
+				assert.equal("unknown", fresh:session().state)
+				wiring = "in_line"
+				st = f:session()
+				assert.same({ "unknown", "unknown" }, { st.state, st.plan })
+				assert.is_nil(st.target, "av.lua's")
+			end)
+
+			it("is off with the room off, start with the room on, watching at a picture on the target input", function()
+				local st = f:session()
+				assert.same({ "off", "off", "off", 1, "connection" }, { st.state, st.plan, st.room, st.target, st.why })
+				watch(BEDROOM, APPLE)
+				settle()
+				go()
+				st = f:session()
+				assert.same({ "start", "sync", "on" }, { st.state, st.plan, st.room })
+				f:observe(awake_on(3, { picture = true }))
+				assert.equal("start", f:session().state, "a picture on another input")
+				f:observe(syncing("video", 1))
+				assert.equal("start", f:session().state, "no picture yet")
+				local m = syncing("video", 1)
+				m.specs, m.video_supported = { none = false, w = 3840, h = 2160 }, true
+				f:observe(m)
+				assert.equal("watching", f:session().state)
+				watch(BEDROOM, PS5)
+				settle()
+				assert.equal("start", f:session().state, "a new source")
+				listen(BEDROOM, RADIO)
+				settle()
+				assert.same({ "watching", "sync" }, { f:session().state, f:session().plan }, "a Listen at once")
+			end)
+
+			it("says no_sync for Do not sync and for a source that does not pass the box", function()
+				s:set_mode(PS5, "Do not sync")
+				watch(BEDROOM, PS5)
+				settle()
+				assert.same({ "no_sync", "on" }, { f:session().plan, f:session().room })
+				watch(BEDROOM, ROKU, false)
+				settle()
+				assert.same({ "no_sync", "bypass" }, { f:session().plan, f:session().room })
+				c4:Unbind(BOX, 1000)
+				f:refresh()
+				local st = f:session()
+				assert.same({ "sync", nil, "no connection" }, { st.plan, st.target, st.why }, "choice A: cannot be told")
+			end)
+
+			it("selected follows every Control4 input write: until the source changes, at rest until Room On or Off",
+				function()
+					model = awake_on(3)
+					watch(BEDROOM, APPLE)
+					settle()
+					go()
+					assert.equal(1, f:session().selected, "the start's hdmiSource")
+					f:selected(2)
+					assert.same({ 2, 2, "selected" }, { f:session().selected, f:session().target, f:session().why })
+					model = syncing("video", 1) -- the next start names no input
+					watch(BEDROOM, PS5)
+					settle()
+					assert.is_nil(f:session().selected, "a new source")
+					assert.same({ 1, "connection" }, { f:session().target, f:session().why })
+					room_off(BEDROOM)
+					settle()
+					f:selected(3)
+					f:selected(7)
+					f:selected("x")
+					assert.equal(3, f:session().selected, "at rest: Get Ready or Select HDMI Input")
+					model = asleep()
+					watch(BEDROOM, APPLE)
+					settle()
+					assert.is_nil(f:session().selected, "Room On")
+				end)
+		end)
+
+		describe("resume_now(done) (8.2)", function()
+			it("answers done when the start lands or fails, at once when the box shows it, never on false", function()
+				model = awake_on(1)
+				watch(BEDROOM, APPLE)
+				settle()
+				go()
+				q.sets = {}
+				local answers = {}
+				local function done(ok, why) answers[#answers + 1] = { ok, why } end
+				assert.is_true(f:resume_now(done))
+				local e = q.sets[1]
+				assert.equal("function", type(e.cb))
+				e.cb(e.tag, true, syncing("video"))
+				assert.same({ { true } }, answers)
+				f:resume_now(done)
+				q.sets[2].cb(q.sets[2].tag, false, model, "not landed")
+				assert.same({ false, "not landed" }, answers[2])
+				assert.is_true(f:contact(), "its failure is applied at contact, as Follow Room's own")
+				model = syncing("video")
+				f:resume_now(done)
+				assert.same({ true }, answers[3], "the box shows it: adopted")
+				room_off(BEDROOM)
+				settle()
+				assert.same({ false, "the room is off" }, { f:resume_now(function() error("never called") end) })
+				assert.equal(3, #answers)
 			end)
 		end)
 	end)

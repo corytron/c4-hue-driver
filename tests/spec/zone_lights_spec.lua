@@ -1062,6 +1062,133 @@ describe("bridge.zone_lights", function()
 			assert.same({ "undelivered", "40.16", "1" }, { st.reason, st.brightness, st.streaming_lamps })
 		end)
 
+		-- #602 (docs/syncbox-awake-design.md PB2, PB11, PB12, rewritten 2026-12-05):
+		-- a command to a zone light whose lamps all stream is refused at the bridge
+		-- too (no grouped_light PUT; the device hears the state the bridge knows),
+		-- and every group command notes its fields for each member lamp
+		-- (entertainment:asked), for the capture (PB2 (b)) and the late window
+		-- (PB11). The last word's `stream_keeps` is withdrawn.
+		describe("the put-back's part (#602)", function()
+			local ent
+
+			before_each(function()
+				ent = { asked_log = {} }
+				function ent.stream_label() return "Living Room Sync Box" end
+				function ent:keeps() return true end
+				function ent:asked(rid, word, how)
+					self.asked_log[#self.asked_log + 1] = { rid = rid, word = word, how = how }
+				end
+				Z = new_zone_lights({ entertainment = ent })
+			end)
+
+			local function living_set(params)
+				params.rid = LIVING
+				return Z:set(params)
+			end
+
+			-- The rids e:asked heard, sorted, the words by rid, and the set of
+			-- `how`s given ("group": it went to Hue, PB13's late echo; "refused").
+			local function asked()
+				local rids, words, groups = {}, {}, {}
+				for _, a in ipairs(ent.asked_log) do
+					rids[#rids + 1] = a.rid
+					words[a.rid] = a.word
+					groups[tostring(a.how)] = true
+				end
+				table.sort(rids)
+				return rids, words, groups
+			end
+
+			local MEMBERS = { F.rids.hallway, F.rids.living }
+			table.sort(MEMBERS)
+
+			it("carries no stream_keeps next to streaming true, whatever the module says (withdrawn 2026-12-05)", function()
+				add_living()
+				stream({ "living", "hallway" }, "streaming")
+				local st = c4.sent[1].params
+				assert.same({ "true", "Living Room Sync Box" }, { st.streaming, st.stream_label })
+				assert.is_nil(st.stream_keeps)
+				assert.is_nil(Z.stream_keeps, "zone_lights:stream_keeps is gone")
+				assert.is_nil(Z.tell_stream_keeps)
+				assert.is_nil(Z.kept_lamps)
+			end)
+
+			it("refuses a set on a zone light whose lamps all stream: no grouped_light PUT, the known state, the fields "
+				.. "noted for each lamp (PB12, PB11)", function()
+				add_living()
+				stream({ "living", "hallway" }, "streaming")
+				c4.sent = {}
+				assert.is_true(living_set({ on = "false", brightness = "0", rate = "2000", urgent = "true", group = "7" }))
+				assert.same({}, sets, "nothing to Hue")
+				local st = sent_to(2001, "HUE_STATE")[1].params
+				assert.same({ "streaming", "true", "56.84" }, { st.reason, st.streaming, st.brightness })
+				local rids, words, groups = asked()
+				assert.same(MEMBERS, rids)
+				assert.same({ on = false, brightness = 0 }, words[F.rids.living], "no rate, urgent or group")
+				assert.same({ refused = true }, groups, "not sent to Hue: no echo can follow (PB13)")
+				assert.is_true(saw_log("its lamps sync with the TV; not sent"))
+			end)
+
+			it("refuses a hold there too, and notes nothing", function()
+				add_living()
+				stream({ "living", "hallway" }, "streaming")
+				c4.sent = {}
+				assert.is_true(Z:dim({ rid = LIVING, direction = "up", duration = "5000" }))
+				assert.is_true(Z:dim({ rid = LIVING, direction = "stop", level = "64" }))
+				assert.same({}, dims)
+				assert.same({}, sets)
+				assert.same({}, ent.asked_log)
+				assert.equal(2, #sent_to(2001, "HUE_STATE"), "each answered with the known state")
+			end)
+
+			it("sends as before while only some lamps stream, and notes the fields for each member", function()
+				add_living()
+				stream({ "living" }, "streaming")
+				assert.is_true(living_set({ brightness = "30", rate = "2000" }))
+				assert.equal(2000, sets[1].fields.rate, "as on main: its other lamps obey")
+				local rids, words, groups = asked()
+				assert.same(MEMBERS, rids)
+				assert.same({ brightness = 30 }, words[F.rids.hallway])
+				assert.same({ group = true }, groups, "sent to Hue: its echo may reach a streaming lamp's view (PB13)")
+				ent.asked_log = {}
+				assert.is_true(Z:dim({ rid = LIVING, direction = "up", duration = "5000" }))
+				assert.equal(1, #dims)
+				rids, words, groups = asked()
+				assert.same(MEMBERS, rids, "a hold noted with no word (not carried)")
+				assert.is_nil(words[F.rids.living])
+				assert.same({ group = true }, groups)
+			end)
+
+			it("notes each member when no lamp streams: the fields on their way to the lamps (PB2 b)", function()
+				add_living()
+				assert.is_true(living_set({ on = "true", mirek = "300" }))
+				assert.equal(1, #sets)
+				local rids, words = asked()
+				assert.same(MEMBERS, rids)
+				assert.same({ on = true, mirek = 300 }, words[F.rids.living])
+			end)
+
+			it("notes nothing for a command it does not take", function()
+				add_living()
+				assert.is_false(living_set({}))
+				assert.is_false(Z:dim({ rid = LIVING, direction = "sideways" }))
+				assert.same({}, ent.asked_log)
+			end)
+
+			it("survives an asked that raises, and a module without it", function()
+				add_living()
+				ent.asked = function() error("asked broke") end
+				assert.is_true(living_set({ brightness = "30" }))
+				assert.equal(1, #sets)
+				assert.is_true(saw_log("entertainment asked failed"))
+				ent.asked = nil
+				assert.is_true(living_set({ brightness = "31" }))
+				stream({ "living", "hallway" }, "streaming")
+				assert.is_true(living_set({ brightness = "32" }), "refused all the same")
+				assert.equal(2, #sets)
+			end)
+		end)
+
 		it("follows Hue's rule: on if any is on, the average of the lit ones", function()
 			local rule = zone_lights.grouped_rule
 			assert.same({ true, 30 }, { rule({ { on = true, brightness = 20 }, { on = true, brightness = 40 },

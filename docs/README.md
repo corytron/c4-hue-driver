@@ -209,6 +209,11 @@ where the code later moved on.
   (a dynamic range or frame-rate change, a screensaver, a receiver input
   change) while Control4 means it, and never fights a deliberate stop; the
   real-box probe that fixes its constants.
+- [`syncbox-awake-design.md`](syncbox-awake-design.md) (contract, #602):
+  the box rests awake in every wiring and is never sent to power save; the
+  keep-awake check, the readiness check before video, a sync with no picture
+  and the input re-seat, the wired input, and the bridge driver's put-back
+  rules after a sync (#598).
 - [`syncbox-probes.md`](syncbox-probes.md) (runbook, #557): the house
   probes P8 to P12 for stage 3 (room variables, Director's commands in each
   wiring, room lifecycle), with their chunks under `tools/probes/`.

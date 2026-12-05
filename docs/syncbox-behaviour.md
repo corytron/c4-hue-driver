@@ -3,7 +3,10 @@
 The normative behaviour of the two fake sync boxes of issue #547 (part of
 #514): `fake.syncbox` in the Lua fake runtime and the Python model under
 `tools/fakebox/`. SB123 to SB129 (§11A) were added for the Resume Guard
-(#586, [`syncbox-resync-design.md`](syncbox-resync-design.md) §11). The contract is [`fakebox-design.md`](fakebox-design.md)
+(#586, [`syncbox-resync-design.md`](syncbox-resync-design.md) §11), and
+SB130 to SB140 (§11B) for the box that rests awake (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) §16.3), from the house
+box's measurements. The contract is [`fakebox-design.md`](fakebox-design.md)
 §3; the field names and the facts behind them are those of the research
 note [`syncbox-api-research.md`](syncbox-api-research.md) (R1 below), the
 lifecycle cases those of [`edge-cases-syncbox.md`](edge-cases-syncbox.md).
@@ -11,10 +14,12 @@ The scenarios in `tests/fixtures/syncbox_scenarios.json` turn every rule
 below into steps; both fakes must pass all of them
 (`tests/spec/syncbox_scenarios_spec.lua`, `tools/tests/test_fakebox_scenarios.py`).
 
-Nothing here was checked against a box. Every rule was read from public
-code that talks to real boxes, or from public reports, on 2026-11-17, and
-is written in our own words: field names only, no passage of any source
-copied. A rule no public source shows is marked [assumed]; §16 lists every
+Until 2026-12-03 nothing here was checked against a box. Every rule was read
+from public code that talks to real boxes, or from public reports, on
+2026-11-17, and is written in our own words: field names only, no passage
+of any source copied. Since then the house's box (one Hue Play HDMI Sync
+Box 8K, HSB2, firmware 3.6.0, on a receiver's second output) has settled
+SB130 to SB140 and halves of SB34, SB39, SB74 and SB125 (#598, #602). A rule no public source shows is marked [assumed]; §16 lists every
 one with the check on the owner's box that settles it, and the owner's
 final checks settle those first. The fixtures are
 `tests/fixtures/hue_syncbox.lua` (and the JSON made from it); their
@@ -32,6 +37,11 @@ placeholder values (box id 0A1B2C3D4E5F at 10.0.2.150, bridge
     the table below);
   - **[community: …]**: reported by users or a maintainer, not shown by
     code;
+  - **[verified: house #598 …]** and **[verified: house #602 …]**: measured
+    on the house's box on 2026-12-03 and 2026-12-04, at the box's own times
+    (the raw logs stay on the VM; the tables are those issues' comments, and
+    the facts AF1 to AF21 of [`syncbox-awake-design.md`](syncbox-awake-design.md)
+    §1.2);
   - **[assumed]**: our choice where no public source says; a rule that is
     partly shown says which part is assumed;
   - **[fake]**: a convention of the two fakes, not a claim about a box (how
@@ -153,7 +163,9 @@ placeholder values (box id 0A1B2C3D4E5F at 10.0.2.150, bridge
   `passthrough` or `powersave` it changes nothing. [verified: S3
   `channel-types.xml:154`; the no-change half assumed]
 - **SB34** `{"hdmiActive": true}` in `powersave` goes to `passthrough`; in
-  any other mode it changes nothing. [verified: S3 `channel-types.xml:174`]
+  any other mode it changes nothing. [verified: S3 `channel-types.xml:174`;
+  house #602 AM2: `passthrough` at the first read, 0.6 s after the PUT
+  (AF16, SB139)]
 - **SB35** `{"hdmiActive": false}` goes to `powersave` from any mode,
   ending a sync. [verified: S3 `channel-types.xml:175`]
 - **SB36** `{"toggleSyncActive": true}` acts as `syncActive` set to the
@@ -171,9 +183,11 @@ placeholder values (box id 0A1B2C3D4E5F at 10.0.2.150, bridge
   assumed]
 - **SB39** `{"hdmiSource": "inputN"}` selects that input and keeps the
   mode: a box that syncs goes on syncing in the same mode, which becomes
-  the new input's `lastSyncMode`; a box in `powersave` stays in it.
-  [verified: S1 `models/execution.py:51-52`; keeping the mode and not
-  waking assumed (edge-cases I3)]
+  the new input's `lastSyncMode`; a box in `powersave` stays in it, the
+  source reading the new input (SB140). [verified: S1
+  `models/execution.py:51-52`; keeping the mode: house #598 22:18:57 to
+  22:30:38, the re-seats kept `syncActive` true and the area active (and
+  the button, AF7, SB136); staying asleep: house #602 AM3 (AF17)]
 - **SB40** `hdmiSource` must name an input of this model: `input2` to
   `input4` on HSB3, or any other text → 15. [verified: S1
   `models/hdmi.py:51-54`, S2 `select.py:72-74` (HSB3 has one input); the
@@ -260,10 +274,14 @@ placeholder values (box id 0A1B2C3D4E5F at 10.0.2.150, bridge
 
 - **SB60** PUT `/behavior` takes box-wide flags and `inputN` objects; a
   PUT of a part of it (`/behavior/input1`) → 10. A flag is the number 0 or
-  1; anything else, `true` and `false` included → 15. [verified: S1
+  1; anything else, `true` and `false` included → 15. A partial `inputN`
+  object (`{"input1": {"linkAutoSync": 0}}`) changes only the keys it
+  names, the input's other keys kept, as the drivers' settings write
+  assumes (`syncbox-awake-design.md` 4.9). [verified: S1
   `controllers/behavior.py:8-9, 55-60` (writes go to `/behavior`), release
   0.1.7 and `models/behavior.py:9-23` (flags travel as 0 and 1); the 10 and
-  refusing `true` and `false` assumed]
+  refusing `true` and `false` assumed; the merge of a partial input object
+  assumed until AM25 of `syncbox-awake-design.md`]
 - **SB61** `inactivePowersave` is a whole number of minutes from 0 (off) to
   10000; anything else → 15. [verified: S1 `models/behavior.py:72-73`; the
   refusal assumed]
@@ -275,7 +293,11 @@ placeholder values (box id 0A1B2C3D4E5F at 10.0.2.150, bridge
   `inactivePowersave` everywhere. A key the box lacks → 13. [verified: S1
   `models/behavior.py:35, 41-44, 76-85`; the refusal assumed]
 - **SB63** A PUT `/behavior` changes only `behavior`: nothing happens until
-  the next event, which then follows the new values. [assumed]
+  the next event, which then follows the new values. The box driver turns
+  the box's own automations off this way and writes its zeros again
+  whenever a read shows one back on (AC65 of
+  [`syncbox-awake-design.md`](syncbox-awake-design.md); the fakes' event
+  `app_behavior` is the Hue Sync app turning one back on). [assumed]
 - **SB64** `arcBypassMode` and `soloMode` are stored and shown; in the
   fakes they change none of the other rules. [verified: S1
   `models/behavior.py:80-83` (what they are for); their having no effect in
@@ -306,11 +328,15 @@ and nothing else.
   output both read `linked` (a signal, or a CEC or hot-plug switch to a
   linked input) when they did not for that input before, a box in
   `passthrough` whose `behavior.<input>.linkAutoSync` is 1 syncs in the
-  input's `lastSyncMode`. A request never starts auto-sync. [verified: S1
+  input's `lastSyncMode`. A request never starts auto-sync by itself; the
+  link a wake brings up does, later (SB139). [verified: S1
   `models/behavior.py:39-40`; the moments assumed]
 - **SB74** Sync ends by itself: when the selected input stops reading
   `linked` (a `signal` event) while the box syncs, it goes to
-  `passthrough`. [community: H6 (sync stops when the source turns off)]
+  `passthrough`. An input that never read `linked` does not end a sync:
+  SB132's stuck input syncs on with no link, streaming, for up to 12
+  minutes (AF6). [community: H6 (sync stops when the source turns off);
+  the input that never linked: house #598 21:41 to 21:53]
 - **SB75** `tv_standby` (the TV's CEC standby): with
   `behavior.cecPowersave` 1 the box goes to `powersave`; with 0 nothing.
   [verified: S1 `models/behavior.py:74-75`]
@@ -328,8 +354,10 @@ and nothing else.
   fixture's values, or `1920 x 1080 @ 60000 - SDR`, true and true when the
   fixture had none. The option `no_signal` set to `zeros` makes the text
   read `0 x 0 @ 0 - SDR` instead of `""` while there is no link (Q7: the
-  value of a mock server's fixture of unknown provenance; SB123).
-  [verified: S1 `models/hdmi.py:44-49` (what they mean); the values assumed]
+  value of a mock server's fixture of unknown provenance; SB123). The
+  house box reads `zeros` (SB130, AF4); `""` stays the fakes' default,
+  which the drivers' older specs were written against. [verified: S1
+  `models/hdmi.py:44-49` (what they mean); the values assumed]
 
 ## 7. Registrations
 
@@ -458,9 +486,16 @@ and nothing else.
 - **SB121** `firmware` with `version` and `api_level`: the box restarts as
   in SB120 and afterwards reports that `firmwareVersion` and `apiLevel`,
   `buildNumber` made from the version as the fixtures make it (major ×
-  1000000 + minor × 10000 + patch × 100), and everything else kept.
-  [verified: S1 `models/device.py:58-63` (the three fields); the rest is
-  fake or assumed]
+  1000000 + minor × 10000 + patch × 100), and everything else kept. Under
+  the option `reset_behavior` (false by default) the update instead puts
+  the box's own automations back to the fixtures' `behavior_defaults`
+  (`inactivePowersave` 20, the CEC and USB power save, the hot-plug and CEC
+  input switching and auto-sync on), each only where the box has the key,
+  the wiring and picture settings kept: the world of AC66 of
+  [`syncbox-awake-design.md`](syncbox-awake-design.md), where the box
+  driver writes its zeros again after the update (whether a real update
+  does it is parked there). [verified: S1 `models/device.py:58-63` (the
+  three fields); the rest is fake or assumed]
 - **SB122** A level that rises to 10 or more adds the level-10 fields the
   state lacks: `hue.groupId` (= `hueTarget`), each
   `behavior.inputN.hpdInputPortSwitch` 0, `device.overheating` false,
@@ -523,8 +558,12 @@ world is tested. The options are set at the start (`options` in Python,
   a link, and a start on it syncs as it always did in the fakes (the drivers'
   specs rely on it) while the option `never_linked_syncs` is true, its
   default; with false such an input counts as no link too. Auto-sync (SB73)
-  and a sync already running are not touched. [assumed: Q4; a real box may
-  treat an input that never linked like a lost one]
+  and a sync already running are not touched. A fourth case is measured: a
+  start on SB132's stuck input (its source playing, the box showing no
+  link) is accepted and held with no link, whatever the option says, for as
+  long as the sync runs (AF6; house #598 21:41 to 21:53, house #602 AM3 to
+  AM5). [assumed: Q4; a real box may treat an input that never linked like
+  a lost one]
 - **SB126** An `app_stop` event is another registration's PUT ending a sync:
   a box that syncs goes to `passthrough` as SB33 says, with the link and the
   specs steady, and that registration's `lastUsed` is set from the box's
@@ -555,6 +594,109 @@ world is tested. The options are set at the start (`options` in Python,
   SB124 leave the output out. The `HSB2_second_output` fixture holds the
   output `unplugged`. [assumed: design 5.8, Q9]
 
+## 11B. The stuck input, the cure and the button (#602)
+
+What the box that rests awake needs from a box
+([`syncbox-awake-design.md`](syncbox-awake-design.md) §1.2, §16.3): the house
+box, woken from power save while it sat on another input, synced with no
+picture; a short sleep and wake on the wired input repaired it. Each rule
+below was measured on that one box ([verified: house #598], [verified: house
+#602]); where the house showed a range or no rule, the fakes take one
+reading and say so ([fake]). The fakes keep the stuck input behind the
+option `stuck_input` (U2 of the awake design: one HSB2 on firmware 3.6.0 on
+a receiver's second output, perhaps that receiver's output handshake, not
+every box), off by default so the drivers' older specs see the box they
+always saw, and on in the house's second-output scenarios. The options are
+`stuck_input` and `reseat_heals` (SB132, SB133), `link_lag_ms` (SB131),
+`wake_auto_sync` (SB139) and `reset_behavior` (SB121, AC66), set as §11A's
+are; the events are `button_press` (SB136), `app_power` (another
+registration's power, AF8: `state` `off` or `on`) and `app_behavior`
+(another registration's PUT `/behavior`, AC65: `body`), the last two with an
+optional `registration` chosen as `app_stop`'s (SB126).
+
+- **SB130** With no signal on the selected input, `contentSpecs` reads `0 x
+  0 @ 0 - SDR` and `videoSyncSupported` false, while `audioSyncSupported`
+  may still read true (AF4). The fakes read so for SB132's stuck input
+  (its audio flag as the source's), and for any input with no link under
+  `no_signal` `zeros`; their default stays SB78's `""` [fake]. [verified:
+  house #598 22:09:14; house #602 AM3 to AM5, every stuck read]
+- **SB131** The picture's fields come first: `contentSpecs` and
+  `videoSyncSupported` change, and the input reads `linked` 2.7 to 5.9 s
+  later (AF5, n=9); after the re-seats and the cures of 2026-12-04 the
+  input still read `plugged` when the picture came (SB133, SB138). The
+  fakes hold the link back for `link_lag_ms` (0 by default, at once) after
+  every new picture but SB134's; the box's own rules (auto-sync, idle time)
+  see the link at once [fake]. [verified: house #598, n=9: 22:09:25,
+  22:10:37, 22:14:11, 22:14:30, 22:20:03, 22:23:04, 22:28:35, 22:30:48,
+  22:32:15]
+- **SB132** After a sleep while awake on input A, a selection of another
+  input B by any route (in the wake PUT, 2.5 s or 20 s after the wake,
+  while asleep before it, as the second switch after the wake, or followed
+  at once by another input and back) leaves B reading `plugged` with
+  SB130's values while the box syncs and streams: 16 starts of 16 (AF18).
+  The same input again, `hdmiActive` again, or `syncActive` off and on
+  change nothing. It lasts until B shows a picture (SB133, SB138); the next
+  sleep starts it over. Scope as U2: under the option `stuck_input` an
+  input is stuck while the box is awake after a sleep the fake saw and the
+  input is neither the one the box slept on nor one that showed a picture
+  or was healed since the wake; a box that starts asleep slept on its
+  selected input, one that starts awake has no stuck input until its first
+  sleep [fake]. [verified: house #598 22:16:46, 22:21:19, 22:29:43; house
+  #602 AM3, AM4, AM5 and the setups of AM20 and AM23]
+- **SB133** On a box stuck as SB132, another input for 1 to 4 s and back
+  gives B a picture (the specs and `videoSyncSupported`) 4.4 to 6.8 s after
+  the back write, the input still reading `plugged` then, the sync and the
+  area unchanged: 8 times in 12; in the other 4 nothing links in 20 s, with
+  no rule found (AF19). The fakes take the outcome as the option
+  `reseat_heals` (true by default, set per scenario) and heal only a box
+  that sat stuck on B for `RESEAT_SETTLE_MS` (5 s) or more before it left,
+  the picture then at once [fake: the line between AM5's re-seat 2 s after
+  the stuck start, which failed, and AM20's after 10 s, which worked].
+  [verified: house #598 22:18:57 to 22:30:38; house #602 01:27:54 to
+  01:42:03, AM20]
+- **SB134** A box that has had a picture on an input since its last wake
+  links a change back to it at once (1.1 s, or within one read while
+  syncing); `link_lag_ms` (SB131) does not hold that link back. [verified:
+  house #598 22:09:25, 22:28:34]
+- **SB135** A wake on the input the box was awake on when it went to
+  sleep, the source playing, gives a picture in 2.4 to 6.5 s (AF20: 10
+  wakes of 10); an input selected while asleep does not count (SB140). The
+  fakes give it at once [fake]. [verified: house #598 21:57:14, 22:14:04,
+  22:32:12; house #602 AM2 and the five cures]
+- **SB136** A short press of the box's button selects the next input and
+  keeps the sync mode (AF7: input 1 to 2, `syncActive` still true). The
+  fakes' `button_press` moves through the model's inputs in order,
+  wrapping round as `cycleHdmiSource` does (SB41), and ignore it in
+  `powersave`, while the box restarts and on a one-input box [fake: AM11
+  of the awake design asks what a box does asleep]. [verified: house #598
+  22:04:43]
+- **SB137** A resync is `passthrough` for 6 to 11 s, then the box syncs
+  again by itself with the house's auto-sync on (AF9): SB123's `resync`
+  with `down_ms` 6000 to 11000 and `heals` `flag`. [verified: house #598
+  21:59:04 to :11, 22:10:34 to :40, 22:14:23 to :34]
+- **SB138** The cure: a box stuck as SB132 on B for 10 to 12 s, put in
+  power save, woken 3 to 4 s later by `{"hdmiActive": true}` alone and
+  started 2 to 3 s after that, each PUT alone, has a picture 2.4 s after
+  the start: 5 runs of 5 (AF20). In the fakes any sleep while awake on B
+  makes B the input slept on, so the wake after it gives B a picture
+  whatever the times and the route that stuck it [fake: AM30 asks about a
+  box only a read on B, AM32 about SB140's route]. [verified: house #602
+  01:34:09, 01:36:21, 01:37:31, 01:39:43, 01:40:53]
+- **SB139** `{"hdmiActive": true}` alone wakes a box in `powersave` into
+  `passthrough` on its current input at the first read (0.6 s); with that
+  input's `linkAutoSync` 1 the box then syncs by itself once the input
+  links (13.0 s after the wake, 4.4 s after `linked`; AF16). The fakes
+  start that sync `WAKE_AUTO_SYNC_MS` (13 s) after the wake under the
+  option `wake_auto_sync` (off by default), when the box is still in
+  `passthrough` on that input with a link, has not synced since the wake
+  and the bridge link takes a stream [fake]. [verified: house #602 AM2,
+  AM22]
+- **SB140** `hdmiSource` sent in `powersave` answers 200: the source reads
+  the new input and the box stays asleep. Woken on that input and started,
+  it syncs with no picture (SB132): an input selected while asleep is not
+  the one the box slept on (AF17). [verified: house #602 01:27:26 to :52,
+  01:38:22, 01:41:45]
+
 ## 12. How the fakes run the rules
 
 - **Clock.** Each fake has its own clock in milliseconds: the Lua fake the
@@ -562,9 +704,15 @@ world is tested. The options are set at the start (`options` in Python,
   clock it is given (wall time scaled by `--time-scale` in the server). The
   `advance` event moves it by `ms`. Only the pairing window (SB82), the
   restart (SB120, SB121), a resync's return and a start with no link ending
-  (SB123, SB125), the area held after a stop (SB128) and the times written by
-  SB49 and SB88 read it; what falls due is worked out lazily, at every
-  request, event and view, oldest first. [fake]
+  (SB123, SB125), the area held after a stop (SB128), a link's lag (SB131),
+  how long a box sat stuck on an input (SB133), a wake's auto-sync (SB139)
+  and the times written by SB49 and SB88 read it; what falls due is worked
+  out lazily, at every request, event and view, oldest first. [fake]
+- **The seat** (#602). What the box keeps of its last sleep and wake (the
+  input it slept on, the inputs that showed a picture since, a re-seat
+  under way) changes only where the mode or the selected input changes, a
+  port's status changes, or the option `stuck_input` or `no_signal` is set;
+  a refused request leaves it as it was (SB20). [fake]
 - **Idle time** passes only through the `idle` event (SB77): the fakes keep
   no idle timer. [fake]
 - **The view.** Each fake gives the whole state as GET `/api/v1` would
@@ -578,7 +726,8 @@ world is tested. The options are set at the start (`options` in Python,
   `version`, `api_level`, `ms`, and `address` for SB114) and those of §11A
   (`ports`, `down_ms`, `down_s`, `specs`, `content_specs`, `heals`, `mode`,
   `video_supported`, `audio_supported`, and `name` and `value` of the
-  `option` event). [fake]
+  `option` event) and those of §11B (`state` of `app_power`, `body` of
+  `app_behavior`). [fake]
 
 ## 13. Transport (outside the scenarios)
 
@@ -620,8 +769,9 @@ A request step without `expect` prepares the next ones and must answer 200;
 an event step without `expect` checks nothing.
 
 The events a scenario may use are those of contract §4 plus `resync`,
-`app_stop` and `option` (§11A); a runner that does not know one fails the
-file's own check.
+`app_stop` and `option` (§11A) and `button_press`, `app_power` and
+`app_behavior` (§11B); a runner that does not know one fails the file's own
+check.
 
 `token` is a saved name, `"wrong"` (sends `Bearer WRONG-TOKEN-NOT-REAL`) or
 `"none"` (no `Authorization` header); left out, it is `t` in a `paired`
@@ -634,17 +784,20 @@ fails is a bug in that fake (or in the scenario), never a skipped test.
 
 IR codes and learning, presets beyond running one (SB49: they come from
 `given`), the Bluetooth light fields, a bridge change (SB96), device actions
-(SB111), Wi-Fi, LED colours, the button's short presses, and the Play Screen
-Sync camera (no HDMI; only its unkeyed device answer exists, `M.device.HSC001`).
-None of these is written by the drivers.
+(SB111), Wi-Fi, LED colours, the button's short press in power save (SB136
+takes it awake), and the Play Screen Sync camera (no HDMI; only its unkeyed
+device answer exists, `M.device.HSC001`). None of these is written by the
+drivers. The fakes also leave out that a real box shows only its selected
+input as `linked` (AF3 of `syncbox-awake-design.md`): another input whose
+source plays reads `linked` in them, as before #602.
 
 ## 16. The [assumed] rules and the check that settles each
 
 The owner has a real box (a Play HDMI Sync Box 8K, HSB2) for a few minutes
-only, and does at most a handful of things with his hands. So the 65
-[assumed] rules are settled by the conformance probe,
-`tools/fakebox/conformance.py`, run from the VM against the box, in this
-order:
+only, and does at most a handful of things with his hands. So the 64
+[assumed] rules (65 until #602's measurements settled SB39's) are settled by
+the conformance probe, `tools/fakebox/conformance.py`, run from the VM
+against the box, in this order:
 
 1. **Hands-on step 1** (`register --twice`): two presses of the box's
    button register the probe twice under the same names; the tokens go to
@@ -707,7 +860,7 @@ SB30 to SB32, SB34, SB35, SB64, SB72, SB90, SB111 and SB113.
 | SB36 | A toggle sent as false does nothing | `toggleSyncActive` and `toggleHdmiActive` false in passthrough, `toggleSyncActive` false in powersave; then each toggle true, twice |
 | SB37 | `toggleSyncMode` of the current mode stops sync | Syncing game, `{"toggleSyncMode": "game"}` → passthrough; then `video` → video |
 | SB38 | Order video, music, game, wrapping; counted from `lastSyncMode`; wakes | From video `next` three times and `previous` once; `next` from passthrough and from powersave |
-| SB39 | Input change keeps the mode; does not wake | Syncing game, `hdmiSource` to another input: still game, now that input's `lastSyncMode`; in powersave `hdmiSource` alone: still powersave |
+| SB39 | Input change keeps the mode; does not wake (settled on the house, #598 and #602: AF7, AF17; the check stays) | Syncing game, `hdmiSource` to another input: still game, now that input's `lastSyncMode`; in powersave `hdmiSource` alone: still powersave |
 | SB40 | 15 for an input the box lacks | `{"hdmiSource": "input5"}` (`input2` on a one-input box) and `"hdmi1"` |
 | SB41 | Input cycling order and wrapping | On the last input `cycleHdmiSource` `next` → `input1`, then `previous` → the last |
 | SB42 | 15 outside 0 to 200 | 201 and −1 → 15; 0 and 200 read back |
@@ -792,4 +945,8 @@ The rules each step settles:
 
 Rules in none of the tables are shown by their sources or are conventions
 of the fakes; SB83, SB92's owner text, SB96, SB111's refusals, SB121's build
-number and §12 need no check.
+number and §12 need no check. SB130 to SB140 were measured on the house's
+box (§11B); their [fake] parts are the fakes' conventions, and what the
+house left open about them is the awake design's to measure (AM6, AM11,
+AM25, AM30, AM32 of [`syncbox-awake-design.md`](syncbox-awake-design.md)
+§14).

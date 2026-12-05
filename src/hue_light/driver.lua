@@ -361,7 +361,10 @@ end
 -- goes to the bridge (O9: the sync keeps running and the device says so),
 -- the proxy is answered with what the device knows, and the device stays
 -- online: the stream is no reason it cannot be reached (blocker() never
--- names it).
+-- names it). #602 (docs/syncbox-awake-design.md PB11, PB12, 2026-12-05): a
+-- refused HUE_SET is still passed on to the bridge, which never sends it to
+-- Hue but notes it, so that a command given as the sync ends (a Goodnight's
+-- off) is the lamp's state after it (R8); the device answers as before.
 
 -- True while the lamp, or every lamp of a zone or room, follows the TV.
 local function syncing()
@@ -401,14 +404,32 @@ local function refused(name)
 	return false
 end
 
+-- A refused HUE_SET passed on to the bridge (#602 PB11): without `group`, so
+-- the bridge takes it as the lamp's own and notes it for the sync's end; the
+-- bridge refuses it there too and sends nothing to Hue (PB12).
+local function pass_on(params)
+	local out = {}
+	for k, v in pairs(params) do
+		if k ~= "group" then
+			out[k] = v
+		end
+	end
+	send("HUE_SET", out)
+end
+
 -- Every HUE_SET and HUE_DIM goes out through here; true when it went. While
 -- the device syncs none does (O9), and the caller takes the path of a send
 -- that fails (common/device.lua): the proxy hears its CHANGING closed by a
 -- CHANGED at the level the device knows, a colour target the colour it
 -- knows, and nothing is kept for later (the bridge refuses such a command
--- too, §4.5).
+-- too, §4.5). #602 (PB11): a HUE_SET is passed on all the same (pass_on), a
+-- HUE_DIM (a hold, whose end is unknown) is not, nor a hold's turn-on from
+-- off (mem.hold_on, dev.on_hold): a hold carries nothing for the sync's end.
 local function send_light(name, params)
 	if syncing() then
+		if name == "HUE_SET" and not mem.hold_on then
+			pass_on(params)
+		end
 		return refused(name)
 	end
 	return send(name, params)
@@ -1180,6 +1201,17 @@ local function set_color(x, y, mode, rate, id, origin)
 	end
 	color_changing(target, rate, state.color_fields(st, target.x, target.y, target.mode))
 	if syncing() then
+		-- #602 (PB11): the colour of a lamp that is on is passed on for the
+		-- sync's end; nothing waits for the next turn-on (from_color_target
+		-- would store one for a lamp that is off).
+		local fields = st.on ~= false and state.color_fields(st, target.x, target.y, target.mode) or nil
+		if fields then
+			local params = { rid = st.rid }
+			for k, v in pairs(fields) do
+				params[k] = v
+			end
+			pass_on(params)
+		end
 		refused("HUE_SET")
 		return report_color()
 	end
@@ -2183,7 +2215,15 @@ function dev.on_hold(h, up, on)
 		return start_ramp(h, up, math.max(1, from), dev.holding, setting(up and "hold_up" or "hold_down"))
 	end
 	groups:end_hold("a keypad hold")
-	if not set_brightness(1, 0) then
+	-- #602 (PB11): the hold's turn-on is not passed on while the lamp syncs;
+	-- the mark ends whatever set_brightness does, a raise included (raised again).
+	mem.hold_on = true
+	local ok, on_sent = pcall(set_brightness, 1, 0)
+	mem.hold_on = nil
+	if not ok then
+		error(on_sent, 0)
+	end
+	if not on_sent then
 		return -- the turn-on never reached the bridge (logged): nothing to dim up from
 	end
 	dev.dim_after_on(h, function()

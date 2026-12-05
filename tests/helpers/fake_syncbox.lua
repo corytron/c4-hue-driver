@@ -3,8 +3,10 @@
 -- fake.syncbox(opts) as the way in; M.new(opts) makes a box without a
 -- runtime (on its own clock), for a runner that needs no C4:url.
 --
--- What the box does is docs/syncbox-behaviour.md: rules SB1 to SB129, cited
--- below by number, each with its public source or marked [assumed] there.
+-- What the box does is docs/syncbox-behaviour.md: rules SB1 to SB140, cited
+-- below by number, each with its public source or marked [assumed] there
+-- (SB130 to SB140, #602: the house box's stuck input, the cure, the re-seat,
+-- the button, measured on 2026-12-03 and 2026-12-04).
 -- The Python model (tools/fakebox/model.py) keeps the same rules, and both
 -- fakes pass every scenario of tests/fixtures/syncbox_scenarios.json. The
 -- contract is docs/fakebox-design.md (§2 the model, §4 the events); the
@@ -109,6 +111,17 @@
 --                              fixtures); false when there is none, or while the box
 --                              restarts
 --   option {name, value}       sets a quirk of the world the rules leave open (below)
+--   button_press               SB136 (#602): a short press of the box's button selects
+--                              the next input, keeping the mode; false in power save
+--                              (AM11 asks what a box does), while the box restarts or on
+--                              a one-input box
+--   app_power {state[, registration]}  AF8 (#602): another registration's power: "off"
+--                              puts the box in power save (SB35), "on" wakes it (SB34);
+--                              its lastUsed moves (SB88); false as app_stop's
+--   app_behavior {body[, registration]}  AC65 (#602): another registration's PUT
+--                              /behavior (the Hue Sync app turns a setting back on),
+--                              checked as the request is (SB60 to SB62: a refusal is an
+--                              error and changes nothing); its lastUsed moves (SB88)
 -- Time arguments also take seconds (as the Python model's), for ms.
 --
 -- Options (h.options, opts.options, the option event): the answers the probe of
@@ -127,7 +140,28 @@
 --                          with the link reading hold_state ("busy" or "connected"),
 --                          and a start inside it is refused (16)
 --   no_signal              SB78: contentSpecs reads "" ("empty") or "0 x 0 @ 0 - SDR"
---                          ("zeros", Q7) while the selected input has no link
+--                          ("zeros", Q7, the house box's reading, SB130) while the selected
+--                          input has no link
+-- and those of docs/syncbox-awake-design.md (#602), each off by default so the
+-- drivers' older specs see the box they always saw:
+--   stuck_input            false; true: SB132's stuck input (U2: an option, not a rule of
+--                          every box). After a sleep while awake on input A, any other
+--                          input B the box is then on reads plugged with SB130's values
+--                          (its source playing) while the box syncs and streams, until B
+--                          shows a picture or is healed; a sleep while awake on B (the
+--                          cure, SB138) makes B the input slept on. Whatever input an
+--                          asleep box is switched to does not count (SB140)
+--   reseat_heals           true; with stuck_input, whether another input and back heals B
+--                          (SB133: 8 times in 12): only a box that sat stuck on B for
+--                          M.RESEAT_SETTLE_MS before it left (AM5's at-once re-seat never)
+--   reset_behavior         false; true: a firmware event puts the box's own automations
+--                          back to F.behavior_defaults (AC66), keys the box has only
+--   link_lag_ms            0; above 0: a new picture's input reads plugged for that long
+--                          before linked (SB131), except a switch back to an input that
+--                          showed a picture since the wake (SB134)
+--   wake_auto_sync         false; true: SB139's auto-sync, M.WAKE_AUTO_SYNC_MS after a wake,
+--                          on a box still in passthrough on that input with
+--                          linkAutoSync 1 and a link
 --
 -- Faults of the transport (outside the scenarios, ST4), through
 -- h:fault(name, args): args a table (or true) sets one, false clears it,
@@ -173,16 +207,20 @@
 --
 -- Time: the box runs on the clock of the runtime current at fake.syncbox
 -- (c4.now_ms), or its own (M.new without one, from 0). The end of a restart
--- and of the button window, a resync's return, a start with no link ending
--- and the end of a held area (SB123, SB125, SB128) are worked out lazily, at
--- every request, event and h:view() (h.state shows them once one of those has
--- run, or h:tick()). Nothing of the box sits in c4.timers but the transport's
--- own timers of silence, latency and restarts (syncbox = true, no SetTimer
+-- and of the button window, a resync's return, a start with no link ending,
+-- the end of a held area (SB123, SB125, SB128) and a wake's auto-sync (SB139)
+-- are worked out lazily, at every request, event and h:view() (h.state shows
+-- them once one of those has run, or h:tick()); a link's lag (SB131) shows in
+-- the answers and h:view() only, h.state keeping the port's stored status.
+-- Nothing of the box sits in c4.timers but the transport's own timers of
+-- silence, latency and restarts (syncbox = true, no SetTimer
 -- call recorded).
 --
 -- The handle:
 --   h.state, h.device, h.registrations, h.button_held   as above
 --   h.options   the quirks above, by name (opts.options sets them at the start)
+--   h.seat      what the box keeps of its last sleep and wake (#602, S.new below):
+--               slept_on, fine, pictured, showing, on_since, away, lag, wake, synced
 --   h.requests  every request to the box, in order: { method, url, path (the
 --               URL's path, "/api/v1/device"), resource (after /api/v1:
 --               "/device", "" for /api/v1, nil off the API), headers (a copy,
@@ -242,6 +280,9 @@ M.OTHER_ID = "0A1B2C3D4E60"    -- other_id's box (a placeholder, CLAUDE.md)
 M.OVERSIZED_BYTES = 300000     -- over the box client's 256 KB (max_body)
 M.LATENCY_MS = 1000
 M.MAX_HOPS = 5                 -- redirects C4:url follows [assumed: curl 47 after]
+M.RESEAT_SETTLE_MS = 5000      -- SB133 [fake]: a re-seat heals only a box stuck on the input this long
+                               --    (AM5's 2 s never healed, AM20's 10 s did; no rule found, AF19)
+M.WAKE_AUTO_SYNC_MS = 13000    -- SB139: the house box synced by itself 13.0 s after a wake (AF16)
 
 local boxes = {}   -- address -> handle; M.reset empties it
 
@@ -410,12 +451,21 @@ V.OPTIONS = {
 	hold_ms = { default = 0, number = true },
 	hold_state = { default = "busy", take = U.set({ "busy", "connected" }) },
 	no_signal = { default = "empty", take = U.set({ "empty", "zeros" }) },
+	-- #602 (docs/syncbox-awake-design.md; SB130 to SB140)
+	stuck_input = { default = false, take = U.set({ true, false }) },
+	reseat_heals = { default = true, take = U.set({ true, false }) },
+	reset_behavior = { default = false, take = U.set({ true, false }) },
+	link_lag_ms = { default = 0, number = true },
+	wake_auto_sync = { default = false, take = U.set({ true, false }) },
 }
+-- The options whose change the signal fields follow at once (R.refresh_signal).
+V.SIGNAL_OPTIONS = U.set({ "no_signal", "stuck_input" })
 
 -- The box's rules ----------------------------------------------------------------
 
 local R = {}
 local T = {}   -- the clock (below)
+local S = {}   -- the seat: the input slept on, the stuck input and its cures (#602, below)
 
 function R.exec(box)
 	local e = box.state.execution
@@ -481,22 +531,38 @@ function R.output_loss_ends(box)
 	return box.options.output_loss_ends_sync ~= false and not R.solo(box)
 end
 
--- The status a port reads: a linked port reads plugged in powersave (SB72);
--- the output of a solo box reads unplugged (SB129).
-function R.reads(box, name)
+-- The status a port has for the box's own rules: a linked port reads plugged
+-- in powersave (SB72), and so does a stuck selected input (SB132); the output
+-- of a solo box reads unplugged (SB129).
+function R.status(box, name)
 	local port = R.port(box, name)
 	if not port then return nil end
 	if name == "output" and R.solo(box) then return "unplugged" end
-	if port.status == "linked" and R.exec(box).mode == "powersave" then return "plugged" end
+	if port.status == "linked" and (R.exec(box).mode == "powersave"
+		or (name == R.exec(box).hdmiSource and S.stuck(box, name))) then
+		return "plugged"
+	end
 	return port.status
 end
 
+-- The status a read shows: R.status, and a new picture's link held back for
+-- link_lag_ms (SB131).
+function R.reads(box, name)
+	local status = R.status(box, name)
+	local lag = box.seat.lag
+	if status == "linked" and lag and lag.input == name and T.now(box) < lag.due then
+		return "plugged"
+	end
+	return status
+end
+
 -- The selected input when it and the output both read linked (SB73), else nil;
--- a solo box needs the input only (SB129).
+-- a solo box needs the input only (SB129). A link's lag (SB131) is the view's
+-- only: the rules see the link as it is.
 function R.linked_pair(box)
 	local input = R.input(box, R.exec(box).hdmiSource)
-	if input and R.reads(box, input) == "linked"
-		and (R.solo(box) or not R.port(box, "output") or R.reads(box, "output") == "linked") then
+	if input and R.status(box, input) == "linked"
+		and (R.solo(box) or not R.port(box, "output") or R.status(box, "output") == "linked") then
 		return input
 	end
 	return nil
@@ -616,24 +682,40 @@ function R.end_stale(box)
 	end
 end
 
+-- Whether the selected input shows a picture: the box awake, the input's
+-- source linked, and the input not stuck (SB78, SB132).
+function R.picture(box)
+	local e = R.exec(box)
+	local port = R.port(box, e.hdmiSource)
+	return port ~= nil and e.mode ~= "powersave" and port.status == "linked" and not S.stuck(box, e.hdmiSource)
+end
+
 -- hdmi.contentSpecs and the two flags from the selected input's link (SB78):
--- the fixture's signal while it reads linked, "" and false otherwise. Only
--- the fields the box has.
-function R.refresh_signal(box)
+-- the fixture's signal while it shows a picture, "" (or no_signal's zeros) and
+-- false otherwise; a stuck input with its source playing reads SB130's zeros,
+-- and its audio flag as the source's (AF4: it may still read true). Only the
+-- fields the box has. Then the seat's look (S.look); `switched` when an input
+-- change brought it (SB134).
+function R.refresh_signal(box, switched)
 	local hdmi = box.state.hdmi
 	if type(hdmi) ~= "table" then return end
-	local linked = R.reads(box, R.exec(box).hdmiSource) == "linked"
+	local e = R.exec(box)
+	local picture = R.picture(box)
+	local port = R.port(box, e.hdmiSource)
+	local dark = port ~= nil and port.status == "linked" and e.mode ~= "powersave" and S.stuck(box, e.hdmiSource)
 	local signal = box.signal
-	local none = box.options.no_signal == "zeros" and M.NO_SIGNAL_ZEROS or ""   -- SB78, Q7
-	if hdmi.contentSpecs ~= nil then hdmi.contentSpecs = linked and signal.specs or none end
-	if hdmi.videoSyncSupported ~= nil then hdmi.videoSyncSupported = linked and signal.video end
-	if hdmi.audioSyncSupported ~= nil then hdmi.audioSyncSupported = linked and signal.audio end
+	local none = (dark or box.options.no_signal == "zeros") and M.NO_SIGNAL_ZEROS or ""   -- SB78, Q7, SB130
+	if hdmi.contentSpecs ~= nil then hdmi.contentSpecs = picture and signal.specs or none end
+	if hdmi.videoSyncSupported ~= nil then hdmi.videoSyncSupported = picture and signal.video end
+	if hdmi.audioSyncSupported ~= nil then hdmi.audioSyncSupported = (picture or dark) and signal.audio end
+	S.look(box, picture and e.hdmiSource or nil, switched)
 end
 
 -- The one way the mode changes: the fields that go with it follow (SB3 to
--- SB6, SB78).
+-- SB6, SB78), and the seat hears of a sleep or a wake (S.mode).
 function R.set_mode(box, mode)
 	local e = R.exec(box)
+	local was = e.mode
 	e.mode = mode
 	e.syncActive = V.SYNC[mode] ~= nil
 	if e.hdmiActive ~= nil or type(box.state.hdmi) == "table" then
@@ -644,6 +726,7 @@ function R.set_mode(box, mode)
 		local port = R.port(box, e.hdmiSource)
 		if port then port.lastSyncMode = mode end
 	end
+	S.mode(box, was, mode)
 	R.refresh_signal(box)
 	R.stream(box)
 end
@@ -661,14 +744,143 @@ function R.powersave(box)
 end
 
 -- The selected input; a syncing box keeps its mode, which becomes the new
--- input's lastSyncMode (SB39).
+-- input's lastSyncMode (SB39); the seat hears of it (S.switch: a re-seat,
+-- SB133).
 function R.switch_input(box, name)
 	local e = R.exec(box)
 	if e.hdmiSource == name then return end
+	S.switch(box, e.hdmiSource, name)
 	e.hdmiSource = name
 	local port = R.port(box, name)
 	if port and V.SYNC[e.mode] then port.lastSyncMode = e.mode end
-	R.refresh_signal(box)
+	R.refresh_signal(box, true)
+end
+
+-- The box's own automations back to the fixtures' defaults (the option
+-- reset_behavior at a firmware event, AC66): only the keys the box has; the
+-- wiring and picture settings are kept.
+function R.reset_behavior(box)
+	local b, d = box.state.behavior, F().behavior_defaults
+	if type(b) ~= "table" or type(d) ~= "table" then return end
+	for key, value in pairs(d.box or {}) do
+		if b[key] ~= nil and type(b[key]) ~= "table" then b[key] = value end
+	end
+	for key, flags in pairs(b) do
+		if type(key) == "string" and key:match("^input%d+$") and type(flags) == "table" then
+			for name, value in pairs(d.input or {}) do
+				if flags[name] ~= nil then flags[name] = value end
+			end
+		end
+	end
+end
+
+-- The seat (#602, SB131 to SB135, SB138, SB139). box.seat holds:
+--   slept_on  the input the box was awake on when it last went to sleep (a box
+--             that starts asleep: its selected input; nil before any sleep, when
+--             no input is ever stuck)
+--   fine      the inputs that showed a picture, or were healed, since the wake
+--   pictured  those that showed a picture since the wake (SB131, SB134)
+--   showing   the input that showed a picture at the last look, or nil
+--   on_since  when the box woke or last changed input while awake
+--   away      { input, stuck_ms }: the stuck input the box last left, awake
+--   lag       { input, due }: a new picture's link, held back until due (SB131)
+--   wake      the count of wakes (a wake's auto-sync is its own, SB139)
+--   synced    whether the box synced since the last wake
+function S.new(box)
+	local e = R.exec(box)
+	box.seat = { fine = {}, pictured = {}, on_since = T.now(box), wake = 0, synced = false,
+		slept_on = e.mode == "powersave" and R.input(box, e.hdmiSource) or nil }
+	if R.picture(box) then
+		box.seat.showing = e.hdmiSource
+		box.seat.fine[e.hdmiSource], box.seat.pictured[e.hdmiSource] = true, true
+	end
+end
+
+-- Whether input `name` is stuck (SB132): the option on, the box awake after a
+-- sleep the fake saw, and the input neither the one slept on nor fine.
+function S.stuck(box, name)
+	local seat = box.seat
+	return box.options.stuck_input == true and seat ~= nil and seat.slept_on ~= nil and name ~= nil
+		and R.exec(box).mode ~= "powersave" and name ~= seat.slept_on and not seat.fine[name]
+end
+
+-- A mode change: a sleep from an awake mode records the input the box was
+-- awake on (SB135, SB138; an input switched to while asleep never counts,
+-- SB140); a wake starts a new seat and, under wake_auto_sync, the clock of
+-- SB139's auto-sync.
+function S.mode(box, was, mode)
+	local seat = box.seat
+	if mode == "powersave" and was ~= "powersave" then
+		seat.slept_on = R.input(box, R.exec(box).hdmiSource) or seat.slept_on
+		seat.away, seat.lag = nil, nil
+	elseif was == "powersave" and mode ~= "powersave" then
+		seat.fine, seat.pictured, seat.away, seat.lag = {}, {}, nil, nil
+		seat.on_since = T.now(box)
+		seat.wake = seat.wake + 1
+		seat.synced = false
+		if box.options.wake_auto_sync == true then
+			box.timed[#box.timed + 1] = { kind = "wake_sync", due = T.now(box) + M.WAKE_AUTO_SYNC_MS,
+				wake = seat.wake, input = R.exec(box).hdmiSource }
+		end
+	end
+	if V.SYNC[mode] then seat.synced = true end
+end
+
+-- An input change while awake (SB133): leaving a stuck input notes how long the
+-- box sat stuck on it (unless the box is already away from another one: the
+-- inputs it passes through on the way back are no re-seat of their own); coming
+-- back to it heals it when reseat_heals is on and the box had sat there
+-- M.RESEAT_SETTLE_MS or more. An asleep box notes nothing (SB140).
+function S.switch(box, from, to)
+	local seat = box.seat
+	if R.exec(box).mode == "powersave" then return end
+	local now = T.now(box)
+	if from ~= nil and S.stuck(box, from) and (seat.away == nil or seat.away.input == from) then
+		seat.away = { input = from, stuck_ms = now - (seat.on_since or now) }
+	end
+	if seat.away and seat.away.input == to then
+		if box.options.reseat_heals ~= false and seat.away.stuck_ms >= M.RESEAT_SETTLE_MS then
+			seat.fine[to] = true
+		end
+		seat.away = nil
+	end
+	seat.on_since = now
+end
+
+-- The look after every change (R.refresh_signal): an input that starts to show
+-- a picture is fine and pictured from then on; its link reads plugged for
+-- link_lag_ms first (SB131), unless an input change brought the box back to an
+-- input that showed a picture since the wake (SB134).
+function S.look(box, showing, switched)
+	local seat = box.seat
+	if seat == nil then return end
+	if showing ~= nil and seat.showing ~= showing then
+		local lag = tonumber(box.options.link_lag_ms) or 0
+		if lag > 0 and not (switched and seat.pictured[showing]) then
+			seat.lag = { input = showing, due = T.now(box) + lag }
+		else
+			seat.lag = nil
+		end
+		seat.fine[showing], seat.pictured[showing] = true, true
+	elseif showing == nil then
+		seat.lag = nil
+	end
+	seat.showing = showing
+end
+
+-- SB139: a wake's auto-sync, M.WAKE_AUTO_SYNC_MS after the wake: a box still
+-- awake in passthrough on the input it woke on, not synced since, whose input
+-- links (with the output, SB73) and has linkAutoSync 1, syncs in the input's
+-- lastSyncMode when the link takes a stream.
+function S.wake_sync(box, item)
+	local seat, e = box.seat, R.exec(box)
+	if item.wake ~= seat.wake or seat.synced or e.mode ~= "passthrough" or e.hdmiSource ~= item.input then
+		return
+	end
+	if R.linked_pair(box) ~= item.input or not R.link_ok(box) then return end
+	local b = box.state.behavior
+	local flags = type(b) == "table" and type(b[item.input]) == "table" and b[item.input] or {}
+	if flags.linkAutoSync == 1 then R.set_mode(box, R.resume_mode(box)) end
 end
 
 -- hueTarget as sent, groupId the key (SB7, SB48); an invalidgroup link
@@ -760,12 +972,14 @@ function R.relink(box, item)
 end
 
 -- What falls due on the box's clock: a resync's return, a start with no link
--- ending (SB125).
+-- ending (SB125), a wake's auto-sync (SB139).
 function R.run_timed(box, item)
 	if item.kind == "relink" then
 		R.relink(box, item)
 	elseif item.kind == "revert" then
 		if R.exec(box).mode == item.mode and not R.input_linked(box) then R.stop_sync(box) end
+	elseif item.kind == "wake_sync" then
+		S.wake_sync(box, item)
 	end
 end
 
@@ -1265,8 +1479,15 @@ function A.view(box)
 	end
 	view.registrations = REG.public(box)
 	local hdmi = box.state.hdmi
-	local asleep, solo = R.exec(box).mode == "powersave", R.solo(box)
-	if type(hdmi) == "table" and (asleep or solo) then
+	local masked_any = false
+	if type(hdmi) == "table" then
+		for name, port in pairs(hdmi) do
+			if type(port) == "table" and port.status ~= nil and R.reads(box, name) ~= port.status then
+				masked_any = true
+			end
+		end
+	end
+	if masked_any then
 		view.hdmi = {}
 		for name, port in pairs(hdmi) do
 			local reads = type(port) == "table" and port.status ~= nil and R.reads(box, name) or nil
@@ -1299,7 +1520,8 @@ end
 
 -- A write, whole or not at all: the state and the box's own fields come back
 -- as they were when it is refused (SB20).
-local WRITE_FIELDS = { "foreign", "batch", "down_until", "down_refuses", "button_held", "button_until", "stale" }
+local WRITE_FIELDS = { "foreign", "batch", "down_until", "down_refuses", "button_held", "button_until", "stale",
+	"seat" }
 
 function A.write(box, rec, handler, arg)
 	local body = REG.json_body(rec)
@@ -1489,9 +1711,9 @@ function E.idle(box, args)
 	end
 	local any_linked = false
 	for _, input in ipairs(R.inputs(box)) do
-		if R.reads(box, input) == "linked" then any_linked = true end
+		if R.status(box, input) == "linked" then any_linked = true end
 	end
-	local output_linked = R.solo(box) or not R.port(box, "output") or R.reads(box, "output") == "linked"
+	local output_linked = R.solo(box) or not R.port(box, "output") or R.status(box, "output") == "linked"
 	if any_linked and output_linked then
 		return false
 	end
@@ -1585,6 +1807,9 @@ function E.firmware(box, args)
 	if type(box.device) == "table" then
 		box.device.firmwareVersion, box.device.buildNumber, box.device.apiLevel =
 			d.firmwareVersion, d.buildNumber, d.apiLevel
+	end
+	if box.options.reset_behavior == true then
+		R.reset_behavior(box)   -- AC66: the update puts the box's own automations back on
 	end
 	return E.reboot(box, args)
 end
@@ -1691,6 +1916,16 @@ local function app_registration(box, wanted)
 	return best
 end
 
+-- A registration's lastUsed moves to now (SB88).
+local function touch(box, id)
+	local listed = type(box.state.registrations) == "table" and box.state.registrations[id]
+	if box.reg_times[id] then
+		box.reg_times[id].lastUsed = T.now(box)
+	elseif type(listed) == "table" then
+		listed.lastUsed = T.now(box)
+	end
+end
+
 -- SB126: another registration's PUT ends a sync, the link steady, and moves
 -- that registration's lastUsed (SB88).
 function E.app_stop(box, args)
@@ -1701,14 +1936,73 @@ function E.app_stop(box, args)
 	if not id then
 		return false
 	end
-	local listed = type(box.state.registrations) == "table" and box.state.registrations[id]
-	if box.reg_times[id] then
-		box.reg_times[id].lastUsed = T.now(box)
-	elseif type(listed) == "table" then
-		listed.lastUsed = T.now(box)
-	end
+	touch(box, id)
 	R.stop_sync(box)
 	return true
+end
+
+-- AF8 (#602): another registration's power, as the Hue Sync app's or the Hue
+-- app's switch sends it: "off" puts the box in power save (SB35), "on" wakes it
+-- to passthrough (SB34, a request: no auto-sync at once); its lastUsed moves
+-- (SB88). false as app_stop's.
+function E.app_power(box, args)
+	assert(args.state == "off" or args.state == "on", "h:event app_power: state is off or on")
+	if box.down_until then
+		return false
+	end
+	local id = app_registration(box, args.registration)
+	if not id then
+		return false
+	end
+	touch(box, id)
+	if args.state == "off" then R.powersave(box) else R.power_on(box) end
+	return true
+end
+
+-- AC65 (#602): another registration's PUT /behavior (the Hue Sync app turns a
+-- setting back on): checked whole as the request is (SB60 to SB62, SB20); a
+-- refusal is an error and changes nothing. Its lastUsed moves (SB88). false as
+-- app_stop's.
+function E.app_behavior(box, args)
+	assert(type(args.body) == "table" and next(args.body) ~= nil, "h:event app_behavior: body is a behavior object")
+	assert(type(box.state.behavior) == "table", "h:event app_behavior: the box has no behavior resource")
+	if box.down_until then
+		return false
+	end
+	local id = app_registration(box, args.registration)
+	if not id then
+		return false
+	end
+	local saved = U.copy(box.state.behavior)
+	local ok, err = pcall(W.behavior, box, U.copy(args.body))
+	if not ok then
+		U.restore(box.state.behavior, saved)
+		if getmetatable(err) == Refusal then
+			error("h:event app_behavior: the box refuses the body (" .. tostring(err.name) .. ")", 0)
+		end
+		error(err, 0)
+	end
+	touch(box, id)
+	return true
+end
+
+-- SB136 (#602): a short press of the box's button selects the next input in
+-- the model's order, wrapping round, keeping the mode (SB39), then auto-sync as
+-- a switch by itself (SB73). The fakes ignore it in power save (AM11 asks what
+-- a box does), while the box restarts and on a one-input box.
+function E.button_press(box)
+	local e = R.exec(box)
+	if box.down_until or e.mode == "powersave" or type(box.state.hdmi) ~= "table" then
+		return false
+	end
+	local nxt = U.cycle(R.inputs(box), e.hdmiSource, "next")
+	if nxt == nil or nxt == e.hdmiSource then
+		return false
+	end
+	return R.with_autosync(box, function()
+		R.switch_input(box, nxt)
+		return true
+	end)
 end
 
 -- A quirk of the world (header, "Options"): name and value.
@@ -1722,7 +2016,7 @@ function E.option(box, args)
 		assert(rule.take[value], "h:event option: " .. args.name .. " does not take " .. tostring(value))
 	end
 	box.options[args.name] = value
-	if args.name == "no_signal" then R.refresh_signal(box) end
+	if V.SIGNAL_OPTIONS[args.name] then R.refresh_signal(box) end
 	return true
 end
 
@@ -2148,6 +2442,7 @@ function M.new(opts, c4, hidden)
 			if type(group) == "table" and group.active then box.foreign = id end
 		end
 	end
+	S.new(box)   -- the seat (#602): what the box shows now
 	if not hidden then
 		boxes[box.address] = box
 	end

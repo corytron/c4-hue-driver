@@ -62,6 +62,7 @@ EVENTS = frozenset(
     {
         "button", "cec_active_source", "hotplug", "signal", "tv_standby", "usb_power_lost", "idle", "bridge",
         "rename", "app_deletes", "firmware", "reboot", "advance", "address", "resync", "app_stop", "option",
+        "button_press", "app_power", "app_behavior",  # #602, docs/syncbox-behaviour.md §11B
     }
 )  # fmt: skip
 EXPECT_KEYS = frozenset(
@@ -71,6 +72,7 @@ EXPECT_KEYS = frozenset(
 HTTPS_SAMPLE = (
     "SC-REQ-1", "SC-REQ-2", "SC-REQ-4", "SC-REQ-8", "SC-STATE-6", "SC-ORDER-1", "SC-PAIR-1", "SC-PAIR-12",
     "SC-BRIDGE-4", "SC-EVT-12", "SC-DEV-4", "SC-BEH-6", "SC-RESYNC-1", "SC-STALE-1", "SC-APPSTOP-2",
+    "SC-CURE-1", "SC-SETTING-1",  # #602
 )  # fmt: skip
 
 _MISSING = object()

@@ -1,18 +1,21 @@
 -- The box's programming surface (#568, docs/hdmi-sync-stage4-design.md §3,
 -- contracts C1.6 to C1.9 in docs/hdmi-sync-contracts.md, design
--- docs/hdmi-sync-design.md §5.3 and §5.5): the twelve commands as writes for
--- syncbox/queue.lua, the ten variables, the fifteen events (twelve from the
--- box's state, three from the Resume Guard), the seven conditionals, and the
--- manual hold the periods keep.
+-- docs/hdmi-sync-design.md §5.3 and §5.5; #602, docs/syncbox-awake-design.md
+-- 3.4, 5.4 and 7.7): the fifteen commands as writes for syncbox/queue.lua, the
+-- eleven variables, the seventeen events (twelve from the box's state, three
+-- from the Resume Guard, two from the driver's Ready), the eight
+-- conditionals, and the manual hold the periods keep.
 --
 --   local p = programming.new{ queue, model_now, periods, period, areas,
 --                              last_action, on_busy, changed, log,
 --                              set_variable, fire_event, add_variable,
---                              persist_get, persist_set }
---   p:init()         OnDriverInit: the ten variables (C1.9) added in their
---                    fixed order, read-only, each at its persisted value (the
---                    tenth, SYNC_INTERRUPTED, is volatile: always "0" at
---                    start, never persisted)
+--                              persist_get, persist_set, started, get_ready,
+--                              fix_picture, selected, name, now }
+--   p:init()         OnDriverInit: the eleven variables (C1.9) added in
+--                    their fixed order, read-only, each at its persisted
+--                    value (the tenth, SYNC_INTERRUPTED, and the eleventh,
+--                    SYNC_READY, are volatile: always "0" at start, never
+--                    persisted)
 --   p:command(name, params)  a programming command (ExecuteCommand; the
 --                    names of C1.6, spaces or "_" alike, any case) -> true
 --                    when queued, else false and why; every outcome ends
@@ -35,6 +38,19 @@
 --                    given_up or released that finds SYNC_ACTIVE at "0"
 --                    releases the periods' holds (the stop that skipped it,
 --                    below, is now final) -> true, or false and why
+--   p:ready(flag)    the driver's settled Ready (#602, design 5.4, 5.5; from
+--                    the seat module's view inside a cure window, 7.5):
+--                    SYNC_READY set first, then Sync Ready (16) or Sync Not
+--                    Ready (17); the first value after a start is a baseline
+--                    (set, no event), and an unchanged one does nothing ->
+--                    true when the variable changed
+--   p:ready_seen(flag)  the same with the settle done here, for a driver that
+--                    hands over every read's Ready: a new value is taken once
+--                    a second call at least READY_SETTLE_MS after the first
+--                    gives it again (two reads 2 s apart, design 5.4) -> true
+--                    while a change waits for that confirming read (the
+--                    driver may ask the poller for one READY_SETTLE_MS later,
+--                    design 4.8)
 --   p:test(name, params)  TestCondition for the conditionals of C1.8
 --   p:manual(field)  "intensity" or "brightness" changed by hand: the
 --                    periods hold it (design 5.3)
@@ -81,6 +97,35 @@
 --                persist_set(key, value): default C4:SetVariable,
 --                C4:FireEventByID, C4:AddVariable, C4:PersistGetValue,
 --                C4:PersistSetValue
+--   started(origin)  optional (#602, design 4.6): told after every Control4
+--                start-type intent this module queues (a write that starts a
+--                sync or names a sync mode, Wake, Get Ready, Fix Sync Picture),
+--                so keep-awake wakes through its back-off and holds and resets
+--                the back-off (awake:started). `origin` is the command's key
+--                with "_" for spaces: "start_sync", "toggle_sync",
+--                "set_sync_mode", "apply_sync_settings", "wake", "get_ready",
+--                "fix_sync_picture"
+--   get_ready(done)  the driver's Get Ready (#602, design 5.4): wakes the box
+--                (an `alone` write, AR2), puts it on Control4's input where
+--                the wiring names one (a Control4 selection, 8.2) and, with
+--                seat.SEAT_AT_REST, SR4's sleep and wake; starts no sync. It
+--                returns ok, text (said at once in Last Action: "Getting the
+--                sync box ready on HDMI 1") and may call done(ok, text) once
+--                later (its text, when given, said then)
+--   fix_picture(done)  the driver's Fix Sync Picture (#602, design 7.7, AD13
+--                of 2026-12-05): one run of the seat module's sequence (the
+--                input re-seat, then a short power save and wake if there is
+--                still no picture). It returns ok, text: false and why when
+--                refused (said as "Fix Sync Picture not done: <why>"), else
+--                true and the run's first line, said at once; done(ok, text)
+--                once when the run ends, its line said then. The Composer
+--                action of the same name reaches this command's handler (one
+--                dispatch key, Fix_Sync_Picture), so both say the same
+--   selected(n)  optional (#602, design 8.2): a Select HDMI Input the queue
+--                took, the input Control4 chose: the put-back's target
+--   name()       optional: the device's name for Power Save's refusal
+--                (default "the sync box")
+--   now()        optional: ms for p:ready_seen (default C4:GetTime)
 --
 -- DriverWorks facts:
 --   - C4:AddVariable(identifier, strValue, strVarType, bReadOnly, bHidden)
@@ -137,6 +182,30 @@
 --     Apply Sync Settings's own intensity and brightness are manual: the
 --     periods hold them until the source changes or sync stops, both seen
 --     here in the reads (any cause).
+--   - The box rests awake (#602, design 3.4, AQ2 of 2026-12-04): Power Save
+--     keeps its name, its place and its sort order, because commands must not
+--     be removed from a released driver [verified: SDK
+--     docs-driverworks-fundamentals 14_updating_released_drivers/
+--     _2-DRIVERUPDATECONSIDERATIONS.md], and is refused: nothing is sent,
+--     Last Action says so, and the log warns once a run so a dealer finds the
+--     programming that still calls it. The only power save the driver sends
+--     is the seat module's cure (R7), never from programming. Wake, Get Ready
+--     and the writes that start a sync are Control4 start-type intents
+--     (deps.started).
+--   - Fix Sync Picture (#602, design 7.7, the owner's decision of 2026-12-05)
+--     is appended after Get Ready, so no id or sort order moves [verified: SDK
+--     docs-driverworks-fundamentals 14_updating_released_drivers/
+--     _2-DRIVERUPDATECONSIDERATIONS.md]: a Control4 start-type intent once the
+--     run began (deps.started), never refused for want of a dark sync.
+--   - Get Ready, Sync Ready and Sync Not Ready, SYNC_READY and BOOL_SYNC_READY
+--     are appended, so no id moves (design 5.4). SYNC_READY is added last in
+--     OnDriverInit [verified: SDK docs-driverworks-api 36_variable/
+--     _1-AddVariable.md]; volatile, like SYNC_INTERRUPTED. Ready is the
+--     driver's (5.5: awake, linked to the bridge, an area, no firmware
+--     action, on Control4's input where the wiring names one; never a
+--     picture); inside a cure window the driver computes it from the seat
+--     module's view, so a cure moves neither the variable nor events 16 and
+--     17 (7.5, 7.6).
 
 local num = require("common.num")
 
@@ -147,10 +216,12 @@ programming.STEP = 10       -- Sync Brighter and Sync Dimmer (design 5.6)
 programming.LEAVE = "Leave" -- Apply Sync Settings: a field left as it is
 programming.NAME_MAX = 64   -- bytes of a name kept in a variable
 programming.PARAM_MAX = 40  -- bytes of a parameter quoted in Last Action
+programming.READY_SETTLE_MS = 2000 -- p:ready_seen: two reads at least this far apart (design 5.4)
 
--- C1.9, in this order for good (ids 1001 to 1010 when none existed). A
--- `volatile` variable (the tenth, #586) is the guard's: it starts at its
--- default, is never read back from the store and never written to it.
+-- C1.9, in this order for good (ids 1001 to 1011 when none existed). A
+-- `volatile` variable (the tenth, #586, the guard's; the eleventh, #602, the
+-- driver's Ready) starts at its default, is never read back from the store
+-- and never written to it.
 programming.VARIABLES = {
 	{ name = "SYNC_ACTIVE", type = "BOOL", default = "0" },
 	{ name = "SYNC_MODE", type = "STRING", default = "off" },
@@ -162,6 +233,8 @@ programming.VARIABLES = {
 	{ name = "POWER", type = "STRING", default = "powersave" },
 	{ name = "ONLINE", type = "BOOL", default = "0" },
 	{ name = "SYNC_INTERRUPTED", type = "BOOL", default = "0", volatile = true },
+	-- #602 (design 5.4, 5.5): the driver's Ready, appended.
+	{ name = "SYNC_READY", type = "BOOL", default = "0", volatile = true },
 }
 
 -- C1.7: ids fixed, never renumbered.
@@ -171,15 +244,19 @@ programming.EVENTS = {
 	SYNC_TAKEN_OVER = 8, POWERED_ON = 9, POWER_SAVE = 10, ONLINE = 11, OFFLINE = 12,
 	-- The Resume Guard's (#586), appended.
 	SYNC_INTERRUPTED = 13, SYNC_RESUMED = 14, SYNC_RESUME_GIVEN_UP = 15,
+	-- The driver's Ready (#602, design 5.4), appended.
+	SYNC_READY = 16, SYNC_NOT_READY = 17,
 }
 programming.EVENT_NAMES = { "Sync Started", "Sync Stopped", "Sync Mode Changed", "Intensity Changed",
 	"Brightness Changed", "HDMI Input Changed", "Entertainment Area Changed", "Sync Taken Over", "Powered On",
-	"Power Save", "Online", "Offline", "Sync Interrupted", "Sync Resumed", "Sync Resume Given Up" }
+	"Power Save", "Online", "Offline", "Sync Interrupted", "Sync Resumed", "Sync Resume Given Up", "Sync Ready",
+	"Sync Not Ready" }
 
--- C1.6, in its order.
+-- C1.6, in its order; Get Ready appended (#602), Power Save kept in its
+-- place and refused (design 3.4); Fix Sync Picture appended (design 7.7).
 programming.COMMANDS = { "Start Sync", "Stop Sync", "Toggle Sync", "Set Sync Mode", "Set Intensity",
 	"Next Intensity", "Set Brightness", "Adjust Brightness", "Set Entertainment Area", "Apply Sync Settings",
-	"Power Save", "Wake", "Select HDMI Input" }
+	"Power Save", "Wake", "Select HDMI Input", "Get Ready", "Fix Sync Picture" }
 
 -- C1.8: `name` is the <name> driver.xml gives each (TestCondition's first
 -- argument), `label` the contract's; both are taken.
@@ -194,6 +271,8 @@ programming.CONDITIONALS = {
 	{ name = "NUMBER_BRIGHTNESS", label = "Brightness", kind = "NUMBER", var = "BRIGHTNESS", min = 0, max = 200 },
 	{ name = "BOOL_POWERED_ON", label = "Powered On", kind = "BOOL", var = "POWER" },
 	{ name = "BOOL_ONLINE", label = "Online", kind = "BOOL", var = "ONLINE" },
+	-- #602 (design 5.4), appended.
+	{ name = "BOOL_SYNC_READY", label = "Sync Ready", kind = "BOOL", var = "SYNC_READY" },
 }
 
 -- C1.1 and design 5.6: the UI Buttons as commands.
@@ -223,8 +302,13 @@ programming.TEXT = {
 		landed = "the box did not change the entertainment area" },
 	apply = { ok = "Sync settings applied: %s", no = "Sync settings not applied",
 		landed = "the box did not show them" },
-	power_save = { ok = "Power save", no = "Not turned off", landed = "the box did not go to power save" },
+	-- #602 (design 3.4): refused, nothing sent; %s is the device's name.
+	power_save = { no = "Not done: %s stays awake; the driver no longer lets it rest in power save (#602)" },
 	wake = { ok = "Awake", no = "Not turned on", landed = "the box did not wake from power save" },
+	get_ready = { ok = "Getting the sync box ready", no = "Not made ready" },
+	-- #602 (design 7.7): the driver's words come first; these only stand in.
+	fix_picture = { ok = "Fix Sync Picture: running", no = "Fix Sync Picture not done",
+		ended = "Fix Sync Picture ended" },
 	input = { ok = "HDMI %d%s selected: the Control4 room does not follow it", no = "Not switched",
 		landed = "the box did not change input" },
 	BUSY = "another app streams to the Hue Bridge's entertainment area, so the box is busy",
@@ -323,9 +407,16 @@ function programming.new(deps)
 	end
 	p.persist_get = deps.persist_get or function(k) return C4:PersistGetValue(k) end
 	p.persist_set = deps.persist_set or function(k, v) C4:PersistSetValue(k, v) end
+	p.now = deps.now or function()
+		local ok, ms = pcall(C4.GetTime, C4)
+		return ok and type(ms) == "number" and ms or os.time() * 1000
+	end
 	p.vars = {}       -- name -> the text the variable holds
 	p.known = {}      -- name -> true once a read (or the store) gave it
 	p.area = nil      -- the area id ENTERTAINMENT_AREA names ("" none), nil never known
+	p.ready_known = false   -- p:ready gave SYNC_READY since the start (#602: the first is a baseline)
+	p.ready_pending = nil   -- p:ready_seen: { value, since } waiting for its confirming read
+	p.power_save_warned = false
 	for _, v in ipairs(programming.VARIABLES) do
 		p.vars[v.name] = v.default
 	end
@@ -351,6 +442,28 @@ function P:_model()
 		end
 	end
 	return nil
+end
+
+function P:_name()
+	local f = self.deps.name
+	if type(f) == "function" then
+		local ok, n = pcall(f)
+		if ok and type(n) == "string" and n ~= "" then
+			return name_text(n)
+		end
+	end
+	return "the sync box"
+end
+
+-- A Control4 start-type intent queued (#602, design 4.6): deps.started.
+function P:_started(command)
+	local f = self.deps.started
+	if type(f) == "function" then
+		local ok, err = pcall(f, (key(command):gsub(" ", "_")))
+		if not ok then
+			self.log.warn("programming: the start-type intent could not be told: %s", tostring(err))
+		end
+	end
 end
 
 function P:_say(text)
@@ -655,6 +768,58 @@ function P:interruption(kind)
 	return true
 end
 
+-- Ready (#602, design 5.4, 5.5) ---------------------------------------------------------------
+-- The variable is set before the event that reports it (C1.9); nothing here
+-- is stored: SYNC_READY is volatile. The first value after a start is a
+-- baseline: set (even when it reads as the default, since Director keeps a
+-- variable's value across an update in place) and no event.
+
+function P:ready(flag)
+	local to = flag and "1" or "0"
+	local baseline = not self.ready_known
+	self.ready_known, self.ready_pending = true, nil
+	local was = self.vars.SYNC_READY
+	if to == was and not baseline then
+		return false
+	end
+	self.vars.SYNC_READY = to
+	local ok, err = pcall(self.set_variable, "SYNC_READY", to)
+	if not ok then
+		self.log.warn("programming: SetVariable SYNC_READY failed: %s", tostring(err))
+	end
+	if to == was then
+		return false
+	end
+	if not baseline then
+		self:_fire({ to == "1" and E.SYNC_READY or E.SYNC_NOT_READY }, "ready")
+	end
+	self:_changed({ "SYNC_READY" })
+	return true
+end
+
+function P:ready_seen(flag)
+	local to = flag and true or false
+	if not self.ready_known then
+		self:ready(to)
+		return false
+	end
+	if to == (self.vars.SYNC_READY == "1") then
+		self.ready_pending = nil
+		return false
+	end
+	local now = self.now()
+	local waiting = self.ready_pending
+	if not waiting or waiting.value ~= to then
+		self.ready_pending = { value = to, since = now }
+		return true
+	end
+	if now - waiting.since >= programming.READY_SETTLE_MS then
+		self:ready(to)
+		return false
+	end
+	return true
+end
+
 -- Conditionals ---------------------------------------------------------------------------
 
 local COMPARE = {
@@ -751,11 +916,12 @@ local function effective(model, target)
 	if m.mode == "powersave" then
 		e.power = "powersave"
 	end
+	-- A pending power save is never Control4's since #602 (design 3.4, AR1):
+	-- the only one is the seat module's cure, whose seconds the view hides
+	-- (7.5), so a toggle during a cure starts from the view, not the sleep.
 	local t = target or {}
 	if t.hdmiActive == true and e.power == "powersave" then
 		e.power, e.mode, e.syncing = "on", "passthrough", false
-	elseif t.hdmiActive == false then
-		e.power, e.mode, e.syncing = "powersave", "powersave", false
 	end
 	if t.hdmiSource ~= nil then
 		e.input = num.int(tostring(t.hdmiSource):match("%d"), 1, 4) or e.input
@@ -764,8 +930,6 @@ local function effective(model, target)
 		e.mode, e.syncing, e.power = t.mode, true, "on"
 	elseif t.mode == "passthrough" then
 		e.mode, e.syncing, e.power = "passthrough", false, "on"
-	elseif t.mode == "powersave" then
-		e.mode, e.syncing, e.power = "powersave", false, "powersave"
 	end
 	if t.syncActive == true then
 		e.syncing, e.power = true, "on"
@@ -922,6 +1086,9 @@ function P:_write(kind, command, fields, ok_text, holds)
 	end
 	for _, field in ipairs(holds or {}) do
 		self:manual(field)
+	end
+	if starts_sync(fields) or fields.hdmiActive == true then
+		self:_started(command)
 	end
 	return true
 end
@@ -1146,9 +1313,16 @@ function C.set_entertainment_area(self, command, params)
 	return self:_write("area", command, { hueTarget = id }, string.format(programming.TEXT.area.ok, name))
 end
 
+-- #602 (design 3.4, AQ2): refused. Nothing is sent and no hold is
+-- released (nothing changed); Last Action says so, the log warns once a run.
 function C.power_save(self, command)
-	self:_release("stop")
-	return self:_write("power_save", command, { mode = "powersave" }, programming.TEXT.power_save.ok)
+	if not self.power_save_warned then
+		self.power_save_warned = true
+		self.log.warn("programming: %s refused: the sync box rests awake since #602; the programming that calls it "
+			.. "can drop it (Room Off already stops syncing)", command)
+	end
+	self:_say(string.format(programming.TEXT.power_save.no, self:_name()))
+	return false, "refused"
 end
 
 function C.wake(self, command)
@@ -1173,8 +1347,106 @@ function C.select_hdmi_input(self, command, params)
 			label = " (" .. name_text(i.name) .. ")"
 		end
 	end
-	return self:_write("input", command, { hdmiSource = "input" .. n },
+	local ok, why = self:_write("input", command, { hdmiSource = "input" .. n },
 		string.format(programming.TEXT.input.ok, n, label))
+	if ok and type(self.deps.selected) == "function" then
+		-- #602 (design 8.2): a Control4 selection, the put-back's target.
+		local fine, err = pcall(self.deps.selected, n)
+		if not fine then
+			self.log.warn("programming: the selection could not be told: %s", tostring(err))
+		end
+	end
+	return ok, why
+end
+
+-- #602 (design 5.4): the driver's Get Ready. It wakes the box and puts it
+-- on Control4's input; it starts no sync. Its first answer is said at once,
+-- a later one (done) when it has words of its own.
+function C.get_ready(self, command)
+	local f = self.deps.get_ready
+	local t = programming.TEXT.get_ready
+	if type(f) ~= "function" then
+		self:_say(t.no .. ": " .. programming.TEXT.NOT_READY)
+		return false, "not ready"
+	end
+	local said
+	local function say(text)
+		if type(text) == "string" and text ~= "" and text ~= said then
+			said = text
+			self:_say(text)
+		end
+	end
+	local answered = false
+	local function done(ok, text)
+		if answered then
+			return
+		end
+		answered = true
+		if ok == false and (type(text) ~= "string" or text == "") then
+			text = t.no
+		end
+		say(text)
+	end
+	local fine, ok, text = pcall(f, done)
+	if not fine then
+		self.log.error("programming: %s failed: %s", command, tostring(ok))
+		say(t.no .. ": an error; see the Lua output")
+		return false, "failed"
+	end
+	if ok == false then
+		say(type(text) == "string" and text ~= "" and text or t.no)
+		return false, "not done"
+	end
+	say(type(text) == "string" and text ~= "" and text or t.ok)
+	self:_started(command)
+	return true
+end
+
+-- #602 (design 7.7, AD13): Fix Sync Picture, the programming command and the
+-- Composer action of the same name. The driver runs the seat module's sequence
+-- once and answers at once (its refusal, or the run's first line); its outcome
+-- comes later through done. A start-type intent only once the run began.
+function C.fix_sync_picture(self, command)
+	local f = self.deps.fix_picture
+	local t = programming.TEXT.fix_picture
+	if type(f) ~= "function" then
+		self:_say(t.no .. ": " .. programming.TEXT.NOT_READY)
+		return false, "not ready"
+	end
+	local said
+	local function say(text)
+		if type(text) == "string" and text ~= "" and text ~= said then
+			said = text
+			self:_say(text)
+		end
+	end
+	local answered = false
+	local function done(ok, text)
+		if answered then
+			return
+		end
+		answered = true
+		if type(text) ~= "string" or text == "" then
+			text = ok == false and t.ended or nil
+		end
+		say(text)
+	end
+	local fine, ok, text = pcall(f, done)
+	if not fine then
+		self.log.error("programming: %s failed: %s", command, tostring(ok))
+		say(t.no .. ": an error; see the Lua output")
+		return false, "failed"
+	end
+	if ok ~= true then
+		answered = true -- a refusal: nothing runs, no later word
+		say(t.no .. ": " .. (type(text) == "string" and text ~= "" and text or "the driver did not say why"))
+		return false, "not done"
+	end
+	if not answered then
+		say(type(text) == "string" and text ~= "" and text or t.ok)
+	end
+	self:_started(command)
+	return true
 end
 
 -- Apply Sync Settings: the given fields as one write (C1.6).

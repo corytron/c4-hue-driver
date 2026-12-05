@@ -125,7 +125,23 @@ of rules marked [assumed], each with the house check that settles it.
     `never_linked_syncs`, `relink_auto_sync`, `hold_ms`, `hold_state`,
     `no_signal`), so each world is
     tested. The Python control API takes all three through its generic event
-    call (`POST /event`, `tools/fakebox.py event resync input=1 down_ms=3000`).
+    call (`POST /event`, `tools/fakebox.py event resync input=1 down_ms=3000`);
+  - and, since #602 (the box that rests awake,
+    [`syncbox-awake-design.md`](syncbox-awake-design.md) §16.3, rules SB130 to
+    SB140 of `syncbox-behaviour.md` §11B): `button_press` (a short press of
+    the box's button: the next input, the mode kept; nothing in power save);
+    `app_power` (`state` `off` or `on`, `registration`): another
+    registration's power, as the Hue app's off and on (AF8); `app_behavior`
+    (`body`, `registration`): another registration's PUT `/behavior`, a
+    setting the Hue Sync app turns back on (AC65), refused as the request
+    would be; and the options `stuck_input` (SB132: after a sleep on one input
+    another input syncs with no picture; off by default, on in the house's
+    second-output scenarios), `reseat_heals` (SB133: whether another input
+    and back heals it), `reset_behavior` (AC66: a `firmware` event puts the
+    fixtures' `behavior_defaults` back), `link_lag_ms` (SB131: a new picture's
+    input reads `plugged` that long before `linked`) and `wake_auto_sync`
+    (SB139: a wake's auto-sync 13 s later). The cure (SB138) is no event: a
+    PUT of power save and a wake on the stuck input give it.
 - `expect`: `status`, `code` (the box's error code), `has` (keys present),
   `state` (dotted paths into the whole state read after the step, exact
   values), `absent` (paths that must not exist).

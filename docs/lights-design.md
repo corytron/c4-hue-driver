@@ -35,6 +35,14 @@ aliases: only the bridge's ten actions answer, and the Hue Light device
 answers none (`docs/hdmi-sync-stage1-design.md` §5.1, §5.3). A light whose
 lamp streams to a Hue entertainment area says so and sends no commands;
 the message fields are under "Messages" below.
+Current (#602, 2026-12-05; [`syncbox-awake-design.md`](syncbox-awake-design.md)
+AD9, PB11, PB12): such a light still sends no commands under both values of
+the Hue Bridge's After A Sync Ends; after the sync the bridge puts the lamp
+back to its state from before it, faded. It passes a refused `HUE_SET` on to
+the bridge, which never sends it to Hue but merges it into the put-back
+when it came in the last 10 s before the sync ended (R8). The amendment of
+2026-12-04 (the last word: commands sent during the sync and applied at its
+end) is withdrawn.
 
 ## Roles
 
@@ -113,6 +121,21 @@ streaming lamp either (`lights:is_streaming`); it logs `HUE_SET for
 its full state. A zone or room light's `lamps` and `streaming_lamps` are
 in [`zone-light-design.md`](zone-light-design.md) §5.
 
+Current (#602, 2026-12-05; [`syncbox-awake-design.md`](syncbox-awake-design.md)
+AD9, 10.2 PB11, PB12; [`hdmi-sync-contracts.md`](hdmi-sync-contracts.md)
+C7): the refusal above stands under both values of the bridge's After A
+Sync Ends, and the device keeps showing the state from before the sync,
+which the put-back restores. With it, the light passes a refused `HUE_SET`
+on to the bridge, without `group` (a `HUE_DIM`, a hold's turn-on, Raise
+Level By and Restore Saved Level are not passed on); the bridge refuses it
+again, sends nothing to Hue, and notes it for the lamp (its light fields
+and the time): one given in the last 10 s before the sync ends, or after
+it while the lamp still reads as syncing, is merged into the lamp's
+put-back (R8, so a Goodnight's off fades the lamp out); older ones are
+dropped. `HUE_STATE` carries no `stream_keeps`: the amendment of 2026-12-04
+(the last word: commands sent and kept in the bridge's view, `Kept for
+after the sync: ...`, `entertainment.KEEP_COMMANDS`) is withdrawn.
+
 `ExecuteCommand` does not tell the receiver who sent a message, so `rid` is
 in every message and the bridge maps rid → deviceId through its registry.
 
@@ -154,6 +177,10 @@ absent otherwise, kept through updates like every other field;
 `hue_model.STATE_FIELDS` lists it after `online`
 (`docs/hdmi-sync-stage1-design.md` §4.1; the field names in
 `docs/entertainment-areas-research.md` 4.1).
+Current (#602, 2026-12-04; [`syncbox-awake-design.md`](syncbox-awake-design.md)
+PB3, N2): the normalised light also gains `gradient` (its points, at most
+16), `gradient_mode` and `effect`, read only, for the put-back's body;
+`HUE_STATE` is unchanged [assumed: the CLIP v2 shapes, checked with AM26].
 
 Registry, persisted with `C4:PersistSetValue("hue_lights", table)` (tables
 allowed) [verified: API 26.5]: `{ [rid] = { device_id = N, name = "...",

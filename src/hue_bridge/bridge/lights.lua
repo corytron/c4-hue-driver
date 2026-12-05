@@ -188,7 +188,9 @@ lights.RESOURCES = {
 --                            and asked for the stream label (stream_label).
 --                            Since #586 also asked keeps_lamp(rid) (the lamp is
 --                            held by a kept area) and told release_stream(rids)
---                            by it (see "Lamps that stream").
+--                            by it (see "Lamps that stream"). Since #602 told
+--                            lamp_changed(rid, changed) of every event that
+--                            changes a lamp's view.
 --                            Optional: without it none of those calls happen.
 function lights.new(ctx)
 	ctx = ctx or {}
@@ -956,6 +958,18 @@ end
 -- hands the held lamps to release_stream(rids) when the keep ends (the box says
 -- it no longer keeps, or the cap), which sets `streaming` false, reports the
 -- change as an event would, and tells the lamp's device.
+--
+-- The put-back's part (#602, docs/syncbox-awake-design.md PB2, PB6b, PB13,
+-- rewritten 2026-12-05: the state from before the sync wins). A command to a
+-- streaming lamp is refused under both After A Sync Ends values (D21, PB12):
+-- HUE_STATE carries no `stream_keeps` (the last word's field of 2026-12-04 is
+-- withdrawn). The device shows the view as Hue reports it, which reads the
+-- lamp's state from before the sync since the stream never changes it
+-- (AF10); a Hue-side change that reaches a streaming lamp's view reaches the
+-- device as any other event (PB6b, until AM26 says whether one comes). Every
+-- event that changes a lamp's view is told to the entertainment module
+-- (lamp_changed), before a streaming change of the same item: the echo of a
+-- PUT (PB2 (b)), or a change that reached the lamp after its stream (PB13).
 
 -- A shallow copy of a model, for lamp_mode's `before`.
 local function model_copy(model)
@@ -1098,6 +1112,31 @@ function lights:state_message(model, fields, reason)
 		end
 	end
 	return params
+end
+
+-- The fields of hue_model.update's list that are a lamp's view (#602): what
+-- the put-back's capture reads.
+local VIEW_FIELDS = { on = true, brightness = true, x = true, y = true, mirek = true, color_mode = true,
+	gradient = true, effect = true }
+
+-- #602: an event changed the lamp's view (the view's fields of
+-- hue_model.update's `changed`): the entertainment module hears them
+-- (lamp_changed, pcall-wrapped), the echo of a PUT or PB13's change after the
+-- stream. Nothing when the item changed no view field.
+function lights:view_changed(rid, changed)
+	local ent = self:entertainment()
+	if not ent or type(ent.lamp_changed) ~= "function" then
+		return
+	end
+	local fields = {}
+	for _, name in ipairs(changed) do
+		if VIEW_FIELDS[name] then
+			fields[#fields + 1] = name
+		end
+	end
+	if #fields > 0 then
+		self:protect("entertainment lamp_changed", ent.lamp_changed, ent, rid, fields)
+	end
 end
 
 -- An event's changed fields with `streaming` and `online` added: the change
@@ -1534,6 +1573,9 @@ function lights:on_light_item(item, kind)
 		end
 		changed = rest
 	end
+	-- #602: the view's change before the stream's (PB13 counts what the
+	-- normal report itself carries as the view at the report).
+	self:view_changed(rid, changed)
 	if before ~= nil and self:streaming_changed(rid, before) then
 		changed = with_stream_fields(changed)
 		self:track_offline(rid, model)

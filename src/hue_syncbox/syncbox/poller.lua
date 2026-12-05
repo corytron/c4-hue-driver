@@ -7,7 +7,7 @@
 -- docs/syncbox-architecture-research.md (R5) §2.4).
 --
 --   local p = poller.new{ client, timer, now, log, on_state, on_offline,
---                         on_online, on_refused }
+--                         on_online, on_refused, on_failed }
 --   p:start(opts)   reads at once, then on the cadence below. opts
 --                   (optional): offline_since, the time (ms) of an outage the
 --                   driver already reported (a persisted one, after a
@@ -15,17 +15,35 @@
 --                   on_online comes at the first good read.
 --   p:stop()        no read is started, no callback called, until start.
 --   p:soon(reason)  "command": a read 1 s from now (after a command's
---                   answer, stage 3 on); any other reason (a bridge hint,
---                   a click): a read at once, but at most one read start per
---                   2 s (1 s while hurried). A read in flight is never doubled:
---                   the asked read follows its answer.
+--                   answer, stage 3 on), and the after-write window below;
+--                   every writer calls it after a write the box answered
+--                   (the queue, the offers, the settings write of #602 4.9).
+--                   Any other reason (a bridge hint, a click, keep-awake's
+--                   confirming reads): a read at once, but at most one read
+--                   start per 2 s (1 s while hurried). A read in flight is
+--                   never doubled: the asked read follows its answer.
+--   p:set_idle(flag)  the at-rest cadence (#602, docs/syncbox-awake-design.md
+--                   4.8): `true` while no session runs, the box does not
+--                   sync, the guard is IDLE and no remedy runs (the driver
+--                   decides); then the regular read is IDLE_MS (60 s) apart,
+--                   whether the box is awake or asleep. Ignored while
+--                   hurried, while failing (60 s as ever), and for
+--                   AFTER_WRITE_MS (30 s) after a write (p:soon("command")),
+--                   when the cadence is the one without it: 5 s with the box
+--                   on, 30 s in power save. Anything but `true` clears it,
+--                   and a regular read already waiting at 60 s is brought
+--                   forward, counted from the last answer. Like p:hurry, the
+--                   setting outlives p:stop() and p:start(): it is the
+--                   caller's.
 --   p:hurry(ms, through_failures)   p:hurry(nil)
 --                   the regular cadence while a sync is kept or held (#586,
 --                   docs/syncbox-resync-design.md 3.3, 3.4, 6.1): `ms` instead
 --                   of 5 s, until p:hurry(nil). Never below HURRY_MIN_MS (1 s)
 --                   and never slower than the regular 5 s (it only speeds the
 --                   poller up); a value that is not a number clears it. Ignored
---                   in power save (30 s as ever) and while failing (3 failed
+--                   in power save (30 s as ever, 60 s at rest: a cure's sleep
+--                   of #602 7.4 gets the reads p:soon("command") asks for
+--                   after its writes) and while failing (3 failed
 --                   reads in a row: 60 s as ever) unless `through_failures`:
 --                   `true`, or a number of milliseconds, keeps the hurried
 --                   cadence through failed reads for at most that long (HURRY_
@@ -36,7 +54,8 @@
 --                   the middle of a hold. The setting outlives p:stop() and
 --                   p:start(): it is the caller's. While hurried the gap
 --                   between the reads that p:soon asks for is 1 s, not 2 s.
---   p:is_running(), p:is_offline(), p:last_model(), p:hurried()
+--   p:is_running(), p:is_offline(), p:last_model(), p:hurried(),
+--   p:resting()     whether the at-rest cadence counts now (set_idle, above)
 --
 -- Callbacks (each optional, each under pcall):
 --   on_state(model, changes)  after every good read: state.from_api's model
@@ -53,11 +72,17 @@
 --                     the box forgot the registration and offers Pair Sync
 --                     Box (stage 2 §3.6), after re-checking the identity
 --                     (R5 §3.4, as #490 N-6 for the bridge)
+--   on_failed(silent, why)    after every failed read (below), `silent` true
+--                     when the box did not answer at all; keep-awake counts
+--                     a silence from these only (#602 4.4, 4.7: syncbox/
+--                     awake.lua's a:failed)
 --
--- The cadence (contracts C2): 5 s while the box is on, 30 s in power save,
--- 60 s after 3 failed reads in a row, each counted from the previous read's
--- answer (p:hurry shortens the 5 s, above). A failed read is any that brought
--- no state: no answer, an error status, or a body that is not the box's state.
+-- The cadence (contracts C2, as amended by #602 4.8): 5 s while the box is
+-- on, 30 s in power save, 60 s at rest (set_idle, above) whether awake or
+-- asleep, 60 s after 3 failed reads in a row, each counted from the previous
+-- read's answer (p:hurry shortens the 5 s, above). A failed read is any that
+-- brought no state: no answer, an error status, or a body that is not the
+-- box's state.
 --
 -- What counts for the 5 minutes (#428 D2, the bridge's rule): a read with
 -- no HTTP status at all (timeout, refused, no route) starts the outage; a
@@ -86,6 +111,8 @@ local poller = {}
 
 poller.ON_MS = 5000               -- the box on (passthrough or syncing)
 poller.POWERSAVE_MS = 30000       -- the box in power save
+poller.IDLE_MS = 60000            -- at rest, awake or asleep (#602 4.8)
+poller.AFTER_WRITE_MS = 30000     -- after any write, ON_MS (5 s) before IDLE_MS applies again (#602 4.8)
 poller.FAILING_MS = 60000         -- after FAILURES_SLOW failed reads in a row
 poller.FAILURES_SLOW = 3
 poller.AFTER_COMMAND_MS = 1000    -- p:soon("command")
@@ -132,6 +159,7 @@ function poller.new(deps)
 	end
 	p.on = {
 		state = deps.on_state, offline = deps.on_offline, online = deps.on_online, refused = deps.on_refused,
+		failed = deps.on_failed,
 	}
 	p.running = false
 	p.gen = 0             -- every start and stop begins a new generation; older answers are ignored
@@ -145,6 +173,8 @@ function poller.new(deps)
 	p.through_since = nil -- when hurry first asked to hold through failed reads, in ms
 	p.through_for = nil   -- for at most this many ms
 	p.answered_at = nil   -- when the last handled read ended, in ms
+	p.rest = false        -- p:set_idle's flag (never reset by start and stop)
+	p.wrote_at = nil      -- the last p:soon("command"), in ms: the after-write window
 	return p
 end
 
@@ -253,16 +283,59 @@ function P:hurried()
 	return self.hurry_ms
 end
 
+-- Inside AFTER_WRITE_MS of the last write (p:soon("command")).
+function P:_writing()
+	return self.wrote_at ~= nil and self:_now() - self.wrote_at < poller.AFTER_WRITE_MS
+end
+
+-- Whether the at-rest cadence counts now: set_idle(true), and neither
+-- hurried, failing nor inside the after-write window (#602 4.8).
+function P:resting()
+	return self.rest and self:hurried() == nil and self.failures < poller.FAILURES_SLOW and not self:_writing()
+end
+
 -- The delay of the next regular read.
 function P:_cadence()
 	local fast = self:hurried()
 	if self.failures >= poller.FAILURES_SLOW then
 		return fast or poller.FAILING_MS
 	end
+	if fast then
+		return fast -- hurried() is nil in power save
+	end
+	if self:resting() then
+		return poller.IDLE_MS
+	end
 	if in_power_save(self.model) then
 		return poller.POWERSAVE_MS
 	end
-	return fast or poller.ON_MS
+	return poller.ON_MS
+end
+
+-- A regular read already waits at a slower cadence than the one that counts
+-- now: bring it forward, counted from the last answer. A read in flight, or
+-- the answer being handled (its schedule comes after the callback), picks the
+-- new cadence up.
+function P:_sooner()
+	if self.running and not self.reading and self.next_timer and self.next_due then
+		local due = (self.answered_at or self.last_start or self:_now()) + self:_cadence()
+		if due < self.next_due then
+			self:_arm(due - self:_now(), "cadence", true)
+		end
+	end
+end
+
+-- p:set_idle (see the header).
+function P:set_idle(flag)
+	local want = flag == true
+	if self.rest == want then
+		return
+	end
+	self.rest = want
+	self.log.debug("poller: %s", want and "at rest" or "no longer at rest")
+	if not want then
+		self:_sooner()
+	end
 end
 
 -- How long a read asked for `reason` waits from now.
@@ -307,15 +380,7 @@ function P:hurry(ms, through_failures)
 		self.log.debug("poller: hurried to %d ms%s", want, bound and " (through failures)" or "")
 	end
 	self.hurry_ms = want
-	-- A regular read already waits at the slower cadence: bring it forward,
-	-- counted from the last answer. A read in flight, or the answer being
-	-- handled (its schedule comes after the callback), picks the new cadence up.
-	if self.running and not self.reading and self.next_timer and self.next_due then
-		local due = (self.answered_at or self.last_start or self:_now()) + self:_cadence()
-		if due < self.next_due then
-			self:_arm(due - self:_now(), "cadence", true)
-		end
-	end
+	self:_sooner()
 end
 
 -- The next read in `ms`, unless one is already due sooner when `sooner`.
@@ -334,6 +399,11 @@ end
 
 function P:soon(reason)
 	reason = type(reason) == "string" and reason or "asked"
+	if reason == "command" then
+		-- A write the box answered: the after-write window (#602 4.8), even
+		-- while stopped, so a start right after it keeps the 5 s.
+		self.wrote_at = self:_now()
+	end
 	if not self.running then
 		self.log.debug("poller: a read for %s not started: polling is stopped", reason)
 		return
@@ -464,6 +534,7 @@ function P:_failed(silent, why, ms)
 			self:_go_offline()
 		end)
 	end
+	self:_call("failed", silent == true, why)
 end
 
 function P:_go_offline()

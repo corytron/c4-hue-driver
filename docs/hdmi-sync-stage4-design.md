@@ -34,6 +34,15 @@ box) and `tools/build.sh`, and commits.
    CEC power behaviours are shown, put on Attention while Control4 routes
    through the box, and turned off or restored only by a click (Sync Box
    Settings), never by themselves.
+   **Superseded 2026-12-04** (#602,
+   [`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, AD10, 4.9):
+   reversed by the owner (AQ1, AQ5). Once the box is paired the driver
+   turns its own automations off by itself (the power-save triggers, the
+   input switching, auto-sync) and keeps them off for the box's deployment,
+   in the new module `syncbox/own.lua`; on a second output with Follow Room
+   None `linkAutoSync` stays the box's own (N4). The two input-switching
+   choices leave Sync Box Settings; Forget Pairing puts the recorded values
+   back. The wiring offer keeps its click.
 5. **The entertainment area** (contracts C1.4, C1.6): an Entertainment
    Area property (the box's areas by name) and Set Entertainment Area; a
    re-created area's same-name successor is offered once, never applied by
@@ -52,6 +61,10 @@ The box gains writes: `execution` (commands, periods), `behavior` (only on
 an offer's click), `device.name` (the two-way name) and `hueTarget`.
 Never `hue` bridge changes, device actions, IR or presets (the fakes refuse
 them; behaviour SB96, SB111).
+**Amended 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) 4.9): `behavior` is
+written by the driver itself for the box's own automations, and by a click
+only for the wiring (`arcBypassMode`, `soloMode`).
 
 ## 2. Facts to verify (cite the SDK file; never invent)
 
@@ -98,6 +111,15 @@ source needs (agent B owns that addition). Spec:
   writes per contracts C2's list, plus `cecPowersave` (O18); the previous
   values recorded so Restore puts back exactly what was there; Attention
   text while the box switches by itself and Control4 routes through it.
+  **Superseded 2026-12-04** (#602,
+  [`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, AD10, 4.9):
+  "Let Control4 choose inputs" and "Restore the box's input switching" are
+  removed. `syncbox/own.lua` keeps the box's own automations off by itself
+  and keeps the record of their values (a beta house's record from these
+  offers is migrated once); Forget Pairing and the device's removal put
+  them back. `offers.lua` keeps the wiring offer and its Restore, Resume
+  Sync Now, and gains the choices of the cure, the cure watch and the sink
+  watch.
 - `syncbox/areas.lua`: the Entertainment Area list (names from the box's
   `hue.groups`), the choice stored by id with its name, the same-name
   successor offered once.

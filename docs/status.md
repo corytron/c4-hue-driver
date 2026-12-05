@@ -7,8 +7,31 @@ keep their history too; where they and this page disagree about the
 present, this page and the code win. Brought up to date on 2026-11-13
 (#478).
 
-## Now (2026-12-03)
+## Now (2026-12-04)
 
+- **#602, the sync box rests awake: built on branch
+  `design/syncbox-rest-awake-602`, not yet released** (2026-12-04; contract
+  [`syncbox-awake-design.md`](syncbox-awake-design.md), the owner's answers
+  in #606). The box rests awake in every wiring: Room Off stops syncing and
+  keeps the picture (the At Room Off and When The Source Leaves The Box
+  properties go), a box that sleeps anyway is woken, and the driver turns
+  the box's own automations off and keeps them off (Forget Pairing puts
+  them back). Power Save from programming is refused; Get Ready, Sync Ready
+  and Sync Not Ready, a Sync Ready conditional and the variable SYNC_READY
+  are added. A sync with no picture is repaired by a short sleep and wake on
+  the wired input (the cure); an input Control4 did not select is put back
+  during a session; a sync Control4 did not ask for is stopped while its
+  plan says off or Do not sync. The Resume Guard no longer takes a dark sync's missing link
+  for a resync, and the Hue Bridge always puts every streamed lamp back to
+  its state from before the sync, faded over 3 s, whatever was asked of it
+  during the sync (the owner, 2026-12-05, #606 AQ4 reversed), a command
+  given in the sync's last 10 s merged (R8, for the owner's eye); commands
+  to a syncing lamp are refused as before. The modules, their integration
+  into the drivers, the end-to-end runs and the manuals are in (PR #605);
+  next are the measurements the contract lists before the house install
+  (AM10, AM14), then
+  `v2.0-beta.7`. The older 2.0 documents carry dated notes where the
+  contract changed them (its 2.6).
 - **2.0 "Luthen" beta 6, build 739** (2026-12-03; beta 5 plus #593, PR
   #594): on the controller `C4` is userdata, and eight checks that it was a
   table were always false there. Fixed: the sync box's hello carries its

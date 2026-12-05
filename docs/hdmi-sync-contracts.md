@@ -6,6 +6,12 @@ O16 of the design, section 10). Names, ids and texts here become fixed at
 release. Each builder works against this text and nothing else, and a
 change to it goes through the coordinator.
 
+**Amended 2026-12-04 (#602):** the box rests awake and Control4 runs it
+([`syncbox-awake-design.md`](syncbox-awake-design.md), decisions AD1 to
+AD12, its 2.6 and 16.4). Rows and paragraphs it changes keep their text and
+carry a dated note or a "(#602)" mark; names and ids it adds are marked
+the same way and become fixed at release like the rest.
+
 - C1 is the box driver's Composer and programming surface (`driver.xml`).
 - C2 is the part of the box's API the driver uses, and the state model.
 - C3 is the Lua modules and their interfaces.
@@ -81,7 +87,7 @@ be added.
 | Last Action, Last Action (2)–(6) | STRING | as on the bridge | yes |
 | Sync Box | STRING | the box's name in the Hue Sync app | yes |
 | Model | STRING | e.g. `Hue Play HDMI Sync Box 8K (HSB2)` | yes |
-| Firmware | STRING | the box's version and API level | yes |
+| Firmware | STRING | the box's version and API level. Since #602 ([`syncbox-awake-design.md`](syncbox-awake-design.md) 4.9) also its automatic update hour on the controller's clock and an update waiting: `3.6.0 (API level 14); updates at 03:00; update 3.7.0 waiting`, or `; automatic updates off` | yes |
 | Box ID | STRING | the paired `uniqueId` | yes |
 | Box Address | STRING | the address in use | yes |
 | Sync Boxes Found | DYNAMIC_LIST | the boxes discovery found, for Pair Sync Box | no |
@@ -94,10 +100,10 @@ be added.
 | Evening Starts | STRING | `-60` minutes from sunset (minutes, checked) | no |
 | Day Intensity, Evening Intensity, Night Intensity | LIST | Subtle, Moderate, High, Intense / High, Moderate, Subtle | no |
 | Day Brightness, Evening Brightness, Night Brightness | RANGED_INTEGER | 0–200 % / 100, 100, 70 | no |
-| At Room Off | LIST | Power save, Stop syncing and keep the picture / Power save (O6) | no |
-| When The Source Leaves The Box | LIST | Stop syncing and keep the picture, Power save / Stop syncing and keep the picture (O6) | no |
-| Input Switching | STRING | what the box does by itself: `By the box: HDMI CEC and hot-plug; auto-sync on HDMI 1, 2` | yes |
-| When Sync Ends By Itself | LIST | Resume after an HDMI change only, Resume unless someone stopped it, Leave it / Resume after an HDMI change only (#586, [`syncbox-resync-design.md`](syncbox-resync-design.md) 8) | no |
+| At Room Off | LIST | Power save, Stop syncing and keep the picture / Power save (O6). **Removed 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD1, 3.2): Room Off stops syncing and keeps the picture, and the box rests awake; an install that had Power save selected stops syncing at Room Off (3.3) | no |
+| When The Source Leaves The Box | LIST | Stop syncing and keep the picture, Power save / Stop syncing and keep the picture (O6). **Removed 2026-12-04** (#602, AD1, 3.2): a source that leaves the box stops syncing and keeps the picture | no |
+| Input Switching | STRING | what the box does by itself: `By the box: HDMI CEC and hot-plug; auto-sync on HDMI 1, 2`. **Since 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, 4.9): `Kept off by Control4`, naming a key the box refuses, one that keeps coming back on, or `linkAutoSync` that stays the box's own (Follow Room None on a second output, N4) | yes |
+| When Sync Ends By Itself | LIST | Resume after an HDMI change only, Resume unless someone stopped it, Leave it / Resume after an HDMI change only (#586, [`syncbox-resync-design.md`](syncbox-resync-design.md) 8). **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) N5, section 9): with the box's auto-sync kept off, `Leave it` means a resync ends the sync and nothing resumes it | no |
 | Sync Interruptions | STRING | `none`, `5 in the last 24 h; last 20:41, 3 s, resumed`, `Not kept: Control4 has not started this sync` (#586, 7.3) | yes |
 | Periods | STRING | the current period and the sunset's source, e.g. `Day until 18:00. No location is set in the project: 19:00 stands in for sunset` (stage 4, #568) | yes |
 
@@ -106,9 +112,9 @@ be added.
 | Action | Parameters | Does |
 |---|---|---|
 | Pair Sync Box | Box (DYNAMIC_LIST: the Sync Boxes Found, or "Type an address"), Address (STRING) | Identity check, then a 2-minute window for the button |
-| Sync Box Settings | What (CUSTOM_SELECT, as Pair Sync Box: Let Control4 choose inputs; Restore the box's input switching; the wiring choices and their Restore; the name choices while the names differ; Resume Sync Now while the Resume Guard has released and Control4's plan still says sync, #586) | The offers (design 5.4, 5.8; stage 4) |
+| Sync Box Settings | What (CUSTOM_SELECT, as Pair Sync Box: Let Control4 choose inputs; Restore the box's input switching; the wiring choices and their Restore; the name choices while the names differ; Resume Sync Now while the Resume Guard has released and Control4's plan still says sync, #586). **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) 4.9, 7.2, 4.6): Let Control4 choose inputs and Restore the box's input switching are gone, since the driver keeps the box's own automations off by itself; added, each listed only while it applies: `Wake the box again on HDMI n now` (the cure of a sync with no picture; `Re-seat HDMI n now` under the re-seat), `Repair a sync with no picture by itself again` (the cure watch) and `Wake the box while the room is off again` (the sink watch) | The offers (design 5.4, 5.8; stage 4) |
 | Diagnostics | What (LIST: Check the box now; Read everything from the box now; Show the box's raw state in the Lua output) | As the bridge's Diagnostics |
-| Forget Pairing | Confirm (LIST: No, Yes) | Deletes the registration; keeps the device |
+| Forget Pairing | Confirm (LIST: No, Yes) | Deletes the registration; keeps the device. Since #602 ([`syncbox-awake-design.md`](syncbox-awake-design.md) 4.9): first puts back the box's own settings the driver turned off and reads them, then deletes the registration |
 
 ### C1.6 Commands (programming)
 
@@ -124,9 +130,10 @@ be added.
 | Adjust Brightness | Step (RANGED_INTEGER −200 to 200; the buttons send ±10) |
 | Set Entertainment Area | Area (DYNAMIC_LIST) |
 | Apply Sync Settings | Mode, Intensity, Brightness, Area, Start (LIST: Leave, Start, Stop): each optional, sent as one PUT, the mode before the intensity |
-| Power Save | — |
+| Power Save | —. **Refused since 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD7, 3.4): kept in its place for old programming; it sends nothing, and Last Action says the box stays awake. Its description: `Kept for old programming: does nothing, the box stays awake` |
 | Wake | — |
 | Select HDMI Input | Input (LIST: HDMI 1 … HDMI 4). Its description warns that the Control4 room does not follow it. |
+| Get Ready (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) 5.4) | —. Wakes the box and puts it on Control4's input where the wiring names one; starts no sync |
 
 ### C1.7 Events (ids fixed; never renumbered)
 
@@ -147,6 +154,14 @@ be added.
 | 13 | Sync Interrupted (an HDMI resync paused sync; the Resume Guard holds, #586) |
 | 14 | Sync Resumed |
 | 15 | Sync Resume Given Up |
+| 16 | Sync Ready (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) 5.4, 5.5) |
+| 17 | Sync Not Ready (#602) |
+
+Since #602 ([`syncbox-awake-design.md`](syncbox-awake-design.md) 3.4,
+7.5): Powered On and Power Save fire for the rare sleep the box still takes
+and for the driver's wake after it. A cure that brings the sync back fires
+none of 1 to 3, 9, 10, 13, 14, 16 and 17, and a re-seat does not fire 6:
+the driver's own repair of a few seconds is held out of Control4's view.
 
 ### C1.8 Conditionals
 
@@ -159,6 +174,7 @@ be added.
 | Brightness | NUMBER |
 | Powered On | BOOL |
 | Online | BOOL |
+| Sync Ready (`BOOL_SYNC_READY`; #602, [`syncbox-awake-design.md`](syncbox-awake-design.md) 5.4) | BOOL |
 
 ### C1.9 Variables (`C4:AddVariable` in this order, in `OnDriverInit`)
 
@@ -172,6 +188,9 @@ be added.
 8. POWER (STRING: on, powersave)
 9. ONLINE (BOOL)
 10. SYNC_INTERRUPTED (BOOL; never persisted; #586)
+11. SYNC_READY (BOOL; volatile like SYNC_INTERRUPTED, starts at 0, never
+    persisted; #602, [`syncbox-awake-design.md`](syncbox-awake-design.md)
+    5.4, 5.5)
 
 Every variable is set before the event that reports its change fires. At
 start, variables come from persisted values, and no event fires for a value
@@ -181,6 +200,11 @@ that did not change (design 5.5).
 apply when sync starts and at each period boundary. A manual change
 (buttons, commands, remotes) holds until the source changes or sync stops,
 and the period boundaries skip it while it holds (design 5.3).
+**Amended 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md) 7.4, 7.6): a cure's
+stop, inside its window, is no sync stop: a hand-set hold stays, and the
+cure's start carries the levels the box had. A level or sync-mode write
+from Control4 during a cure's seconds is folded into the cure's start.
 
 ## C2. The box's API as the driver uses it
 
@@ -194,7 +218,7 @@ with `Authorization: Bearer <token>` on keyed requests.
 | `DELETE /api/v1/registrations/<id>` | yes | Forget Pairing |
 | `GET /api/v1` | yes | The whole state, every poll |
 | `PUT /api/v1/execution` | yes | `mode`, `syncActive`, `hdmiActive`, `hdmiSource`, `hueTarget`, `brightness`, `incrementBrightness`, the mode's `intensity` |
-| `PUT /api/v1/behavior` | yes | Only on the offers' clicks: per input `input<n>.cecInputSwitch`, `input<n>.hpdInputPortSwitch` (API level 10) and `input<n>.linkAutoSync`; on HSB1 and HSB2 the box-wide `hpdInputSwitch` (`syncbox-api-research.md` §2.8) |
+| `PUT /api/v1/behavior` | yes | Only on the offers' clicks: per input `input<n>.cecInputSwitch`, `input<n>.hpdInputPortSwitch` (API level 10) and `input<n>.linkAutoSync`; on HSB1 and HSB2 the box-wide `hpdInputSwitch` (`syncbox-api-research.md` §2.8). **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD6, AD10, 4.9): by the driver itself, with no click, for the box's own automations: `inactivePowersave`, `cecPowersave`, `usbPowersave`, `hpdInputSwitch` and per input `cecInputSwitch`, `hpdInputPortSwitch`, `linkAutoSync`, each set to 0 and only where the last read showed it on (`linkAutoSync` not on a second output with Follow Room None, N4); the recorded values go back at Forget Pairing and, best effort, at the device's removal. By a click only for the wiring (`arcBypassMode`, `soloMode`) |
 
 - **`appName`** is `c4-hue`. **`instanceName`** is the Control4 device's
   name, cut to the box's limit.
@@ -202,6 +226,25 @@ with `Authorization: Bearer <token>` on keyed requests.
   a command, and at once on a bridge hint (at most once per 2 s). It backs
   off to 60 s after failures. Connect timeout 3 s, total 6 s; one request
   in flight; bodies over 256 KB refused.
+- **Amended 2026-12-04** (#602,
+  [`syncbox-awake-design.md`](syncbox-awake-design.md) AD11, 4.8): events
+  first, the timer only where no event can replace it. A bridge hint reads
+  at once (at most once per 2 s); any write, Control4's or the driver's own,
+  reads 1 s later and then every 5 s for 30 s (`AFTER_WRITE_MS`). The timer:
+  2 s while a sync runs under the Resume Guard; 5 s in a session that does
+  not sync or syncs unguarded; **60 s at rest** (`IDLE_MS`), awake or
+  asleep; 30 s while asleep during a session; 60 s after three failures. A
+  cure reads every second for at most 35 s, a re-seat for at most 15 s; an
+  input put-back and a plan stop each add one confirming read 1 s later.
+- **The driver's own execution writes** (#602,
+  [`syncbox-awake-design.md`](syncbox-awake-design.md) 4.3, 7.4, 8.2, 8.4):
+  the keep-awake wake `{"hdmiActive": true}` alone, in a PUT of its own
+  (AR2); the cure's `{"mode": "powersave"}` on the wired input, its wake
+  alone and its start (the one power save the driver sends, R7); the input
+  put-back `{"hdmiSource": ...}` alone; and the plan stop
+  `{"syncActive": false}` for a sync Control4 did not ask for while its plan
+  says off or Do not sync. Each carries its own tag and none counts as
+  Control4's word.
 - **Offline** after 5 minutes without an answer, as #428.
 
 **The state model** (`syncbox/state.lua` builds it from `GET /api/v1`; every
@@ -220,7 +263,9 @@ value through `num.lua`, every text capped by `http.peer_text`):
 | `intensity` | `execution.<mode>.intensity` | `subtle`, `moderate`, `high`, `intense` |
 | `bridge` | `hue.bridgeUniqueId`, `hue.connectionState` | the id, and the state (`connected`, `streaming`, `busy`, `invalidgroup` …) |
 | `standalone` | `hue.operatingMode` (API level 14) | true on an HSB3 in standalone mode |
-| `behavior` | `behavior` | the input switching and auto-sync flags, for Input Switching and the offers |
+| `behavior` | `behavior` | the input switching and auto-sync flags, for Input Switching and the offers. **Amended 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) 4.9): all seven keys of the box's own automations (the four box-wide, the three per input), for the driver's own settings write and the Input Switching row; the wiring keys as before |
+| `awake`, `picture` (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) 4.1, 6.1) | `execution`, `hdmi` | `awake`: true in passthrough or a sync mode with `hdmiActive` true, false in power save, nil when the two disagree; `picture`: true for real specs with `videoSyncSupported` true, false for "no signal" specs with the flag not true, nil otherwise |
+| `action`, `update`, `update_available` (#602, 4.5, 4.9) | `device` | the firmware action (`none` at rest; gate 5 of keep-awake), the automatic update and its hour, an update waiting |
 
 Unknown values never stop the driver. A field a model lacks is absent, never
 required.
@@ -245,6 +290,19 @@ does. Each module has its own spec.
 | `syncbox/offers.lua` | The Sync Box Settings choices and Attention |
 | `syncbox/guard.lua` | The Resume Guard (#586, [`syncbox-resync-design.md`](syncbox-resync-design.md) 3, 6.2): the intent, the evidence ladder, the hold and the gated resume; the Control4 view |
 | `syncbox/periods.lua` | The Day, Evening and Night periods: `periods.new(ctx)`, `p:current(now)`, `p:next_boundary(now)`, the sunset source (the Scheduler Agent's daily sunset entry if a driver hears it fire, else the sunset computed from the project's location; a clock time stands in when neither works); and the manual hold |
+| `syncbox/awake.lua` (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) section 4, 16.2) | Keep-awake: `awake.new(ctx)`; `a:observe(model)`, `a:failed()`, `a:started(origin)`, `a:room_off()`, `a:status()`, `a:reset(why)`. Wakes a box that sleeps with `{"hdmiActive": true}` alone, within its gates and back-off, and holds a wake where it could turn a TV on (R5) |
+| `syncbox/seat.lua` (#602, sections 5 to 8, 16.2) | The seat record and the inputs at risk, the start recipes (`s:start_plan`), the no-picture watchdog, the cure (and the re-seat behind `seat.REMEDY`), the input put-back during a session, the stop of a sync Control4 did not ask for, the cure's window and the view held through it |
+| `syncbox/own.lua` (#602, 4.9, 16.2) | The box's own automations kept off: `own.new(ctx)`; `o:observe(model)`, `o:record()`, `o:restore(done)` (Forget Pairing), `o:restore_blind()` (`OnDriverRemovedFromProject`), `o:row()`, `o:reset(why)` |
+
+Since #602 ([`syncbox-awake-design.md`](syncbox-awake-design.md) 16.2):
+`offers.lua` keeps the wiring offer, its Restore, Resume Sync Now and the
+repair choices, and the input-switching choices are gone; `queue.lua` takes
+`{ alone = true }` (a wake in a PUT of its own, AR2); `client.lua` takes
+`{ final = true }` for the one request of `OnDriverRemovedFromProject`;
+`poller.lua` gains `IDLE_MS`, `AFTER_WRITE_MS` and `p:set_idle(flag)` (4.8);
+`state.lua` gains the fields of C2; `guard.lua` reads the seat module's
+window (section 9); `av.lua` and `follow.lua` run the pre-flight and report
+the session and the plan (5.2, 8.2, 8.4).
 
 **Sunset source, decided in stage 4 (#568):** computed on the controller from
 `C4:GetProjectProperty("Latitude"/"Longitude")` (the location Director uses
@@ -268,14 +326,32 @@ The bridge's modules call them, and the bridge's specs pass unchanged.
 |---|---|
 | `ON` | Queues `hdmiActive: true`; sends `ON` to the proxy once the box reads on |
 | `SET_INPUT {INPUT, OUTPUT, AUDIO, VIDEO}` | Input n = `INPUT − 999` for video or `− 2999` for audio; an n the box lacks is refused with Last Action `Not switched: this box has 1 HDMI input`. Queues one PUT: `hdmiSource: inputN`, wake if in power save, `syncActive: true` with the input's mode (its HDMI n Sync Mode; `Automatic` by the input's type, Music for an audio-only route) and the period's intensity and brightness (design 5.3). `Do not sync` sends only the input. Confirms `INPUT_OUTPUT_CHANGED {INPUT, OUTPUT, AUDIO, VIDEO}` only when a read shows the input. Retries every 2 s, 4 tries, then Last Action `Not switched: the box did not change input` |
-| `OFF` | The At Room Off setting (default `mode: powersave`); `OFF` to the proxy once done |
-| `DISCONNECT_OUTPUT` without `OFF` | The When The Source Leaves The Box setting (default `syncActive: false`, HDMI on) |
+| `OFF` | The At Room Off setting (default `mode: powersave`); `OFF` to the proxy once done. **Superseded 2026-12-04** (#602, [`syncbox-awake-design.md`](syncbox-awake-design.md) AD1, 3.1): `syncActive: false`, the box stays awake in passthrough; `OFF` to the proxy once a read shows it (at once on a box not syncing) |
+| `DISCONNECT_OUTPUT` without `OFF` | The When The Source Leaves The Box setting (default `syncActive: false`, HDMI on). **Superseded 2026-12-04** (#602, AD1, 3.1): always `syncActive: false`, HDMI on; the property is gone |
 | `CONNECT_OUTPUT` | Nothing beyond noting it |
 | `BINDING_CHANGE_ACTION {BINDING_ID, IS_BOUND}` | Notes which inputs are bound (for Inputs and the source names) |
 | `GET_AUDIO_INPUTS`, `SET_ROOM_BINDING_NAME`, volume and tone commands | Ignored |
 
 Changes the box makes by itself are reported only in properties, variables
 and events (C1), never as AV notifications that would move a room.
+
+**Amended 2026-12-04** (#602,
+[`syncbox-awake-design.md`](syncbox-awake-design.md)):
+- **The pre-flight** (AD3, 5.2, 5.3): a start from rest (`ON`, `SET_INPUT`;
+  behind a receiver the room's change) waits for one read no older than
+  2 s, at most 3 s, and Director's commands that arrive meanwhile join it.
+  The seat record then picks the start: one PUT where the box slept on
+  Control4's input (with no `hdmiSource` for the input an asleep box
+  already reads); the start, then the cure on a sync with no picture after
+  10 s, where the input is at risk (SR0). A change while watching does not
+  wait.
+- **The box's own changes** are no longer reported only (AQ3, AQ5; AD8,
+  AD10): during a session an input Control4 did not select is put back at
+  once, in every wiring (8.2), and a sync whose last Control4 word is not a
+  start is stopped once per link while Control4's plan says off or Do not
+  sync (8.4). They are still reported in properties, variables and events,
+  and still never sent as AV notifications: Director itself is never
+  corrected.
 
 Probes P1–P7 (Control4 research §6) settle the command order at Room Off,
 the parameter shapes, and whether `PREV_DEV_LIST` matters. The contract is
@@ -295,7 +371,7 @@ names a box only when exactly one bound box of this bridge has the area.
 | `HUE_SYNCBOX_AREA` | bridge → box | `id`, `status` (`active`/`inactive`), `streamer` (`this_box`/`other`/`none`) | A stream starts or stops on any area. The box reads its own state at once; nothing else changes |
 | `HUE_SYNCBOX_STOP_AREA` | box → bridge | `area_id` | When the box reports the bridge busy as it starts syncing (O12, automatic): the bridge PUTs `action: stop` on the area with its own key (check T6), then the box starts its sync and fires Sync Taken Over |
 | `HUE_SYNCBOX_GOODBYE` | box → bridge | `device_id`, `box_id` | Unbind or removal |
-| `HUE_SYNCBOX_STATE` | box → bridge | `device_id`, `box_id`, `bridge_id`, `area_id`, `syncing` | Stage 4 (#568): the box's sync state changed, or it got an AREA; the stream label and W10's guard read it. HELLO carries `syncing` too. Since #586 both carry `keeping` (`"true"` while the Resume Guard holds through a resync): the bridge defers the put-back and holds the label and the lamps' streaming state for at most `KEEP_CAP_S` |
+| `HUE_SYNCBOX_STATE` | box → bridge | `device_id`, `box_id`, `bridge_id`, `area_id`, `syncing` | Stage 4 (#568): the box's sync state changed, or it got an AREA; the stream label and W10's guard read it. HELLO carries `syncing` too. Since #586 both carry `keeping` (`"true"` while the Resume Guard holds through a resync): the bridge defers the put-back and holds the label and the lamps' streaming state for at most `KEEP_CAP_S`. Since #602 ([`syncbox-awake-design.md`](syncbox-awake-design.md) 7.6) `keeping` is also `"true"` while a cure's window runs, so its few seconds of stop put no lamp back |
 | `HUE_SYNCBOX_STOPPED` | bridge → box | `area_id`, `ok`, `reason` (`stopped`, `another_box`, `no_area`, `not_linked`, `failed`, `busy`), `by`, `detail` | Stage 4: the answer to a `STOP_AREA` |
 | `HUE_SYNCBOX_ASK_HELLO` | bridge → box | none | Stage 4: to a device bound on connection 2 the bridge has no hello from (each resync, at most once per device per run, and on binding); the box answers with HELLO, `syncing` included. Only a hint |
 
@@ -332,6 +408,31 @@ The trust rules of #483 apply on both sides:
     As Hue decides / Put the lights back) switches this.
   - Check T7 settles when Hue's own end state lands, so the restore comes
     after it.
+  - **Amended 2026-12-05** (#602,
+    [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, 10.2; the
+    owner's decision of 2026-12-05, AQ4 reversed; it replaces the last word
+    of 2026-12-04). With Put the lights back, every lamp that streamed gets
+    one PUT of its **state from before the sync** at the end, always, even
+    where its view already matches (PB1, PB3), whatever was asked of it
+    during the sync, from Control4 or Hue (a Hue automation included): that
+    is overridden. The capture is taken once, before the stream, never from
+    a streaming lamp or the driver's own put-back (PB2). The PUT carries on,
+    brightness, colour (a gradient's points and an effect included) and the
+    fade, `dynamics.duration` = 3000 ms (`PUT_BACK_FADE_MS`). A lamp that
+    never streamed gets nothing. The wait is 3 s after the last lamp's
+    normal report where a bound box names the area, 12 s otherwise (PB3b).
+    Control4's commands to a streaming lamp, or to a zone light whose lamps
+    all stream, are refused as in C7 under both values (PB12); a command
+    given in the last 10 s before the sync ends, or after, is merged into the
+    put-back (R8, PB11: a Goodnight's off fades the lamp out). As Hue
+    decides: no put-back (PB5). A change that reached a lamp after its
+    stream ended (a person, the Hue app, a motion sensor) drops its put-back
+    (PB13). Last Action after a restore names what went back: `Lights put
+    back after the sync: <area> (<n> lamps, their state from before the
+    sync)`; the other endings are `the command given as the sync ended` and
+    `their state from before the sync, or the command given as it ended`.
+    The scene-aware restore (the room's scene recalled after the film) is
+    #613.
 - **Never written:** areas, and their "light state after streaming"
   setting. A stream is stopped only through `STOP_AREA` (O12), which writes
   only `{"action": "stop"}` to the area, and never for a stream a bound box of
@@ -353,9 +454,19 @@ The trust rules of #483 apply on both sides:
     CHANGED at the level it knows), and Last Action reads `Not changed:
     the lamp follows the TV while it syncs (<stream_label>)`. This is the
     Q9 default; the other answer ends the sync first.
+- **Amended 2026-12-05** (#602,
+  [`syncbox-awake-design.md`](syncbox-awake-design.md) AD9, PB11, PB12;
+  it replaces the amendment of 2026-12-04 and its `stream_keeps`): a command
+  to a streaming lamp, or to a zone light whose lamps all stream, is refused
+  as above under both After A Sync Ends values; the bridge refuses a zone
+  light's command too. The light passes a refused `HUE_SET` on to the
+  bridge (a hold is not), which never sends it to Hue but notes it for the
+  lamp, so a command given in the last 10 s before the sync ends, or after,
+  goes with the put-back (C6, R8). `HUE_STATE` carries no `stream_keeps`.
 - **Departure D21** in `docs/c4-lighting-guidelines.md`: while a stream
   runs, Hue reports no state for a streamed lamp, so L6, L9, L53 and L68
-  cannot be met then.
+  cannot be met then. Amended for #602 there (2026-12-05): the device keeps
+  the state from before the sync, which the put-back restores.
 - **Checks T0–T9** settle what the bridge answers, before beta stage 1
   merges.
 

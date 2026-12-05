@@ -37,6 +37,13 @@
 --                                                        -- docs/smart-scenes-research.md §7];
 --                                                        -- no id_v1; image dropped at decode
 --   light.mode          "normal" | "streaming" (2.0, #514: the `streaming` field below)
+--   light.gradient      { points[{color{xy{x,y}}}], mode, points_capable, mode_values, pixel_count }
+--   light.effects       { status, status_values, effect_values }
+--   light.effects_v2    { status{effect, effect_values}, action{effect_values} }
+--                         -- (#602, docs/syncbox-awake-design.md PB3, N2: read only, for the
+--                         -- put-back of a gradient lamp or an effect) [assumed: the shapes of
+--                         -- the community CLIP v2 models (aiohue, openhue), not checked on
+--                         -- the house strip until AM26's GET records one]
 --   entertainment_configuration, entertainment   see "Entertainment areas" at the end
 -- Event-stream items have the same shapes with only the changed fields.
 -- A JSON null (mirek while mirek_valid is false) is treated like an absent
@@ -57,9 +64,18 @@ local hue_model = {}
 -- "true" or "false", as `on` does.
 hue_model.STATE_FIELDS = { "on", "brightness", "x", "y", "mirek", "color_mode", "online", "streaming" }
 
--- Every field update() can report as changed, in a stable order.
+-- Every field update() can report as changed, in a stable order. `gradient`
+-- (its points and its mode) and `effect` (#602) come last: HUE_STATE never
+-- carries them (STATE_FIELDS), the put-back reads them.
 local FIELD_ORDER = { "on", "brightness", "x", "y", "mirek", "color_mode", "online", "streaming",
-	"name", "archetype", "min_dim", "mirek_min", "mirek_max", "gamut" }
+	"name", "archetype", "min_dim", "mirek_min", "mirek_max", "gamut", "gradient", "effect" }
+
+-- The most gradient points a light keeps (#602): Hue's own lamps report up
+-- to five [assumed: community models]; more are junk, never sent back.
+hue_model.GRADIENT_MAX = 16
+
+-- The effect Hue reports while none runs [assumed: community models].
+hue_model.NO_EFFECT = "no_effect"
 
 local STATE_SET = {}
 for _, name in ipairs(hue_model.STATE_FIELDS) do
@@ -86,6 +102,56 @@ end
 local function text(value)
 	if type(value) == "string" and value ~= "" then
 		return value
+	end
+	return nil
+end
+
+-- A short word of letters, digits and "_" (an effect's or a gradient mode's
+-- name, which the put-back sends back in a body), else nil.
+local function token(value)
+	if type(value) == "string" and #value <= 64 and value:find("^[%w_]+$") then
+		return value
+	end
+	return nil
+end
+
+-- A gradient's points ({ { color = { xy = { x, y } } }, ... }) as a list of
+-- { x, y }, or false for an empty list (no gradient), or nil when the value
+-- is no list of points at all (it changes nothing). A point that is not one,
+-- or more than GRADIENT_MAX of them, makes the whole list junk (nil).
+local function gradient_points(points)
+	if type(points) ~= "table" then
+		return nil
+	end
+	if #points == 0 then
+		if next(points) == nil then
+			return false
+		end
+		return nil
+	end
+	if #points > hue_model.GRADIENT_MAX then
+		return nil
+	end
+	local out = {}
+	for i, p in ipairs(points) do
+		local xy = type(p) == "table" and type(p.color) == "table" and point(p.color.xy) or nil
+		if not xy then
+			return nil
+		end
+		out[i] = xy
+	end
+	return out
+end
+
+-- The effect an item reports: `effects.status`, else `effects_v2.status.effect`;
+-- nil when it carries neither (or junk).
+local function effect_of(item)
+	if type(item.effects) == "table" and item.effects.status ~= nil then
+		return token(item.effects.status)
+	end
+	local v2 = item.effects_v2
+	if type(v2) == "table" and type(v2.status) == "table" then
+		return token(v2.status.effect)
 	end
 	return nil
 end
@@ -237,6 +303,28 @@ function hue_model.update(light, item)
 		touched.streaming = true
 	end
 
+	-- #602 (docs/syncbox-awake-design.md PB3, N2): a gradient lamp's points
+	-- (a list of { x, y }, nil while it shows none) and its mode, and the
+	-- effect a lamp runs ("no_effect" while none), for the put-back. An
+	-- empty points list clears the gradient; junk changes nothing.
+	if type(item.gradient) == "table" then
+		local points = gradient_points(item.gradient.points)
+		if points ~= nil then
+			light.gradient = points or nil
+			touched.gradient = true
+		end
+		local gmode = token(item.gradient.mode)
+		if gmode then
+			light.gradient_mode = gmode
+			touched.gradient = true
+		end
+	end
+	local effect = effect_of(item)
+	if effect then
+		light.effect = effect
+		touched.effect = true
+	end
+
 	local mode = hue_model.color_mode(light)
 	if color_touched or mode ~= light.color_mode then
 		light.color_mode = mode
@@ -260,7 +348,9 @@ end
 -- an item without either (2.0, #514). `id_v1` ("/lights/12") and
 -- `service_id` (0 for the only light of a device, 0/1/… on a multi-light
 -- device) are display and disambiguation data only; update() does not touch
--- them, so an event never reports them as changed.
+-- them, so an event never reports them as changed. `gradient` (its points,
+-- { x, y } each), `gradient_mode` and `effect` (#602) are read only, for the
+-- put-back after a sync; nil while the item carries none.
 function hue_model.light(item)
 	if type(item) ~= "table" then
 		return nil
@@ -290,6 +380,9 @@ function hue_model.light(item)
 		mirek_max = nil,
 		color_mode = nil,
 		streaming = nil,
+		gradient = nil,
+		gradient_mode = nil,
+		effect = nil,
 	}
 	hue_model.update(light, item)
 	if light.name == nil then

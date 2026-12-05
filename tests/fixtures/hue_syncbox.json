@@ -14,6 +14,19 @@
   "BRIDGE_ID": "001788fffe123abc",
   "REGISTRATION_ID": "7",
   "TOKEN": "TEST-TOKEN-NOT-REAL",
+  "behavior_defaults": {
+    "box": {
+      "cecPowersave": 1,
+      "hpdInputSwitch": 1,
+      "inactivePowersave": 20,
+      "usbPowersave": 1
+    },
+    "input": {
+      "cecInputSwitch": 1,
+      "hpdInputPortSwitch": 1,
+      "linkAutoSync": 1
+    }
+  },
   "device": {
     "HSB1": {
       "apiLevel": 9,
