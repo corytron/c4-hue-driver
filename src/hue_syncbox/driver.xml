@@ -13,7 +13,7 @@
 	<small image_source="c4z">images/devices_sm/hue_syncbox_16.png</small>
 	<large image_source="c4z">images/devices_lg/hue_syncbox_32.png</large>
 	<control>lua_gen</control>
-	<controlmethod>IP</controlmethod>
+	<controlmethod>ip</controlmethod>
 	<driver>DriverWorks</driver>
 	<!-- 3.3.0: the floor of the other four drivers (contracts C1). -->
 	<minimum_os_version>3.3.0</minimum_os_version>
