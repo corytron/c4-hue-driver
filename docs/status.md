@@ -9,6 +9,34 @@ present, this page and the code win. Brought up to date on 2026-11-13
 
 ## Now (2026-12-05)
 
+- **#613 and #609, the room comes back as it was before the film, and the
+  sources' lifecycle: being built on branch `design/syncbox-restore-613`
+  (PR #621), not yet released** (2026-12-05; contract
+  [`syncbox-restore-design.md`](syncbox-restore-design.md), the owner's
+  answers A1 to A4 on #613). For an area whose Hue Sync Box reports room
+  sessions, the bridge holds the room's light when the room powers on or a
+  Navigator starts a sync (`bridge/session.lua`, the scene trail in
+  `bridge/scenes.lua`) and returns it when the room powers off or a
+  Navigator stops it (`bridge/restore.lua`'s plan, executed by
+  `bridge/entertainment.lua`): the Hue scene recalled, the Control4 Advanced
+  Lighting scene activated (`bridge/als.lua`, shipped off, `als.ENABLED`,
+  until the probes AP1 to AP10 of
+  [`advanced-lighting-agent-research.md`](advanced-lighting-agent-research.md)
+  pass on the house), or each sync lamp off in a bright room and warm white
+  in a dim one (`bridge/daylight.lua`: the box's wall sensor, then the sun
+  with 30 minutes of margin; the Hue light sensors are built and ship off).
+  A sync that stops by itself inside a session puts nothing back. New on the
+  bridge: Lights Come Up Over, Lights Fade Away Over, Warm White Level, a
+  third After A Sync Ends value (Put each lamp back only), Last Put-Back,
+  Held Room State, the event Lights Put Back and its two variables, and the
+  dev loop's Run Lua for the probes. New on the box: the four room events
+  (`syncbox/triggers.lua`, HUE_SYNCBOX_ROOM), the Ambient Light Level
+  connection and Ambient Bright From (`syncbox/ambient.lua`), and the stored
+  Source Sync Modes' fingerprints, holds, offers, declines and Forget gone
+  sources (#609). No `<capabilities>` change: no controller reboot. Next:
+  the dev build for the probes, then the next 2.0 prerelease, then binding
+  one wall device's ambient output to the box (the contract's 6.5 and
+  section 7).
 - **#603, full sync levels once per room session: built on branch
   `design/syncbox-levels-603` (PR #607), not yet released** (2026-12-05;
   contract [`syncbox-levels-design.md`](syncbox-levels-design.md), the

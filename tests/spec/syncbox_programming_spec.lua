@@ -1435,6 +1435,106 @@ describe("syncbox/programming.lua (#568)", function()
 		end)
 	end)
 
+	-- #613 (docs/syncbox-restore-design.md 5.8b, DD19, RC95, RC98): Start Sync
+	-- and Stop Sync alone tell deps.user, before their write is queued, with
+	-- the direction the effective state gives and `via` from P:button's flag.
+	describe("the user's start and stop for the room session (#613, restore 5.8b)", function()
+		local users
+
+		before_each(function()
+			users = {}
+			current = model_of("HSB1") -- passthrough: not syncing
+			p = new_p({ user = function(kind, via)
+				users[#users + 1] = { kind = kind, via = via, sets = #sq.sets }
+			end })
+			p:init()
+		end)
+
+		it("Start Sync and Stop Sync from programming: enable and disable, via programming, before the write",
+			function()
+				p:command("Start Sync", {})
+				p:command("Stop Sync", {})
+				assert.same({ { kind = "enable", via = "programming", sets = 0 },
+					{ kind = "disable", via = "programming", sets = 1 } }, users, "told before each q:set")
+				assert.equal(2, #sq.sets)
+			end)
+
+		it("a Toggle Sync tells once, in the effective direction: a start from rest, a stop while syncing", function()
+			p:command("Toggle Sync", {})
+			assert.same({ { kind = "enable", via = "programming", sets = 0 } }, users)
+			p:command("Toggle Sync", {}) -- the start is pending: the toggle stops it
+			assert.same({ kind = "disable", via = "programming", sets = 1 }, users[2])
+			assert.equal(2, #users, "one event per toggle, never two")
+		end)
+
+		it("the Hue Sync button is a Navigator's: via navigator, cleared once its command returns", function()
+			current = model_of("HSB2") -- syncing
+			p:button("Hue Sync")
+			assert.same({ { kind = "disable", via = "navigator", sets = 0 } }, users)
+			assert.is_nil(p.via, "the flag lasts as long as the command")
+			p:command("Start Sync", {})
+			assert.same({ kind = "enable", via = "programming", sets = 1 }, users[2], "a later programmed command")
+		end)
+
+		it("RC98: the Hue Sync button after the sync stopped by itself reads off and tells enable", function()
+			current = model_of("HSB2")
+			p:observe(current)
+			current = model_of("HSB2", function(raw) raw.execution.mode, raw.execution.syncActive = "passthrough", false end)
+			p:observe(current) -- the box stopped on its own: Sync Stopped, nothing told
+			assert.same({}, users)
+			p:button("Hue Sync")
+			assert.same({ { kind = "enable", via = "navigator", sets = 0 } }, users)
+			assert.same({ syncActive = true }, sq:last())
+		end)
+
+		it("the other buttons and commands tell nothing: brightness, intensity, mode, Apply Sync Settings", function()
+			p:button("Sync Brighter")
+			p:button("Sync Intensity")
+			p:command("Set Sync Mode", { Mode = "Game" })
+			p:command("Apply Sync Settings", { Sync = "Stop" })
+			p:command("Wake", {})
+			p:command("Get Ready", {})
+			assert.same({}, users)
+			assert.is_nil(p.via, "a button's flag is cleared after any command")
+		end)
+
+		it("is told even when the queue then refuses the write (the start still counts, 2.2)", function()
+			sq.refuse = "the box is not paired"
+			p:command("Start Sync", {})
+			assert.same({ { kind = "enable", via = "programming", sets = 0 } }, users)
+			assert.equal(0, #sq.sets)
+			p = new_p({ queue = false, user = function(kind, via) users[#users + 1] = { kind = kind, via = via } end })
+			p:command("Stop Sync", {})
+			assert.same({ kind = "disable", via = "programming" }, users[2], "no queue yet: told all the same")
+		end)
+
+		it("a user dependency that raises never stops the command; none at all is today's behaviour", function()
+			local warned = {}
+			log.sink = function(line) warned[#warned + 1] = line end
+			p = new_p({ user = function() error("no triggers") end })
+			assert.is_true(p:command("Start Sync", {}))
+			assert.same({ syncActive = true }, sq:last())
+			local found = false
+			for _, line in ipairs(warned) do
+				if line:find("the start could not be told", 1, true) then found = true end
+			end
+			assert.is_true(found)
+			p = new_p()
+			assert.is_true(p:command("Stop Sync", {}))
+			assert.same({ syncActive = false }, sq:last())
+		end)
+
+		it("a press whose command raises still clears the flag", function()
+			local broken = setmetatable({ set = function() return true end },
+				{ __index = function() error("broken queue") end })
+			p = new_p({ user = function() end, queue = broken })
+			assert.is_false(p:button("Hue Sync"), "the handler raised inside p:command")
+			assert.is_nil(p.via)
+			assert.is_false(p:button("Sync Louder"))
+			assert.is_nil(p.via)
+		end)
+	end)
+
 	-- #603 (contract 4.2, "The first second"): the box as it will be, mode
 	-- objects in the queue's target and the read's intensities per mode.
 	describe("what the box will be (effective, contract 4.2)", function()

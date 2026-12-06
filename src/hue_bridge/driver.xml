@@ -240,10 +240,54 @@
 				<items>
 					<item>Put the lights back</item>
 					<item>As Hue decides</item>
+					<item>Put each lamp back only</item>
 				</items>
 				<default>Put the lights back</default>
 				<readonly>false</readonly>
-				<tooltip>When a TV or music sync ends: Put the lights back fades each of its lamps back to its state from before the sync, whatever was asked of it during the sync (a command given in the last seconds before the sync ends is applied); As Hue decides leaves them as Hue leaves them</tooltip>
+				<tooltip>When the room goes off after a sync, or a Navigator or programming stops it: Put the lights back returns the room to how it was when it powered on or the sync was started from a Navigator or programming (the Hue scene, the Control4 Advanced Lighting scene once that return is switched on, or a fade to off in a bright room and to a warm white in a dim one); Put each lamp back only gives each lamp that synced its own state from then, with no scene, activation or warm white; As Hue decides leaves the lamps as Hue leaves them. A command given in the last 10 seconds before the room goes off is respected. A sync started any other way (the Hue app with the room off) is put back at its stop, lamp by lamp</tooltip>
+			</property>
+			<!-- #613 (docs/syncbox-restore-design.md 2.8, DD8): the fades of the
+				 put-back by its end state, and the warm white's level (0: never). -->
+			<property>
+				<name>Lights Come Up Over (s)</name>
+				<type>RANGED_INTEGER</type>
+				<minimum>1</minimum>
+				<maximum>60</maximum>
+				<default>10</default>
+				<readonly>false</readonly>
+				<tooltip>When the lights are put back after a sync and end on (a Hue scene, a lamp's own state, the warm white): the seconds they take to come up</tooltip>
+			</property>
+			<property>
+				<name>Lights Fade Away Over (s)</name>
+				<type>RANGED_INTEGER</type>
+				<minimum>1</minimum>
+				<maximum>60</maximum>
+				<default>5</default>
+				<readonly>false</readonly>
+				<tooltip>When the lights are put back after a sync and end off: the seconds they take to fade away</tooltip>
+			</property>
+			<property>
+				<name>Warm White Level (%)</name>
+				<type>RANGED_INTEGER</type>
+				<minimum>0</minimum>
+				<maximum>100</maximum>
+				<default>40</default>
+				<readonly>false</readonly>
+				<tooltip>When no scene was on before a sync and the room is dim: the level of the warm white each sync lamp fades to; 0 means never (the lamps fade off instead)</tooltip>
+			</property>
+			<!-- #613 (2.9): the last put-back's decision, and what the bridge holds
+				 for the return; each at most 75 characters. -->
+			<property>
+				<name>Last Put-Back</name>
+				<default></default>
+				<type>STRING</type>
+				<readonly>true</readonly>
+			</property>
+			<property>
+				<name>Held Room State</name>
+				<default></default>
+				<type>STRING</type>
+				<readonly>true</readonly>
 			</property>
 			<property>
 				<name>Stream Address</name>
@@ -467,6 +511,14 @@
 			<name>Sync Stopped</name>
 			<description>When an entertainment area of NAME stops syncing</description>
 			<sort_order>2</sort_order>
+		</event>
+		<!-- #613 (2.9): once per restore decision, whatever its result; the
+			 variables Lights Put Back Area and Lights Put Back Result say which. -->
+		<event>
+			<id>3</id>
+			<name>Lights Put Back</name>
+			<description>When NAME has finished putting the lights back after a sync</description>
+			<sort_order>3</sort_order>
 		</event>
 	</events>
 	<connections>

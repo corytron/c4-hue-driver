@@ -279,6 +279,18 @@
 				<type>STRING</type>
 				<readonly>true</readonly>
 			</property>
+			<!-- #613 (2.9, DD24): the reading of the wall device bound to the
+			     Ambient Light Level connection at or above which the room counts as
+			     bright, on the device's own 0 to 255 scale (not lux). -->
+			<property>
+				<name>Ambient Bright From</name>
+				<type>RANGED_INTEGER</type>
+				<minimum>0</minimum>
+				<maximum>255</maximum>
+				<default>50</default>
+				<readonly>false</readonly>
+				<tooltip>Only with a wall dimmer's or switch's ambient sensor bound to Ambient Light Level (Follower): the reading (0 to 255) at or above which the room counts as bright when the lights are put back after a sync; unbound, this changes nothing and the sun decides</tooltip>
+			</property>
 			<!-- #603 (docs/syncbox-levels-design.md 2.1, 2.2): stage 4's Periods,
 			     Day, Evening and Night Starts, Intensity and Brightness are gone.
 			     Each time a room turns on and Control4 syncs, the box gets full
@@ -1302,6 +1314,28 @@
 			<classes>
 				<class>
 					<classname>HUE_SYNCBOX</classname>
+				</class>
+			</classes>
+			<hidden>False</hidden>
+		</connection>
+		<!-- #613 (docs/syncbox-restore-design.md 5.8b, DD24): optional, the
+		     dealer binds one wall dimmer's or switch's "Ambient Light Level
+		     (Source)" output here; its readings come in ExecuteCommand as
+		     AMBIENT_LIGHT_LEVEL (syncbox/ambient.lua). The class and the command
+		     are measured on OS 3.4.3, not documented (departure 10). A
+		     connection, not a capability: no reboot. Unbound, nothing changes. -->
+		<connection>
+			<id>6000</id>
+			<facing>6</facing>
+			<connectionname>Ambient Light Level (Follower)</connectionname>
+			<type>1</type>
+			<consumer>True</consumer>
+			<audiosource>False</audiosource>
+			<videosource>False</videosource>
+			<linelevel>False</linelevel>
+			<classes>
+				<class>
+					<classname>AMBIENT_LEVEL</classname>
 				</class>
 			</classes>
 			<hidden>False</hidden>

@@ -364,6 +364,164 @@ describe("syncbox.link", function()
 		end)
 	end)
 
+	-- #613 (docs/syncbox-restore-design.md 5.7, 6.2 H): sessions and room on the
+	-- hello and STATE, and the room session's own message.
+	describe("sessions and room on HELLO and STATE (#613)", function()
+		it("carries sessions as true while the driver has them, and the room's view, else leaves them out", function()
+			assert.is_true(l:hello(BOX, BRIDGE, TV, true, false, "off", true))
+			assert.same({ device_id = "2001", box_id = BOX, bridge_id = BRIDGE, area_id = TV, syncing = "true",
+				keeping = "false", sessions = "true", room = "off" }, sent[1].params)
+			for _, room in ipairs({ "on", "unknown" }) do
+				l:hello(BOX, BRIDGE, TV, true, false, room, "true")
+				assert.equal(room, sent[#sent].params.room)
+				assert.equal("true", sent[#sent].params.sessions)
+			end
+			for i, value in ipairs({ "standby", "ON", 1, {}, true }) do
+				l:hello(BOX, BRIDGE, TV, true, false, value, false)
+				assert.is_nil(sent[3 + i].params.room, tostring(value))
+				assert.is_nil(sent[3 + i].params.sessions, "false or nil: left out, as an older box")
+			end
+			l:hello(BOX, BRIDGE, TV, true, false)
+			assert.same({ device_id = "2001", box_id = BOX, bridge_id = BRIDGE, area_id = TV, syncing = "true",
+				keeping = "false" }, sent[#sent].params, "an older caller's message is what it was")
+		end)
+
+		it("sends no mode: the first draft's field is gone (DD9, OQ3)", function()
+			l:hello(BOX, BRIDGE, TV, true, false, "on", true)
+			l:update(BOX, BRIDGE, TV, false, false, "on", true)
+			l:room("room_off", { at = 1764950400000, via = "director" }, BOX, BRIDGE, TV)
+			for _, m in ipairs(sent) do
+				assert.is_nil(m.params.mode, m.command)
+			end
+		end)
+
+		it("sends a STATE when only the room changed, the sync state next to it", function()
+			assert.is_true(l:update(BOX, BRIDGE, TV, false, false, "off", true))
+			assert.equal("HUE_SYNCBOX_HELLO", sent[1].command)
+			assert.is_false(l:update(BOX, BRIDGE, TV, false, false, "off", true), "nothing changed")
+			assert.is_true(l:update(BOX, BRIDGE, TV, false, false, "on", true))
+			assert.same({ binding = 1, command = "HUE_SYNCBOX_STATE", params = { device_id = "2001", box_id = BOX,
+				bridge_id = BRIDGE, area_id = TV, syncing = "false", keeping = "false", sessions = "true",
+				room = "on" } }, sent[2])
+			assert.is_false(l:update(BOX, BRIDGE, TV, false, false, "on", true))
+			assert.is_true(l:update(BOX, BRIDGE, TV, false, false, "unknown", true))
+			assert.equal("unknown", sent[3].params.room)
+			assert.is_true(l:update(BOX, BRIDGE, TV, false, false, nil, true), "the view gone: told as left out")
+			assert.is_nil(sent[4].params.room)
+			assert.equal(4, #sent)
+		end)
+
+		it("sends a STATE when the sessions flag appears or goes, and none for a room change while the sync"
+			.. " state is unknown", function()
+			l:update(BOX, BRIDGE, TV, true, nil, "on", nil)
+			assert.is_nil(sent[1].params.sessions)
+			assert.is_true(l:update(BOX, BRIDGE, TV, true, nil, "on", true))
+			assert.equal("true", sent[2].params.sessions)
+			assert.is_true(l:update(BOX, BRIDGE, TV, true, nil, "on", nil))
+			assert.is_nil(sent[3].params.sessions)
+			l:reset()
+			l:update(BOX, BRIDGE, TV, nil, nil, "off", true)
+			assert.is_false(l:update(BOX, BRIDGE, TV, nil, nil, "on", true), "the bridge reads no STATE without it")
+			assert.is_true(l:update(BOX, BRIDGE, TV, false, nil, "on", true))
+			assert.same({ "HUE_SYNCBOX_STATE", "on" }, { sent[5].command, sent[5].params.room })
+		end)
+
+		it("tries a STATE that carries a new room again after one that did not go out", function()
+			l:update(BOX, BRIDGE, TV, true, false, "off", true)
+			answer = false
+			assert.is_false(l:update(BOX, BRIDGE, TV, true, false, "on", true))
+			answer = nil
+			assert.is_true(l:update(BOX, BRIDGE, TV, true, false, "on", true))
+			assert.same({ "HUE_SYNCBOX_STATE", "on" }, { sent[3].command, sent[3].params.room })
+		end)
+
+		it("sends the hello, with sessions and room, when the area changed too", function()
+			l:update(BOX, BRIDGE, TV, true, false, "on", true)
+			assert.is_true(l:update(BOX, BRIDGE, OFFICE, true, false, "off", true))
+			assert.same({ "HUE_SYNCBOX_HELLO", OFFICE, "off", "true" },
+				{ sent[2].command, sent[2].params.area_id, sent[2].params.room, sent[2].params.sessions })
+		end)
+	end)
+
+	describe("room() (#613)", function()
+		local AT = 1764950400123 -- an epoch in ms: beyond a 32-bit integer
+
+		it("sends HUE_SYNCBOX_ROOM on binding 1: the ids, the event, at, seq, via and ambient, all strings", function()
+			assert.is_true(l:room("room_on", { at = AT, via = "director", ambient = "dim" }, BOX:lower(),
+				BRIDGE:upper(), TV:upper()))
+			assert.same({ { binding = 1, command = "HUE_SYNCBOX_ROOM", params = { device_id = "2001", box_id = BOX,
+				bridge_id = BRIDGE, area_id = TV, event = "room_on", at = "1764950400123", seq = "1", via = "director",
+				ambient = "dim" } } }, sent)
+			for k, v in pairs(sent[1].params) do
+				assert.equal("string", type(v), k)
+			end
+			assert.equal("HUE_SYNCBOX_ROOM", link.ROOM)
+			assert.is_true(saw("HUE_SYNCBOX_ROOM room_on (seq 1, via director, dim)"))
+		end)
+
+		it("takes the four events, and every via the contract names; at is a whole number of ms", function()
+			local vias = { "director", "room", "stop", "navigator", "programming", "follow" }
+			local events = { "room_on", "room_off", "user_enable", "user_disable" }
+			for i, via in ipairs(vias) do
+				local event = events[(i - 1) % 4 + 1]
+				assert.is_true(l:room(event, { at = AT + i + 0.6, via = via }, BOX, BRIDGE, TV))
+				assert.same({ event, via, tostring(i), string.format("%d", 1764950400123 + i) },
+					{ sent[i].params.event, sent[i].params.via, sent[i].params.seq, sent[i].params.at })
+				assert.is_nil(sent[i].params.ambient, "no verdict: left out")
+			end
+		end)
+
+		it("counts seq up for the whole run: across a reset(), a goodbye and a message that did not go out", function()
+			l:room("room_on", { at = AT }, BOX, BRIDGE, TV)
+			l:reset()
+			l:room("room_off", { at = AT }, BOX, BRIDGE, TV)
+			l:goodbye(BOX)
+			answer = false
+			assert.is_false(l:room("user_enable", { at = AT }, BOX, BRIDGE, TV))
+			answer = nil
+			l:room("user_disable", { at = AT }, BOX, BRIDGE, TV)
+			local seqs = {}
+			for _, m in ipairs(sent) do
+				if m.command == "HUE_SYNCBOX_ROOM" then seqs[#seqs + 1] = m.params.seq end
+			end
+			assert.same({ "1", "2", "3", "4" }, seqs)
+		end)
+
+		it("sends nothing for an unknown event, no area id or no time (one debug line each)", function()
+			assert.is_false(l:room("room_onn", { at = AT }, BOX, BRIDGE, TV))
+			assert.is_true(saw("HUE_SYNCBOX_ROOM not sent: room_onn is no room event"))
+			assert.is_false(l:room(nil, { at = AT }, BOX, BRIDGE, TV))
+			assert.is_false(l:room("room_off", { at = AT }, BOX, BRIDGE, nil))
+			assert.is_false(l:room("room_off", { at = AT }, BOX, BRIDGE, "../x"))
+			assert.is_true(saw("HUE_SYNCBOX_ROOM room_off not sent: no area"))
+			assert.is_false(l:room("room_off", {}, BOX, BRIDGE, TV))
+			assert.is_false(l:room("room_off", { at = "soon" }, BOX, BRIDGE, TV))
+			assert.is_false(l:room("room_off", { at = -1 }, BOX, BRIDGE, TV))
+			assert.is_false(l:room("room_off", { at = 1 / 0 }, BOX, BRIDGE, TV))
+			assert.is_false(l:room("room_off", nil, BOX, BRIDGE, TV))
+			assert.is_true(saw("HUE_SYNCBOX_ROOM room_off not sent: no time"))
+			assert.same({}, sent)
+			assert.is_true(l:room("room_off", { at = AT }, BOX, BRIDGE, TV))
+			assert.equal("1", sent[1].params.seq, "nothing counted for a message never built")
+		end)
+
+		it("leaves out a via or an ambient it does not know, and an id that is none", function()
+			l:room("room_on", { at = AT, via = "telepathy", ambient = "dusky" }, "nonsense", nil, TV)
+			assert.same({ device_id = "2001", area_id = TV, event = "room_on", at = "1764950400123", seq = "1" },
+				sent[1].params)
+			l:room("room_on", { at = AT, ambient = "bright" }, BOX, BRIDGE, TV)
+			assert.equal("bright", sent[2].params.ambient)
+		end)
+
+		it("is false when nothing went out: no bridge bound, or the send raised", function()
+			answer = false
+			assert.is_false(l:room("room_on", { at = AT }, BOX, BRIDGE, TV))
+			l = new_l({ send = function() error("no such device") end })
+			assert.is_false(l:room("room_on", { at = AT }, BOX, BRIDGE, TV))
+			assert.is_true(saw("HUE_SYNCBOX_ROOM failed"))
+		end)
+	end)
+
 	describe("stop_area()", function()
 		it("sends HUE_SYNCBOX_STOP_AREA on binding 1 with this device, the box, its bridge and the area", function()
 			assert.is_true(l:stop_area(TV:upper(), BOX:lower(), BRIDGE:upper()))
@@ -825,6 +983,102 @@ describe("syncbox.link", function()
 			assert.same({ area_id = TV, ok = "false", reason = "another_box", by = "Living Room Sync Box" },
 				to_box[#to_box].params)
 			assert.same({}, puts)
+		end)
+
+		-- #613 (5.7): the room session across the two sides, with a stand-in for
+		-- session.accept (writer L's bridge/session.lua) that takes every message.
+		local function session_bridge(extra)
+			local syncboxes = require("bridge.syncboxes")
+			local heard = { rooms = {}, hellos = {}, keeping = {} }
+			local deps = {
+				send = function() end,
+				bridge_id = function() return BRIDGE end,
+				areas = function()
+					return { { id = TV, name = "Living Room TV", kind = "screen", status = "inactive", lamps = {} } }
+				end,
+				display_name = function() return "Living Room Sync Box" end,
+				now_ms = function() return 1764950401000 end,
+				session = { accept = function() return true end },
+				on_room = function(area_id, event, info)
+					heard.rooms[#heard.rooms + 1] = { area_id = area_id, event = event, info = info }
+				end,
+				on_session_hello = function(area_id, room) heard.hellos[#heard.hellos + 1] = { area_id, room } end,
+				on_keeping = function(id) heard.keeping[#heard.keeping + 1] = id end,
+				log = log,
+			}
+			for k, v in pairs(extra or {}) do deps[k] = v end
+			local s = syncboxes.new(deps)
+			s:binding_changed(2, "HUE_SYNCBOX", true, DEVICE)
+			return s, heard
+		end
+
+		it("takes the ROOM the box builds whole to the bridge (#613)", function()
+			local s, heard = session_bridge()
+			l:hello(BOX, BRIDGE, TV, false, false, "off", true)
+			assert.is_true(s:hello(sent[1].params))
+			assert.same({ { TV, "off" } }, heard.hellos, "a HELLO is reconciled")
+			assert.same({ managed = true, room = "off" }, s:session_of(TV))
+			assert.is_true(l:room("room_on", { at = 1764950400000, via = "director", ambient = "bright" }, BOX, BRIDGE,
+				TV))
+			local ev = s:room_event(sent[2].params)
+			assert.same({ device_id = DEVICE, area_id = TV, event = "room_on",
+				info = { at = 1764950400000, via = "director", seq = 1, ambient = "bright" } }, ev)
+			assert.same({ { area_id = TV, event = "room_on", info = ev.info } }, heard.rooms)
+			assert.is_true(l:room("user_disable", { at = 1764950400900, via = "navigator" }, BOX, BRIDGE, TV))
+			assert.truthy(s:room_event(sent[3].params))
+			assert.same({ "room_on", "user_disable" }, { heard.rooms[1].event, heard.rooms[2].event })
+			assert.equal(2, heard.rooms[2].info.seq)
+		end)
+
+		it("RC132: a STATE that only changes the room is read for the view and reaches nothing else (#613)", function()
+			local s, heard = session_bridge()
+			l:update(BOX, BRIDGE, TV, false, false, "on", true)
+			s:hello(sent[1].params)
+			heard.hellos, heard.keeping = {}, {}
+			assert.is_true(l:update(BOX, BRIDGE, TV, false, false, "off", true))
+			assert.equal("HUE_SYNCBOX_STATE", sent[2].command)
+			assert.is_true(s:state(sent[2].params))
+			assert.same({ managed = true, room = "off" }, s:session_of(TV))
+			assert.same({}, heard.hellos, "no reconcile")
+			assert.same({}, heard.rooms, "no event")
+			assert.same({}, heard.keeping, "no keeping word")
+		end)
+
+		it("RC108: an older bridge ignores the new message (one debug line) and the new fields (#613)", function()
+			local dispatch = require("common.dispatch")
+			local saved = dispatch.commands["HUE_SYNCBOX_ROOM"]
+			dispatch.commands["HUE_SYNCBOX_ROOM"] = nil -- a dispatcher that knows only the older messages
+			l:room("room_off", { at = 1764950400000, via = "director" }, BOX, BRIDGE, TV)
+			local before = #lines
+			local ok, err = pcall(dispatch.execute_command, sent[1].command, sent[1].params)
+			dispatch.commands["HUE_SYNCBOX_ROOM"] = saved
+			assert(ok, err)
+			assert.is_true(saw("no command handler for HUE_SYNCBOX_ROOM"))
+			assert.equal(before + 2, #lines, "the ExecuteCommand line and the one debug line")
+			-- The new fields: a bridge that reads only named fields takes the hello as before.
+			local s = session_bridge({ on_session_hello = false })
+			l:hello(BOX, BRIDGE, TV, true, false, "on", true)
+			local params = sent[2].params
+			local older = {}
+			for k, v in pairs(params) do older[k] = v end
+			older.sessions, older.room = nil, nil
+			assert.is_true(s:hello(params))
+			local with_fields = s:boxes()[1]
+			assert.is_true(s:hello(older))
+			local without = s:boxes()[1]
+			assert.same({ with_fields.box_id, with_fields.area_id, with_fields.syncing },
+				{ without.box_id, without.area_id, without.syncing })
+		end)
+
+		it("RC108: an older box (no sessions) gets no managed area, and its STATE stays as before (#613)", function()
+			local s, heard = session_bridge()
+			l:update(BOX, BRIDGE, TV, false)
+			assert.is_true(s:hello(sent[1].params))
+			assert.same({ managed = false }, s:session_of(TV))
+			assert.same({}, heard.hellos)
+			l:update(BOX, BRIDGE, TV, true)
+			assert.is_true(s:state(sent[2].params))
+			assert.same({ managed = false }, s:session_of(TV))
 		end)
 	end)
 end)

@@ -27,8 +27,9 @@
 --                         group{rid, rtype}, speed, auto_dynamic,
 --                         status{active, last_recall}, mapping{algorithm},
 --                         last_actions_update{source} }   -- [verified: hardware 2026-10-21,
---                                                        -- GET /scene/<rid>]; actions, palette
---                                                        -- and image are dropped at decode time
+--                                                        -- GET /scene/<rid>]; palette and image
+--                                                        -- are dropped at decode time, actions
+--                                                        -- leave only targets and a level (#613)
 --   smart_scene         { id, metadata{name, image}, group{rid, rtype}, week_timeslots[{timeslots[
 --                         {start_time{kind, time{hour, minute, second}}, target{rid, rtype}}],
 --                         recurrence[weekday]}], transition_duration,
@@ -635,8 +636,10 @@ end
 
 -- Scenes ---------------------------------------------------------------------
 -- docs/scenes-design.md §1 "Catalogue" and §8: the catalogue keeps one compact
--- table per scene (125 scenes × ~3 KB on the house bridge, so `actions`,
--- `palette` and `metadata.image` are dropped as the item is decoded).
+-- table per scene (125 scenes × ~3 KB on the house bridge, so `palette` and
+-- `metadata.image` are dropped as the item is decoded, and of `actions` only
+-- what the restore after a sync needs is kept: #613,
+-- docs/syncbox-restore-design.md 5.4).
 
 -- The group rtypes the contract names; a scene under any other rtype
 -- (aiohue also knows service_group and private_group, docs/edge-cases-hue.md
@@ -644,7 +647,58 @@ end
 local SCENE_GROUP_TYPES = { room = true, zone = true, bridge_home = true }
 
 -- Every field update_scene() can report as changed, in a stable order.
+-- `targets`, `targets_cut` and `level` (#613) are never reported, like id_v1:
+-- no scene device shows them.
 local SCENE_FIELD_ORDER = { "name", "active", "auto_dynamic", "speed", "group_rid" }
+
+-- The most light targets a scene keeps (#613, docs/syncbox-restore-design.md
+-- 5.4): a scene that lists more keeps the first ones with `targets_cut`, and
+-- its list then reads as unknown everywhere, never as short (RC11, RC88).
+-- Lua interns strings, so a light's rid shared by many scenes is one string
+-- and a list costs only its slots [assumed: about 100 KB for 125 scenes at
+-- the cap, which docs/scenes-design.md's 351 KB raw budget leaves room for].
+hue_model.SCENE_TARGETS_MAX = 48
+
+-- What a scene's `actions` [verified: tests/fixtures/hue_resources.lua, the
+-- recorded scene: each `{ target = { rid, rtype = "light" }, action = { on,
+-- dimming, color or color_temperature } }`] leave on the record (#613):
+--   targets      the light rids the actions target, in their order, each
+--                once, at most SCENE_TARGETS_MAX; nil when none is listed
+--                (unknown: no lamp is called uncovered by an empty list)
+--   targets_cut  true when more lights were listed than the cap, else nil
+--   level        the mean of dimming.brightness over the actions that are on
+--                (action.on.on ~= false) and carry one, rounded to a whole
+--                number; nil when none does (an all-off scene, RC17)
+-- A target that is not a light or whose rid is not a resource id is left out.
+local function scene_actions(actions)
+	local targets, seen, cut = {}, {}, nil
+	local sum, lit = 0, 0
+	for _, a in ipairs(actions) do
+		if type(a) == "table" then
+			local target = type(a.target) == "table" and a.target or nil
+			local rid = target and target.rtype == "light" and resource_id(target.rid) or nil
+			if rid and not seen[rid] then
+				seen[rid] = true
+				if #targets < hue_model.SCENE_TARGETS_MAX then
+					targets[#targets + 1] = rid
+				else
+					cut = true
+				end
+			end
+			local action = type(a.action) == "table" and a.action or {}
+			local on = not (type(action.on) == "table" and action.on.on == false)
+			local brightness = type(action.dimming) == "table" and number(action.dimming.brightness) or nil
+			if on and brightness then
+				sum, lit = sum + brightness, lit + 1
+			end
+		end
+	end
+	local level = lit > 0 and math.floor(sum / lit + 0.5) or nil
+	if #targets == 0 then
+		targets = nil
+	end
+	return targets, cut, level
+end
 
 -- Merge a (possibly partial) scene item into `scene` in place and return the
 -- field names the item carried, in SCENE_FIELD_ORDER (carried counts as
@@ -653,13 +707,20 @@ local SCENE_FIELD_ORDER = { "name", "active", "auto_dynamic", "speed", "group_ri
 -- a group change `group{rid, rtype}` [assumed: modelled on the light items,
 -- docs/edge-cases-hue.md §3]. `last_recall` rides along with `active` and is
 -- never reported on its own; `status.active` is stored as sent (the bridge's
--- values are inactive / static / dynamic_palette). `id_v1`, `actions`,
--- `palette` and `metadata.image` are ignored. The controller decodes a JSON
+-- values are inactive / static / dynamic_palette). `id_v1`, `palette` and
+-- `metadata.image` are ignored. An item that carries `actions` (an add, a
+-- GET, an edit in the app, an autogrow) replaces `targets`, `targets_cut` and
+-- `level` (scene_actions, #613), which are never reported as changed; a
+-- status or rename item leaves them alone. The controller decodes a JSON
 -- null as an empty table, so every field is type-checked.
 function hue_model.update_scene(scene, item)
 	local touched = {}
 	if type(item) ~= "table" then
 		return {}
+	end
+
+	if type(item.actions) == "table" then
+		scene.targets, scene.targets_cut, scene.level = scene_actions(item.actions)
 	end
 
 	if type(item.metadata) == "table" and text(item.metadata.name) then
@@ -706,7 +767,8 @@ end
 -- compact scene of the contract (docs/scenes-design.md §8):
 --   { rid, name, group_rid, group_type ("room"|"zone"|"bridge_home"|nil), id_v1,
 --     active ("inactive"|"static"|"dynamic_palette"|nil), last_recall, auto_dynamic (boolean),
---     speed (number|nil) }
+--     speed (number|nil), targets ({ light rid, ... }|nil), targets_cut (true|nil),
+--     level (integer|nil) }   -- the last three from `actions` (scene_actions, #613)
 -- nil for an item of any other type (a grouped_light sharing the container,
 -- a smart_scene, a bare item without type) or whose id is not a resource id.
 -- A nameless scene gets a fallback name like light(); `id_v1`
@@ -730,6 +792,9 @@ function hue_model.scene(item)
 		last_recall = nil,
 		auto_dynamic = false,
 		speed = nil,
+		targets = nil,
+		targets_cut = nil,
+		level = nil,
 	}
 	hue_model.update_scene(scene, item)
 	if scene.name == nil then

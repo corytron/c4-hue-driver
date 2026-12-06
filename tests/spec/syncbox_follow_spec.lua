@@ -1255,6 +1255,76 @@ describe("syncbox/follow.lua (#557)", function()
 		end)
 	end)
 
+	-- #609 SC20 (docs/syncbox-restore-design.md 3.3, 5.8; SL9): exactly one
+	-- connection to the box's HDMI inputs in Composer gives a target, in every
+	-- wiring; several give none and a hint, never the lowest one silently.
+	describe("#609 SC20: several connections to the box", function()
+		local function on_input(n)
+			return { power = "on", mode = "passthrough", syncing = false, input = n }
+		end
+
+		-- A leftover connection: the TV's output into the box's HDMI 2.
+		local function leftover()
+			c4:Bind(TV, 2000, BOX, 1001, "HDMI")
+			f:refresh()
+		end
+
+		it("one connection gives the target and the start's hdmiSource, and no hint", function()
+			assert.same({ 1 }, f:upstream().connected)
+			assert.same({ 1, "connection" }, { f:session().target, f:session().why })
+			model = on_input(3)
+			watch(BEDROOM, APPLE)
+			settle()
+			assert.same({ hdmiSource = "input1", mode = "video", syncActive = true }, q.sets[1].fields)
+			assert.is_nil(f:connection_hint(true))
+			assert.is_nil(f:connection_hint(false))
+		end)
+
+		it("several give no target, no hdmiSource and the hint, short and long; connected lists them", function()
+			leftover()
+			assert.same({ 1, 2 }, f:upstream().connected)
+			assert.is_nil(f:upstream().first_input)
+			assert.same({ nil, "several connections" }, { f:session().target, f:session().why })
+			model = on_input(3)
+			watch(BEDROOM, APPLE)
+			settle()
+			assert.same({ mode = "video", syncActive = true }, q.sets[1].fields, "no hdmiSource")
+			assert.equal("Bedroom on Apple TV: syncing video", last_action())
+			local st = f:session()
+			assert.same({ "sync", nil, "several connections" }, { st.plan, st.target, st.why }, "no put-back target")
+			assert.equal("several HDMI connections", f:connection_hint(true))
+			assert.equal("the box has several connections in Composer (HDMI 1, HDMI 2)", f:connection_hint(false))
+			assert.equal(f:connection_hint(false), f:connection_hint(), "long unless short is asked")
+		end)
+
+		it("Resume Sync Now names no input either, unless Control4 selected one", function()
+			leftover()
+			model = syncing("video", 1)
+			watch(BEDROOM, APPLE)
+			settle()
+			model = on_input(3)
+			q.sets = {}
+			assert.is_true(f:resume_now())
+			assert.is_nil(q.sets[1].fields.hdmiSource)
+			f:selected(2)
+			assert.same({ 2, "selected" }, { f:session().target, f:session().why })
+			assert.is_true(f:resume_now())
+			assert.equal("input2", q.sets[2].fields.hdmiSource, "programming's Select HDMI Input is Control4's word")
+		end)
+
+		it("the hint is nil in line and behind a receiver, and without a box id", function()
+			leftover()
+			wiring = "in_line"
+			assert.is_nil(f:connection_hint(true))
+			wiring = "behind_receiver"
+			assert.is_nil(f:connection_hint(false))
+			wiring = "second_output"
+			assert.equal("several HDMI connections", f:connection_hint(true))
+			local bare = follow.new({ queue = q, sources = s, wiring = function() return "second_output" end })
+			assert.is_nil(bare:connection_hint(true), "the box's id is not known yet")
+		end)
+	end)
+
 	describe("the interface", function()
 		it("needs a queue", function()
 			assert.has_error(function() follow.new({}) end)

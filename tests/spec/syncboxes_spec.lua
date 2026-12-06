@@ -1533,4 +1533,409 @@ describe("bridge.syncboxes", function()
 			assert.same({}, s:rooms_of({ lamp(1) }), "no lights, no rooms")
 		end)
 	end)
+
+	-- #613 (docs/syncbox-restore-design.md 5.7, 6.2 H): HUE_SYNCBOX_ROOM under
+	-- STOP_AREA's identity rules, the rate, the timing rules through
+	-- session.accept (a stub of writer L's until it lands: the window of
+	-- ACCEPT_PAST_S 30 and ACCEPT_FUTURE_S 5, a seq newer than the box's last,
+	-- the DEDUP_S 5 dedupe), HELLO and STATE with sessions and room, a STATE's
+	-- room read for the view only, session_of, and the older peers.
+	describe("the room session (#613)", function()
+		local T0 = 1764950400000 -- 2025-12-05 16:00 UTC, in epoch ms
+		local now, rooms_heard, hellos_heard, rules
+
+		-- session.accept as 5.13 describes it (writer L's module replaces it).
+		local function stub_rules()
+			local r = { calls = {} }
+			function r.accept(st, msg, now_ms)
+				r.calls[#r.calls + 1] = { state = st, msg = msg, now = now_ms }
+				if msg.at < now_ms - 30000 then
+					return false, "its time is more than 30 s behind the bridge's clock"
+				elseif msg.at > now_ms + 5000 then
+					return false, "its time is more than 5 s ahead of the bridge's clock"
+				elseif st.seq ~= nil and msg.seq <= st.seq then
+					return false, "its seq is not newer than the box's last"
+				end
+				st.seq = msg.seq
+				st.last = st.last or {}
+				local k = msg.event .. "|" .. msg.area_id
+				if st.last[k] and msg.at - st.last[k] < 5000 then
+					return false, "the same event for the same area within 5 s"
+				end
+				st.last[k] = msg.at
+				return true
+			end
+			return r
+		end
+
+		local function new_room_s(extra)
+			local deps = {
+				now_ms = function() return now end,
+				session = rules,
+				on_room = function(area_id, event, info)
+					rooms_heard[#rooms_heard + 1] = { area_id = area_id, event = event, info = info }
+				end,
+				on_session_hello = function(area_id, room)
+					hellos_heard[#hellos_heard + 1] = { area_id = area_id, room = room }
+				end,
+			}
+			for k, v in pairs(extra or {}) do
+				deps[k] = v
+			end
+			s = new_s(deps)
+			return s
+		end
+
+		local function say_hello(device_id, box_id, area_id, room, sessions, bridge_id)
+			return s:hello({ device_id = tostring(device_id), box_id = box_id, bridge_id = bridge_id or BRIDGE,
+				area_id = area_id, syncing = "false", sessions = sessions == nil and "true" or sessions, room = room })
+		end
+
+		local seq = 0
+		local function msg(event, over)
+			seq = seq + 1
+			local p = { device_id = tostring(DEVICE), box_id = BOX, bridge_id = BRIDGE, area_id = TV, event = event,
+				at = string.format("%.0f", now), seq = tostring(seq), via = "director" }
+			for k, v in pairs(over or {}) do
+				p[k] = v
+			end
+			return p
+		end
+
+		-- One debug line saying the ROOM was dropped, and why; nothing heard.
+		local function dropped(params, why)
+			local before, heard = #lines, #rooms_heard
+			assert.is_false(s:room_event(params), why)
+			assert.equal(heard, #rooms_heard, why)
+			local found = false
+			for i = before + 1, #lines do
+				if lines[i]:find("HUE_SYNCBOX_ROOM from device", 1, true) and lines[i]:find("dropped", 1, true)
+					and lines[i]:find(why, 1, true) then
+					found = true
+				end
+			end
+			assert.is_true(found, "a debug line naming why: " .. why)
+		end
+
+		before_each(function()
+			now, seq = T0, 0
+			rooms_heard, hellos_heard = {}, {}
+			rules = stub_rules()
+			new_room_s()
+			bind(DEVICE)
+			assert.is_true(say_hello(DEVICE, BOX, TV, "off"))
+			sent = {}
+			hellos_heard = {}
+		end)
+
+		it("has the contract's message name, words and limits", function()
+			assert.equal("HUE_SYNCBOX_ROOM", syncboxes.ROOM)
+			assert.same({ room_on = true, room_off = true, user_enable = true, user_disable = true },
+				syncboxes.ROOM_EVENTS)
+			assert.same({ director = true, room = true, stop = true, navigator = true, programming = true,
+				follow = true }, syncboxes.ROOM_VIAS)
+			assert.equal(4, syncboxes.ROOM_RATE)
+			assert.equal(10, syncboxes.ROOM_RATE_S)
+		end)
+
+		it("takes a bound box's room_on and hands it on with at, via, seq and ambient", function()
+			local ev = s:room_event(msg("room_on", { at = string.format("%.0f", T0 - 1200), via = "room",
+				ambient = "dim" }))
+			assert.same({ device_id = DEVICE, area_id = TV, event = "room_on",
+				info = { at = T0 - 1200, via = "room", seq = 1, ambient = "dim" } }, ev)
+			assert.same({ { area_id = TV, event = "room_on", info = { at = T0 - 1200, via = "room", seq = 1,
+				ambient = "dim" } } }, rooms_heard)
+			assert.equal(1, #rules.calls)
+			assert.same({ event = "room_on", area_id = TV, at = T0 - 1200, seq = 1, via = "room", device_id = DEVICE },
+				rules.calls[1].msg)
+			assert.equal(T0, rules.calls[1].now, "the bridge's own clock")
+			assert.is_true(saw("Living Room Sync Box #4E5F (device 2001): room_on on area " .. TV .. " (via room, dim)"))
+			assert.same({}, sent, "nothing is sent to the box")
+		end)
+
+		it("takes each of the four words, in any order", function()
+			for i, event in ipairs({ "room_on", "user_enable", "user_disable", "room_off" }) do
+				now = T0 + i * 6000
+				assert.truthy(s:room_event(msg(event)), event)
+			end
+			assert.same({ "room_on", "user_enable", "user_disable", "room_off" }, { rooms_heard[1].event,
+				rooms_heard[2].event, rooms_heard[3].event, rooms_heard[4].event })
+		end)
+
+		it("RC107: the identity rules, one by one, each dropped with a debug line before the timing rules", function()
+			dropped(msg("room_off", { device_id = "abc" }), "no device id")
+			dropped(msg("room_off", { device_id = tostring(DEVICE2) }), "not bound on Hue Sync Boxes")
+			bind(DEVICE2)
+			dropped(msg("room_off", { device_id = tostring(DEVICE2) }), "no hello from this device")
+			dropped(msg("room_off", { box_id = BOX2 }), "it names another box than the device's hello")
+			dropped(msg("room_off", { box_id = "" }), "it names another box than the device's hello")
+			dropped(msg("room_off", { box_id = "not-a-box" }), "its box_id is not one")
+			dropped(msg("room_off", { bridge_id = OTHER_BRIDGE }), "not linked to this bridge")
+			dropped(msg("room_off", { area_id = OFFICE }), "not the area its box reported")
+			dropped(msg("room_off", { area_id = "" }), "not the area its box reported")
+			dropped(msg("room_off", { area_id = "../../light" }), "its area_id is not one")
+			dropped(msg("room_offf"), "its event is none of")
+			dropped(msg(nil), "its event is none of")
+			dropped(msg("room_off", { at = "soon" }), "its time is not a number")
+			dropped(msg("room_off", { at = "-5" }), "its time is not a number")
+			dropped(msg("room_off", { at = "1.5" }), "its time is not a number")
+			dropped(msg("room_off", { at = string.rep("9", 17) }), "its time is not a number")
+			dropped(msg("room_off", { at = { 1 } }), "its time is not a number")
+			dropped(msg("room_off", { seq = "" }), "its seq is not a whole number")
+			dropped(msg("room_off", { seq = "x1" }), "its seq is not a whole number")
+			assert.equal(0, #rules.calls, "the timing rules are never asked for a message that fails these")
+			assert.is_false(s:room_event(nil))
+		end)
+
+		it("RC107: a box of another bridge, a box with no box id, and this bridge unpaired are refused", function()
+			say_hello(DEVICE, BOX, TV, "on", "true", OTHER_BRIDGE)
+			dropped(msg("room_off", { bridge_id = OTHER_BRIDGE }), "not linked to this bridge")
+			say_hello(DEVICE, BOX, TV, "on")
+			own = nil
+			dropped(msg("room_off"), "not linked to this bridge")
+			own = BRIDGE
+			s:hello({ device_id = tostring(DEVICE), bridge_id = BRIDGE, area_id = TV, sessions = "true", room = "on" })
+			dropped(msg("room_off", { box_id = "" }), "another box than the device's hello")
+			assert.equal(0, #rules.calls)
+		end)
+
+		it("RC107: a device Director says is unbound, or a box forgotten after its goodbye, is refused", function()
+			s:binding_changed(2, "HUE_SYNCBOX", false, DEVICE)
+			dropped(msg("room_off"), "not bound on Hue Sync Boxes")
+			bind(DEVICE)
+			dropped(msg("room_off"), "no hello from this device")
+			say_hello(DEVICE, BOX, TV, "on")
+			assert.truthy(s:room_event(msg("room_off")))
+			s:goodbye({ device_id = tostring(DEVICE), box_id = BOX })
+			dropped(msg("room_on"), "no hello from this device")
+		end)
+
+		it("at most four room messages per ten seconds per box; the fifth is dropped, then the rate refills", function()
+			for i, event in ipairs({ "room_on", "user_enable", "user_disable", "room_off" }) do
+				now = T0 + i * 100
+				assert.truthy(s:room_event(msg(event)), event)
+			end
+			now = T0 + 9000
+			dropped(msg("room_on"), "more than 4 room messages in 10 s")
+			assert.equal(4, #rules.calls, "a message over the rate does not reach the timing rules")
+			now = T0 + 10200
+			assert.truthy(s:room_event(msg("room_on")))
+			-- Another box has its own rate.
+			bind(DEVICE2)
+			s:hello({ device_id = tostring(DEVICE2), box_id = BOX2, bridge_id = BRIDGE, area_id = OFFICE,
+				sessions = "true", room = "off" })
+			for i, event in ipairs({ "room_on", "user_enable", "room_off" }) do
+				now = T0 + 10200 + i
+				assert.truthy(s:room_event({ device_id = tostring(DEVICE2), box_id = BOX2, bridge_id = BRIDGE,
+					area_id = OFFICE, event = event, at = string.format("%.0f", now), seq = tostring(i) }), event)
+			end
+			assert.equal(3 + 5, #rooms_heard)
+		end)
+
+		it("RC107: a stale or future time and a seq not newer are refused through session.accept", function()
+			dropped(msg("room_on", { at = string.format("%.0f", T0 - 31000) }), "more than 30 s behind")
+			dropped(msg("room_on", { at = string.format("%.0f", T0 + 6000) }), "more than 5 s ahead")
+			now = T0 + 11000 -- past the rate's window
+			assert.truthy(s:room_event(msg("room_on", { seq = "40" })))
+			now = T0 + 17000
+			dropped(msg("room_off", { seq = "40" }), "its seq is not newer")
+			dropped(msg("room_off", { seq = "39" }), "its seq is not newer")
+			assert.truthy(s:room_event(msg("room_off", { seq = "41" })))
+			assert.equal(rules.calls[1].state, rules.calls[#rules.calls].state, "one state table per box")
+		end)
+
+		it("RC93: the same event for the same area within the dedupe time is one", function()
+			assert.truthy(s:room_event(msg("room_on")))
+			now = T0 + 1000
+			dropped(msg("room_on"), "the same event for the same area within 5 s")
+			assert.equal(1, #rooms_heard)
+		end)
+
+		it("a HELLO resets the seq (the box driver started again and counts from 1); a STATE does not", function()
+			assert.truthy(s:room_event(msg("room_on", { seq = "7" })))
+			now = T0 + 6000
+			state(DEVICE, BOX, BRIDGE, TV, "true")
+			dropped(msg("room_off", { seq = "1" }), "its seq is not newer")
+			assert.is_true(say_hello(DEVICE, BOX, TV, "on"))
+			assert.truthy(s:room_event(msg("room_off", { seq = "1" })))
+			assert.equal(2, #rooms_heard)
+		end)
+
+		it("reads via and ambient leniently: an unknown word is left out, never a reason to drop", function()
+			local ev = s:room_event(msg("room_on", { via = "telepathy", ambient = "dusky" }))
+			assert.same({ at = T0, seq = 1 }, ev.info)
+			assert.is_true(saw("its via telepathy is read as left out"))
+			now = T0 + 6000
+			ev = s:room_event(msg("room_off", { via = "", ambient = "bright" }))
+			assert.same({ at = T0 + 6000, seq = 2, ambient = "bright" }, ev.info)
+			for _, via in ipairs({ "director", "room", "stop", "navigator", "programming", "follow" }) do
+				now = now + 6000
+				ev = s:room_event(msg("user_enable", { via = via }))
+				assert.equal(via, ev.info.via)
+			end
+		end)
+
+		it("without session rules every ROOM is dropped (warned once); rules that raise drop it too", function()
+			local saved_loaded, saved_preload = package.loaded["bridge.session"], package.preload["bridge.session"]
+			package.loaded["bridge.session"] = nil
+			package.preload["bridge.session"] = function() error("module 'bridge.session' not found") end
+			local ok, err = pcall(function()
+				new_room_s({ session = false })
+				bind(DEVICE)
+				say_hello(DEVICE, BOX, TV, "off")
+				dropped(msg("room_on"), "no session rules")
+				now = now + 6000
+				dropped(msg("room_off"), "no session rules")
+			end)
+			package.loaded["bridge.session"], package.preload["bridge.session"] = saved_loaded, saved_preload
+			assert(ok, err)
+			local warned = 0
+			for _, line in ipairs(lines) do
+				if line:find("the session rules (bridge/session.lua) are missing", 1, true) then warned = warned + 1 end
+			end
+			assert.equal(1, warned)
+			new_room_s({ session = { accept = function() error("broken") end } })
+			bind(DEVICE)
+			say_hello(DEVICE, BOX, TV, "off")
+			dropped(msg("room_on"), "the session rules failed")
+			assert.is_true(saw("syncboxes: the session rules failed: "))
+		end)
+
+		it("takes the session rules from bridge.session by default", function()
+			local saved_loaded = package.loaded["bridge.session"]
+			local stub = stub_rules()
+			package.loaded["bridge.session"] = stub
+			local ok, err = pcall(function()
+				new_room_s({ session = false })
+				bind(DEVICE)
+				say_hello(DEVICE, BOX, TV, "off")
+				assert.truthy(s:room_event(msg("room_on")))
+			end)
+			package.loaded["bridge.session"] = saved_loaded
+			assert(ok, err)
+			assert.equal(1, #stub.calls)
+		end)
+
+		it("an on_room that raises is logged; the event still counts as taken", function()
+			new_room_s({ on_room = function() error("no entertainment") end })
+			bind(DEVICE)
+			say_hello(DEVICE, BOX, TV, "off")
+			assert.truthy(s:room_event(msg("room_off")))
+			assert.is_true(saw("syncboxes: on_room failed: "))
+		end)
+
+		describe("HELLO and STATE with sessions and room", function()
+			it("keeps sessions and room on the box, and session_of reads them", function()
+				assert.same({ device_id = DEVICE, box_id = BOX, bridge_id = BRIDGE, area_id = TV, syncing = false,
+					sessions = true, room = "off", name = "Living Room Sync Box" }, s:boxes()[1])
+				assert.same({ managed = true, room = "off" }, s:session_of(TV))
+				assert.same({ managed = true, room = "off" }, s:session_of(TV:upper()))
+				assert.same({ managed = false }, s:session_of(OFFICE), "no box names it: a stream nobody scoped")
+				assert.same({ managed = false }, s:session_of("../x"))
+				assert.same({ managed = false }, s:session_of(nil))
+			end)
+
+			it("RC132: a STATE's room is the box's view for session_of, and reaches nothing else", function()
+				local kept_before = #keeping_calls
+				assert.is_true(s:state({ device_id = tostring(DEVICE), box_id = BOX, bridge_id = BRIDGE, area_id = TV,
+					syncing = "true", sessions = "true", room = "on" }))
+				assert.same({ managed = true, room = "on" }, s:session_of(TV))
+				assert.is_true(s:state({ device_id = tostring(DEVICE), box_id = BOX, bridge_id = BRIDGE, area_id = TV,
+					syncing = "false", sessions = "true", room = "off" }))
+				assert.same({ managed = true, room = "off" }, s:session_of(TV))
+				assert.same({}, hellos_heard, "no reconcile from a STATE")
+				assert.same({}, rooms_heard, "no event from a STATE")
+				assert.equal(kept_before, #keeping_calls, "keeping unchanged: no word")
+				assert.same({}, sent, "nothing answered")
+			end)
+
+			it("DD23: a box driver's late-init hello (no bridge, no area, no sync state yet) keeps the ids it named",
+				function()
+				assert.is_true(s:hello({ device_id = tostring(DEVICE), box_id = BOX, sessions = "true", room = "unknown" }))
+				local box = s:boxes()[1]
+				assert.same({ BRIDGE, TV }, { box.bridge_id, box.area_id })
+				assert.same({ managed = true, room = "unknown" }, s:session_of(TV), "still managed before its first read")
+				-- Its first read names the real ones; a read that names a bridge and no area clears the area.
+				assert.is_true(say_hello(DEVICE, BOX, nil, "on"))
+				assert.is_nil(s:boxes()[1].area_id)
+				assert.same({ managed = false }, s:session_of(TV))
+				-- Another box id, or a known sync state, never inherits the ids.
+				assert.is_true(say_hello(DEVICE, BOX, TV, "on"))
+				assert.is_true(s:hello({ device_id = tostring(DEVICE), box_id = "0A1B2C3D4E60", sessions = "true" }))
+				assert.is_nil(s:boxes()[1].area_id)
+				assert.is_true(say_hello(DEVICE, BOX, TV, "on"))
+				assert.is_true(s:hello({ device_id = tostring(DEVICE), box_id = BOX, syncing = "false", sessions = "true" }))
+				assert.is_nil(s:boxes()[1].area_id)
+			end)
+
+			it("a STATE without sessions (an older box after an update back) makes the area unmanaged", function()
+				state(DEVICE, BOX, BRIDGE, TV, "true")
+				assert.same({ managed = false }, s:session_of(TV))
+				assert.is_nil(s:boxes()[1].room)
+			end)
+
+			it("DD23: a HELLO of a box that says sessions, names an area and gives its room is reconciled", function()
+				assert.is_true(say_hello(DEVICE, BOX, TV, "off"))
+				assert.same({ { area_id = TV, room = "off" } }, hellos_heard)
+				say_hello(DEVICE, BOX, TV, "unknown")
+				say_hello(DEVICE, BOX, TV, "on")
+				assert.same({ "off", "unknown", "on" }, { hellos_heard[1].room, hellos_heard[2].room, hellos_heard[3].room })
+			end)
+
+			it("DD23: no reconcile for an older box, a box with no room or no area, or a box of another bridge", function()
+				say_hello(DEVICE, BOX, TV, "off", "")          -- no sessions: an older box
+				say_hello(DEVICE, BOX, TV, nil)                -- no room
+				say_hello(DEVICE, BOX, nil, "off")             -- no area
+				say_hello(DEVICE, BOX, TV, "off", "false")     -- says it has none
+				say_hello(DEVICE, BOX, TV, "off", "true", OTHER_BRIDGE)
+				assert.same({}, hellos_heard)
+			end)
+
+			it("RC132: a STATE greeted as a hello (a box the bridge does not know) is not reconciled", function()
+				bind(DEVICE2)
+				assert.is_true(s:state({ device_id = tostring(DEVICE2), box_id = BOX2, bridge_id = BRIDGE,
+					area_id = OFFICE, syncing = "false", sessions = "true", room = "off" }))
+				assert.equal(BOX2, s:boxes()[2].box_id, "greeted and recorded")
+				assert.same({}, hellos_heard)
+				assert.same({ managed = true, room = "off" }, s:session_of(OFFICE))
+			end)
+
+			it("a HELLO that waited for its binding is reconciled when the binding comes", function()
+				bound = {}
+				assert.is_false(s:hello({ device_id = tostring(DEVICE2), box_id = BOX2, bridge_id = BRIDGE,
+					area_id = OFFICE, syncing = "false", sessions = "true", room = "off" }))
+				assert.same({}, hellos_heard)
+				bind(DEVICE2)
+				assert.same({ { area_id = OFFICE, room = "off" } }, hellos_heard)
+			end)
+
+			it("an unknown sessions or room word is read as left out, and the hello is still taken", function()
+				assert.is_true(s:hello({ device_id = tostring(DEVICE), box_id = BOX, bridge_id = BRIDGE, area_id = TV,
+					sessions = "maybe", room = "standby" }))
+				assert.is_true(saw("its sessions flag maybe is read as left out"))
+				assert.is_true(saw("its room standby is read as left out"))
+				assert.is_nil(s:boxes()[1].sessions)
+				assert.is_nil(s:boxes()[1].room)
+				assert.same({ managed = false }, s:session_of(TV))
+				assert.equal("HUE_SYNCBOX_CONFIGURE", sent[#sent].command, "answered as ever")
+			end)
+
+			it("two boxes naming one area: managed while either says sessions; a forgotten box no longer counts",
+				function()
+					bind(DEVICE2)
+					s:hello({ device_id = tostring(DEVICE2), box_id = BOX2, bridge_id = BRIDGE, area_id = TV })
+					assert.same({ managed = true, room = "off" }, s:session_of(TV))
+					s:goodbye({ device_id = tostring(DEVICE), box_id = BOX })
+					assert.same({ managed = false }, s:session_of(TV), "the older box alone: not managed")
+				end)
+
+			it("the first draft's `mode` is not read: a hello that carries one is taken as without it", function()
+				assert.is_true(s:hello({ device_id = tostring(DEVICE), box_id = BOX, bridge_id = BRIDGE, area_id = TV,
+					sessions = "true", room = "on", mode = "video" }))
+				assert.is_nil(s:boxes()[1].mode)
+				local ev = s:room_event(msg("room_on", { mode = "music" }))
+				assert.is_nil(ev.info.mode)
+			end)
+		end)
+	end)
 end)

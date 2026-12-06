@@ -514,7 +514,9 @@ nothing otherwise, so a house with no such box behaves as before):
   entry, at most `RING_MAX` (16); while a dynamic or time-based scene animates
   the lamp (`ctx.dynamic_over`) at most one entry per `RING_SPACING_S` (5 s)
   (a dynamic scene changes a lamp about once a second, `docs/edge-cases-hue.md`
-  93 [community]). Filled by the lights module's per-lamp change
+  93 [community]), the newest view it leaves out held apart until a later
+  entry supersedes it, so a static look that ends a dynamic burst is never
+  lost. Filled by the lights module's per-lamp change
   (`entertainment:lamp_changed`, which runs after the model is updated, so the
   entry is the new view). **Seeded**: one baseline entry per lamp from the
   model, stamped time 0 ("before anything seen"), at the first resync after a
@@ -650,7 +652,8 @@ key, `restore_session`, through the module context [code: `levels.lua`
 **`persist_delete`** that calls `C4:PersistDeleteValue` [verified:
 `_2-PersistDeleteValue.md`; `src/hue_light/driver.lua` 154 uses it], and the end
 of the session deletes the key. The record is `{ v, hue_bridge_id, saved_at,
-areas[area_id] = { at, trigger, room_at, return_armed_at, ambient, als,
+areas[area_id] = { at, trigger, room_at, return_armed_at, return_ambient (the
+room_off's wall sensor verdict, for a return resumed after a restart, RC133), ambient, als,
 lamps[rid] = { cap fields, streamed }, scenes[scene rid] = <scene fact> } }`.
 **`hue_bridge_id` is the Hue bridge's own id** (`state.creds.bridge_id`, the
 form of `001788fffe123abc`), not Control4's device id (`module_ctx.bridge_id`
@@ -2013,7 +2016,7 @@ conflict, the builder stops and tells the coordinator.
 | `entertainment.LAMPS_ONLY` | `"Put each lamp back only"` | entertainment | the third value; `AFTER_SYNC` lists `PUT_BACK`, `AS_HUE`, `LAMPS_ONLY` |
 | `session.LOOKBACK_S` | 3 | session | the as-of lookback for a `room_on` or a programmed start (2.3, DD20); RM8 tunes it |
 | `session.ACCEPT_PAST_S`, `ACCEPT_FUTURE_S` | 30, 5 | session | the window in which a trigger's `at` is accepted against the bridge's clock (2.3) |
-| `session.DEDUP_S` | 5 | session | the same event for the same area within this many seconds is one (RC93) |
+| `session.DEDUP_S` | 5 | session | the same event for the same area within this many seconds is one (RC93), unless an event of the other kind (capture or return) for the area was accepted between them: a room bounce or a re-click is real (DD23 (a)) |
 | `session.RING_KEEP_S`, `RING_MAX`, `RING_SPACING_S` | 30, 16, 5 | session | the lamp ring (2.3) |
 | `session.TRAIL_MAX` | 4 | session | records per group in the scene trail (2.3) |
 | `session.SESSION_MAX_H` | 14 | session | the age cap of a session (DD23) |
@@ -2141,7 +2144,9 @@ refusal makes the fact's lamps uncovered and gives them `fallback` puts; the
 level row of 2.4; the ladder's rungs from `restore.LADDER`; **rule 3 of 2.2 for
 every uncovered lamp that has a capture state, whether the capture says on or
 off (DD22), and rule 4 only under `after = LAMPS_ONLY`, for a lamp captured on
-when `exact_on`, and for the fallback**; rule 3's order and
+when `exact_on`, for the fallback, and for a lamp whose own late field notes
+merge over its capture (`body_of`'s kind `late`: step 1 of 2.2, RC33, the
+person's last word for that lamp)**; rule 3's order and
 the warm body of 2.6 (`warm_level` 0 is a bare off); the fades of 2.8 by end
 state (an off body gets `away_ms`, any other gets `up_ms`); `bright` is asked
 at most once per room; a lamp with `reached` or `busy` is a word for each scope
@@ -2689,7 +2694,7 @@ local t = triggers.new{
 	area = fn() -> area_id | nil,          -- model.area; nil: nothing is sent
 	bound = fn() -> bool,                  -- a bridge is bound
 	now_ms = fn() -> epoch ms,             -- C4:GetTime
-	ambient = fn() -> "bright" | "dim" | nil,   -- ambient:snapshot (below)
+	ambient = fn(at) -> "bright" | "dim" | nil,   -- ambient:snapshot(at) (below): as of the event's `at`
 	levels = levels, log = log,
 }
 t:room(kind, via, first_ms)   -- kind "on" | "off"; first_ms: the first signal's time when the caller knows it earlier than now
@@ -2749,7 +2754,7 @@ The rules (each a spec):
   for what the command carries]) are not recorded in the repository and are
   logged at debug by the existing line (`driver.lua` 3783-3794); RM17 reads
   them once, and the build does not depend on them.
-- Every message is sent with `ambient` = `ambient:snapshot()` when there is a
+- Every message is sent with `ambient` = `ambient:snapshot(at)` when there is a
   verdict, and `sessions = "true"` is in HELLO and STATE whenever this module
   is present. **No state of its own is persisted** (#603's `off` is).
 
@@ -2800,13 +2805,15 @@ measurements asked for.
   measured on a keypad dimmer, **[assumed]** for a wall switch, so RM18 reads
   the source binding id of the house's switch]. The connection takes **one**
   source: one wall device per box.
-- **The verdict.** `ambient:snapshot()` returns `bright` when the last reading
-  is at or above the property `Ambient Bright From` (default 50,
+- **The verdict.** `ambient:snapshot(at)` returns `bright` when the last reading
+  received at or before `at` (the newest with no `at`; the module keeps the
+  newest readings for this, `ambient.HISTORY_MAX`, 8) is at or above the property `Ambient Bright From` (default 50,
   `ambient.BRIGHT_FROM`; RM18 calibrates it), however old; `dim` when below
   **and younger than `DIM_TRUST_S` (6 h)**; nil when there is no binding, no
   reading since the bind settled, or a dim reading that old (the sun then
-  decides, DD24). It is called at the first signal of a trigger, before the
-  Watch macro can have changed the room (RC128), and sent with it.
+  decides, DD24). It is asked as of the first signal of a trigger, before the
+  Watch macro can have changed the room, even when the message goes out after
+  the followed room's settle (RC128), and sent with it.
   `ambient:attention()` is the short Status tail of 2.9, only for a bound
   sensor that gives no verdict.
 - **Not used:** `GET_AMBIENT_LEVEL` (a driver's request is answered to Composer
@@ -3354,16 +3361,22 @@ The fake box sends the four events at the moments of 2.2; the fake agent of
   light", off or on, and A3's Hue sensors are not mentioned while they ship off
   (DD2, OQ21):
   - [Changed] "Hue Bridge and Hue Sync Box: the room comes back as it was before the
-    film. When the room powers on, or a sync is started from a Navigator, the
-    Hue scene that is on (a lamp's, a room's or a zone's, a dynamic one or a
-    time-based one) and the Control4 Advanced Lighting scene that holds the
-    sync lights are remembered; when the room powers off, or a Navigator stops
-    the sync, they come back: a Hue scene is recalled for its whole room or
-    zone and fades up over Lights Come Up Over (10 s), an Advanced Lighting
-    scene is activated again (which re-runs all of its lights and its
-    programming). Once the room has powered on or a Navigator started the
-    sync, a sync that stops by itself changes nothing; a sync started any other
-    way is put back at its stop, light by light, as before. Where no scene was
+    film. When the room powers on, or a sync is started from a Navigator or
+    from programming (Start Sync, Toggle Sync), the Hue scene that is on (a
+    lamp's, a room's or a zone's, a dynamic one or a time-based one) is
+    remembered; when the room powers off, or a Navigator or programming stops
+    the sync, it comes back: a Hue scene is recalled for its whole room or
+    zone and fades up over Lights Come Up Over (10 s). The return of a
+    Control4 Advanced Lighting scene that holds the sync lights is built but
+    switched off in this release, until it has been measured on a controller
+    running OS 3.4.3: meanwhile its Hue lights come back like any other, and
+    programming on the bridge's new event Lights Put Back can activate it.
+    Once the room has powered on or a sync was started from Control4, a sync
+    that stops by itself changes nothing; a sync started any other way (the
+    Hue app with the room off) is put back at its stop, light by light, as
+    before. (When `als.ENABLED` is switched on after the probes, this line
+    changes back to "an Advanced Lighting scene is activated again, which
+    re-runs all of its lights and its programming".) Where no scene was
     on, every sync light, whether it was off or on, fades out in daylight and
     fades to a warm white at Warm White Level (40 %) when it is dim, by a wall
     dimmer's ambient sensor if one is bound to the box, else the sun (dark from

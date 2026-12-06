@@ -1789,4 +1789,119 @@ describe("bridge.motion", function()
 			end
 		end)
 	end)
+
+	-- #613 (docs/syncbox-restore-design.md 2.6, 5.3, RC54 to RC58, RC86): the
+	-- sensors' light readings the restore after a sync may judge a room by.
+	-- The fixture: the Hallway sensor reads 63 lux in the Hue room Hallway,
+	-- the Porch sensor (SML002, in no room) 1770 lux.
+	describe("light_levels (#613)", function()
+		-- A light_level item for sensor `key` at raw level `raw`; opts.valid
+		-- (nil: the deprecated flag left out), opts.enabled, opts.owner.
+		local function light_level_json(key, raw, opts)
+			opts = opts or {}
+			local valid = opts.valid == nil and "" or string.format(',"light_level_valid":%s', tostring(opts.valid))
+			return string.format('{"id":"%s","owner":{"rid":"%s","rtype":"device"},"enabled":%s,'
+				.. '"light":{"light_level":%d%s,"light_level_report":{"changed":"2026-10-26T08:30:00.000Z","light_level":%d}},'
+				.. '"type":"light_level"}', opts.id or M.light_level[key], opts.owner or M.devices[key],
+				tostring(opts.enabled ~= false), raw, valid, raw)
+		end
+
+		-- The fixture's light_level body with the porch's item replaced.
+		local function with_porch(item)
+			return body(light_level_json("hallway", 18027, { valid = true }), item)
+		end
+
+		local function quiet()
+			return #c4.transfers, #c4.sent
+		end
+
+		it("groups the readings by Hue room and takes the outdoor model in no room", function()
+			resync()
+			local transfers, sent = quiet()
+			assert.same({ rooms = { [M.rooms.hallway] = { lux = 63, n = 1 } }, outdoor = { lux = 1770, n = 1 }, away = false },
+				D:light_levels())
+			assert.same({ transfers, sent }, { quiet() }, "read only: no request, nothing told to a device")
+		end)
+
+		it("is empty for a bridge with no light sensor, or before any reading", function()
+			assert.same({ rooms = {}, outdoor = { n = 0 }, away = false }, D:light_levels(), "nothing fetched yet")
+			resync({ light_level = M.empty })
+			assert.same({ rooms = {}, outdoor = { n = 0 }, away = false }, D:light_levels())
+		end)
+
+		it("counts a sensor in no room as outdoor only for SML002 and SML004 (RC86)", function()
+			local function porch_model(model)
+				L = new_lights({ device = replace(M.device, '"model_id":"SML002"', '"model_id":"' .. model .. '"') })
+				D = new_motion()
+				D:load()
+				resync()
+				return D:light_levels().outdoor
+			end
+			assert.same({ lux = 1770, n = 1 }, porch_model("SML004"))
+			assert.same({ n = 0 }, porch_model("SML003"), "an indoor sensor left unplaced is ignored")
+			assert.same({ n = 0 }, porch_model("SML001"))
+		end)
+
+		it("takes the highest of two sensors in one room and never borrows another room's (RC55, RC56)", function()
+			resync()
+			feed("e10")  -- an SML001 at 8 lux, in no room: not outdoor
+			assert.same({ lux = 1770, n = 1 }, D:light_levels().outdoor, "only the porch outdoors")
+			feed(hallway_children(M.devices.lamp, M.devices.hallway, M.devices.new))
+			local levels = D:light_levels()
+			assert.same({ lux = 63, n = 2 }, levels.rooms[M.rooms.hallway])
+			assert.is_nil(levels.rooms[M.rooms.kitchen], "the kitchen has no sensor of its own")
+			feed(container("update", light_level_json("new", 23011, { valid = true })))  -- 200 lux
+			assert.same({ lux = 200, n = 2 }, D:light_levels().rooms[M.rooms.hallway])
+		end)
+
+		it("follows a reading that changes by event (E3)", function()
+			resync()
+			feed("e3")
+			assert.same({ lux = 126, n = 1 }, D:light_levels().rooms[M.rooms.hallway])
+		end)
+
+		it("leaves out a reading switched off or flagged invalid; a missing flag counts as valid (RC58)", function()
+			resync({ light_level = with_porch(light_level_json("porch", 32480, { enabled = false })) })
+			assert.same({ n = 0 }, D:light_levels().outdoor, "switched off")
+			resync({ light_level = with_porch(light_level_json("porch", 32480, { valid = false })) })
+			assert.same({ n = 0 }, D:light_levels().outdoor, "flagged invalid")
+			resync({ light_level = with_porch(light_level_json("porch", 32480)) })
+			assert.same({ lux = 1770, n = 1 }, D:light_levels().outdoor, "no light_level_valid at all")
+		end)
+
+		it("leaves out a lux outside 0 to 100,000; 0 is a reading", function()
+			resync({ light_level = with_porch(light_level_json("porch", 55000, { valid = true })) })  -- 316,000 lux
+			assert.same({ n = 0 }, D:light_levels().outdoor)
+			resync({ light_level = with_porch(light_level_json("porch", 0, { valid = true })) })
+			assert.same({ lux = 0, n = 1 }, D:light_levels().outdoor, "too dark to measure is 0 lux")
+		end)
+
+		it("leaves out a sensor that is not connected, and takes one with no Zigbee status (S13)", function()
+			local without = replace(M.zigbee_connectivity, '"status":"connected","mac_address":"' .. M.macs.porch .. '",', '')
+			resync({ zigbee_connectivity = without })
+			assert.same({ lux = 1770, n = 1 }, D:light_levels().outdoor, "no status: usable")
+			resync()
+			feed("e5")
+			assert.same({ n = 0 }, D:light_levels().outdoor, "the porch lost its link")
+			assert.same({ lux = 63, n = 1 }, D:light_levels().rooms[M.rooms.hallway], "the hallway's is still there")
+			feed("e5_back")
+			assert.same({ lux = 1770, n = 1 }, D:light_levels().outdoor)
+		end)
+
+		it("ignores a light_level on a device with no motion service", function()
+			local lamp_level = light_level_json(nil, 30000, { valid = true, id = "11000000-0000-4000-8000-000000000021",
+				owner = M.devices.lamp })
+			resync({ light_level = body(lamp_level) })
+			assert.same({ rooms = {}, outdoor = { n = 0 }, away = false }, D:light_levels())
+		end)
+
+		it("holds nothing while the bridge is away", function()
+			resync()
+			D:on_stream_state(false)
+			fire(GRACE)
+			assert.same({ rooms = {}, outdoor = { n = 0 }, away = true }, D:light_levels())
+			D:on_stream_state(true)
+			assert.same({ lux = 1770, n = 1 }, D:light_levels().outdoor)
+		end)
+	end)
 end)

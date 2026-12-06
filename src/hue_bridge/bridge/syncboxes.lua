@@ -7,11 +7,17 @@
 -- box's sync state and the take-over (O12, design §7.3) with research W10's
 -- guard (docs/syncbox-wirings-research.md §5).
 --
---   box → bridge   HUE_SYNCBOX_HELLO     { device_id, box_id, bridge_id, area_id, syncing, keeping }
---                  HUE_SYNCBOX_STATE     { device_id, box_id, bridge_id, area_id, syncing, keeping }
---                                          the box's sync state and keeping flag (after a
---                                          change, and after each AREA); a hello when the
---                                          bridge does not know the box as it says it is
+--   box → bridge   HUE_SYNCBOX_HELLO     { device_id, box_id, bridge_id, area_id, syncing, keeping,
+--                                          sessions, room }
+--                  HUE_SYNCBOX_STATE     { device_id, box_id, bridge_id, area_id, syncing, keeping,
+--                                          sessions, room }
+--                                          the box's sync state, keeping flag and room view
+--                                          (after a change, and after each AREA); a hello
+--                                          when the bridge does not know the box as it says
+--                                          it is
+--                  HUE_SYNCBOX_ROOM      { device_id, box_id, bridge_id, area_id, event, at,
+--                                          seq, via, ambient }: the room session's moment
+--                                          (#613, below)
 --                  HUE_SYNCBOX_STOP_AREA { device_id, box_id, bridge_id, area_id }
 --                                          stop the stream on area_id (O12)
 --                  HUE_SYNCBOX_GOODBYE   { device_id, box_id }
@@ -103,6 +109,34 @@
 -- forgotten): the bridge driver wires it to the entertainment module's
 -- keeping_changed(), which holds the put-back and the lamps' stream state.
 --
+-- The room session (#613, docs/syncbox-restore-design.md 5.7, DD19, DD23,
+-- DD25): a box that says `sessions` "true" on its hello or STATE tells the
+-- bridge, in HUE_SYNCBOX_ROOM, when the room powers on or off and when a
+-- Control4 start or stop of a sync is queued (`event` "room_on", "room_off",
+-- "user_enable", "user_disable"; `at` decimal epoch ms of the first signal;
+-- `seq` a decimal counter of the box's run; `via` one of director, room, stop,
+-- navigator, programming, follow; `ambient` bright or dim, optional). A forged
+-- room_off would recall a scene, so s:room_event takes one under STOP_AREA's
+-- rules and no weaker (#483): only from a device Director shows bound, a box
+-- that said hello, the same box id as that hello, a box whose bridge is this
+-- one, the area that box reported, one of the four words, and at most
+-- ROOM_RATE per ROOM_RATE_S per box; then the timing rules, one pure function
+-- of bridge/session.lua, session.accept(state, msg, now_ms) (an `at` within
+-- its window of the bridge's clock, a `seq` newer than the box's last, the
+-- same event for the same area within its dedupe time is one), with a state
+-- table per box that a HELLO resets. Anything else is dropped with one debug
+-- line (RC107). The accepted event goes to deps.on_room(area_id, event, info),
+-- info = { at, via, seq, ambient } (the entertainment module's session_event).
+-- `sessions` and `room` ("on", "off", "unknown") of a HELLO and a STATE are
+-- kept on the box: s:session_of(area_id) reads them. A HELLO (never a STATE,
+-- RC132: a STATE carries the box's view for text and nothing more) of a box
+-- that says sessions, names an area and gives its room, also goes to
+-- deps.on_session_hello(area_id, room) (the entertainment module's
+-- session_hello: DD23's reconcile); a STATE the bridge greets as a hello (an
+-- unknown box) does not. A value of `sessions` or `room` this side does not
+-- know reads as left out (one debug line), so a newer box's word never makes
+-- its hello malformed. An older box says neither: its area is not managed.
+--
 -- Interface (contract §6):
 --   s = syncboxes.new(deps)
 --   s:hello(params)            HUE_SYNCBOX_HELLO: record the box and answer CONFIGURE;
@@ -131,6 +165,15 @@
 --                              streams to that area (the label rule above), else nil
 --   s:keeping(area_id)         true while a bound box of this bridge that names that
 --                              area says keeping true (#586)
+--   s:room_event(params)       HUE_SYNCBOX_ROOM (#613): the checks above; the accepted
+--                              event { device_id, area_id, event, info = { at, via, seq,
+--                              ambient } } after deps.on_room heard it, else false. A
+--                              caller that wires on_room does not act on the answer too
+--   s:session_of(area_id)      { managed, room } (#613, DD25): managed while a bound box
+--                              of this bridge that names the area said sessions "true" in
+--                              its last HELLO or STATE; room that box's last view ("on",
+--                              "off", "unknown") or nil. { managed = false } for an area
+--                              no such box names (a stream nobody scoped)
 --   s:boxes(), s:count(), s:areas_json()   for the specs and Diagnostics
 --   syncboxes.stopped_text(area_name, box_names)   the bridge's Last Action after a stop
 --
@@ -160,6 +203,16 @@
 --   set_timer(delay_ms, fn)    C4:SetTimer(delay_ms, fn) [verified: API 34/_1], an object
 --                              with Cancel(); the default calls C4:SetTimer
 --   on_stopped(text)           optional: the bridge's Last Action after a stop
+--   on_room(area_id, event, info)   optional (#613): an accepted HUE_SYNCBOX_ROOM; the
+--                              driver calls entertainment:session_event
+--   on_session_hello(area_id, room) optional (#613): a HELLO of a box that says sessions;
+--                              the driver calls entertainment:session_hello
+--   session                    optional (#613): the session rules' table (its accept);
+--                              default require("bridge.session"), looked up at the
+--                              first ROOM. Without it every ROOM is dropped (warned once)
+--   now_ms()                   optional (#613): the bridge's clock in epoch ms for the
+--                              timing rules and the rate; default C4:GetTime [verified:
+--                              API 34_timer/_2-GetTime, OS 3.2.3], else os.time()
 --   log                        common.log look-alike
 --
 -- on_stream sends SendToDevice messages and calls on_labels_changed only (no
@@ -189,6 +242,21 @@ syncboxes.STATE = "HUE_SYNCBOX_STATE"
 syncboxes.STOP_AREA = "HUE_SYNCBOX_STOP_AREA"
 syncboxes.STOPPED = "HUE_SYNCBOX_STOPPED"
 syncboxes.ASK_HELLO = "HUE_SYNCBOX_ASK_HELLO"
+syncboxes.ROOM = "HUE_SYNCBOX_ROOM"
+
+-- The room session (#613, docs/syncbox-restore-design.md 5.7): the four words,
+-- the `via` words (informational), the room's views, the box's ambient verdicts,
+-- and at most ROOM_RATE messages per ROOM_RATE_S per box. `at` and `seq` are
+-- decimal digits, at most AT_DIGITS and SEQ_DIGITS of them.
+syncboxes.ROOM_EVENTS = { room_on = true, room_off = true, user_enable = true, user_disable = true }
+syncboxes.ROOM_VIAS = { director = true, room = true, stop = true, navigator = true, programming = true,
+	follow = true }
+syncboxes.ROOM_VIEWS = { on = true, off = true, unknown = true }
+syncboxes.AMBIENTS = { bright = true, dim = true }
+syncboxes.ROOM_RATE = 4
+syncboxes.ROOM_RATE_S = 10
+syncboxes.AT_DIGITS = 16
+syncboxes.SEQ_DIGITS = 12
 
 -- Bounds: boxes kept (a house has a few; a hello beyond is refused with a
 -- warning), hellos waiting for their binding, areas and rooms per area told
@@ -307,6 +375,8 @@ function syncboxes.new(deps)
 		owners = {},      -- area id -> device id (or false: several), the labels last seen
 		stops = {},       -- area id -> a take-over { area_id, devices = { [id] = true }, timer }
 		asked = {},       -- device id -> true: asked for a hello (ASK_HELLO) in this run
+		rooms = {},       -- device id -> { accept = <session.accept's state>, times = { ms... } } (#613)
+		session_mod = nil, -- bridge.session once looked up (false: not there)
 	}, syncboxes)
 end
 
@@ -646,11 +716,14 @@ function syncboxes:drop(command, params, why)
 end
 
 -- A box message's values, checked (`command` names it in the debug line):
--- { device_id, box_id, bridge_id, area_id, syncing, keeping }, or nil
--- (malformed). An id left out is nil; an id given that is not one makes the
--- message malformed. `syncing` and `keeping` are true or false ("true",
--- "false"), nil when left out; any other value makes the message malformed
--- too.
+-- { device_id, box_id, bridge_id, area_id, syncing, keeping, sessions, room,
+-- command }, or nil (malformed). An id left out is nil; an id given that is
+-- not one makes the message malformed. `syncing` and `keeping` are true or
+-- false ("true", "false"), nil when left out; any other value makes the
+-- message malformed too. `sessions` (true or false) and `room` ("on", "off",
+-- "unknown") are #613's: any other value reads as left out, never malformed.
+-- `command` is the message's name, so a hello that waits for its binding is
+-- still known as a HELLO and not a STATE that stands for one.
 function syncboxes:checked_hello(params, command)
 	command = command or syncboxes.HELLO
 	local device_id = syncboxes.device_id(params.device_id)
@@ -681,6 +754,21 @@ function syncboxes:checked_hello(params, command)
 	elseif keeping ~= nil and keeping ~= "" then
 		return self:drop(command, params, "its keeping flag is neither true nor false")
 	end
+	-- #613 (5.7): additive and lenient, so a newer box's word never makes the message malformed.
+	local sessions, room = params.sessions, params.room
+	if sessions == "true" or sessions == "false" then
+		out.sessions = sessions == "true"
+	elseif sessions ~= nil and sessions ~= "" then
+		self.log.debug("syncboxes: %s from device %d: its sessions flag %s is read as left out", command, device_id,
+			util.echo(sessions, 40))
+	end
+	if syncboxes.ROOM_VIEWS[room] then
+		out.room = room
+	elseif room ~= nil and room ~= "" then
+		self.log.debug("syncboxes: %s from device %d: its room %s is read as left out", command, device_id,
+			util.echo(room, 40))
+	end
+	out.command = command
 	return out
 end
 
@@ -699,22 +787,43 @@ function syncboxes:accept(hello, later)
 		return false
 	end
 	local old = self.by_device[id]
-	local box = { device_id = id, box_id = hello.box_id, bridge_id = hello.bridge_id, area_id = hello.area_id,
-		syncing = hello.syncing, keeping = hello.keeping, name = old and old.name or nil }
+	local bridge_id, area_id = hello.bridge_id, hello.area_id
+	if old and old.box_id ~= nil and old.box_id == hello.box_id and bridge_id == nil and area_id == nil
+		and hello.syncing == nil then
+		-- #613 (DD23): a box driver's late init, before its first read, names neither its bridge
+		-- nor its area and knows no sync state; the ones the same box named stand until that read
+		-- says otherwise, so the area it manages stays managed through an Update Driver.
+		bridge_id, area_id = old.bridge_id, old.area_id
+		self.log.debug("syncboxes: device %d has not read its box yet: its bridge and area stand", id)
+	end
+	local box = { device_id = id, box_id = hello.box_id, bridge_id = bridge_id, area_id = area_id,
+		syncing = hello.syncing, keeping = hello.keeping, sessions = hello.sessions, room = hello.room,
+		name = old and old.name or nil }
 	self.by_device[id] = box
 	local name = self:name_of(box)
-	self.log.debug("syncboxes: hello from %s %s: bridge %s%s, area %s, %s%s", util.echo(name, 80), tag(box),
+	self.log.debug("syncboxes: hello from %s %s: bridge %s%s, area %s, %s%s%s", util.echo(name, 80), tag(box),
 		tostring(box.bridge_id or "none"), self:matches(box) and " (this one)" or "", tostring(box.area_id or "none"),
 		box.syncing == nil and "sync state unknown" or (box.syncing and "syncing" or "not syncing"),
-		box.keeping and ", keeping" or "")
+		box.keeping and ", keeping" or "", box.sessions and (", room " .. tostring(box.room or "not said")) or "")
 	if not old then
 		self.log.info("syncboxes: %s %s is linked", util.echo(name, 80), tag(box))
+	end
+	local is_hello = hello.command == syncboxes.HELLO
+	if is_hello then
+		-- #613: a HELLO starts the box's run of ROOM messages afresh (its seq and the dedupe);
+		-- the rate's times stay with the device.
+		local r = self.rooms[id]
+		self.rooms[id] = { accept = {}, times = r and r.times or {} }
 	end
 	if not later then
 		self:configure(box)
 		self:check_labels()
 	end
 	self:keeping_changed(old, box)
+	if is_hello and box.sessions == true and box.area_id and box.room and self:matches(box) then
+		-- #613 (DD23): only a HELLO reconciles what the bridge holds for the area.
+		self:call("on_session_hello", box.area_id, box.room)
+	end
 	return true
 end
 
@@ -760,9 +869,12 @@ function syncboxes:state(params)
 	end
 	local old = { box_id = box.box_id, bridge_id = box.bridge_id, area_id = box.area_id, keeping = box.keeping }
 	box.area_id, box.syncing, box.keeping = state.area_id, state.syncing, state.keeping
-	self.log.debug("syncboxes: %s %s %s%s, area %s", util.echo(self:name_of(box), 80), tag(box),
+	-- #613 (RC132): the box's view of the room, kept for session_of and nothing else; a STATE never
+	-- reaches what the bridge holds for the room (only a HELLO reconciles).
+	box.sessions, box.room = state.sessions, state.room
+	self.log.debug("syncboxes: %s %s %s%s, area %s%s", util.echo(self:name_of(box), 80), tag(box),
 		state.syncing and "syncs" or "does not sync", box.keeping and " and keeps it" or "",
-		tostring(box.area_id or "none"))
+		tostring(box.area_id or "none"), box.sessions and (", room " .. tostring(box.room or "not said")) or "")
 	self:check_labels()
 	self:keeping_changed(old, box)
 	return true
@@ -776,6 +888,7 @@ function syncboxes:forget(device_id, why)
 		return false
 	end
 	self.by_device[device_id] = nil
+	self.rooms[device_id] = nil
 	self.log.info("syncboxes: %s forgotten (%s)", tag(box), why)
 	self:check_labels()
 	self:keeping_changed(box, nil)
@@ -940,6 +1053,153 @@ function syncboxes:on_stream(area, started)
 		self:check_labels()
 	end
 	return told
+end
+
+-- The room session (#613) -----------------------------------------------------------------------------
+
+-- The bridge's clock in epoch ms: deps.now_ms, else C4:GetTime, else os.time().
+function syncboxes:now_ms()
+	local fn = self.deps.now_ms
+	if type(fn) ~= "function" then
+		fn = function() return C4:GetTime() end
+	end
+	local ok, ms = pcall(fn)
+	ms = ok and num.finite(ms) or nil
+	return ms or os.time() * 1000
+end
+
+-- The session rules (bridge/session.lua's accept): deps.session, else the module, looked up once;
+-- nil (warned once) when there is none.
+function syncboxes:session_rules()
+	local s = self.deps.session
+	if type(s) == "table" and type(s.accept) == "function" then
+		return s
+	end
+	if self.session_mod == nil then
+		local ok, mod = pcall(require, "bridge.session")
+		self.session_mod = ok and type(mod) == "table" and type(mod.accept) == "function" and mod or false
+		if not self.session_mod then
+			self.log.warn("syncboxes: the session rules (bridge/session.lua) are missing: room events are dropped")
+		end
+	end
+	return self.session_mod or nil
+end
+
+-- A decimal whole number of at most `digits` digits (a ROOM's `at` and `seq`), else nil.
+local function digits_of(v, digits)
+	if type(v) ~= "string" or #v > digits or not v:find("^%d+$") then
+		return nil
+	end
+	return tonumber(v)
+end
+
+-- True while the box has sent fewer than ROOM_RATE room messages in the last ROOM_RATE_S; the
+-- message is counted then.
+function syncboxes:room_rate(device_id, now)
+	local r = self.rooms[device_id]
+	if not r then
+		r = { accept = {}, times = {} }
+		self.rooms[device_id] = r
+	end
+	local kept = {}
+	for _, t in ipairs(r.times) do
+		if now - t < syncboxes.ROOM_RATE_S * 1000 and t <= now then
+			kept[#kept + 1] = t
+		end
+	end
+	r.times = kept
+	if #kept >= syncboxes.ROOM_RATE then
+		return false, r
+	end
+	kept[#kept + 1] = now
+	return true, r
+end
+
+function syncboxes:room_event(params)
+	params = type(params) == "table" and params or {}
+	local msg = self:checked_hello(params, syncboxes.ROOM)
+	if not msg then
+		return false
+	end
+	local id = msg.device_id
+	local function drop(why)
+		return self:drop(syncboxes.ROOM, params, why) or false
+	end
+	if self:is_bound(id) ~= true then
+		return drop("not bound on Hue Sync Boxes")
+	end
+	local box = self.by_device[id]
+	if not box then
+		return drop("no hello from this device")
+	end
+	if box.box_id == nil or msg.box_id ~= box.box_id then
+		return drop("it names another box than the device's hello")
+	end
+	local own = self:own_bridge_id()
+	if not self:matches(box, own) or (msg.bridge_id ~= nil and msg.bridge_id ~= own) then
+		return drop("its box is not linked to this bridge, or this bridge is not paired")
+	end
+	if msg.area_id == nil or msg.area_id ~= box.area_id then
+		return drop("not the area its box reported")
+	end
+	local event = params.event
+	if not syncboxes.ROOM_EVENTS[event] then
+		return drop("its event is none of room_on, room_off, user_enable, user_disable")
+	end
+	local at, seq = digits_of(params.at, syncboxes.AT_DIGITS), digits_of(params.seq, syncboxes.SEQ_DIGITS)
+	if at == nil then
+		return drop("its time is not a number of milliseconds")
+	end
+	if seq == nil then
+		return drop("its seq is not a whole number")
+	end
+	local via = syncboxes.ROOM_VIAS[params.via] and params.via or nil
+	if via == nil and params.via ~= nil and params.via ~= "" then
+		self.log.debug("syncboxes: %s from device %d: its via %s is read as left out", syncboxes.ROOM, id,
+			util.echo(params.via, 40))
+	end
+	local ambient = syncboxes.AMBIENTS[params.ambient] and params.ambient or nil
+	local now = self:now_ms()
+	local fine, r = self:room_rate(id, now)
+	if not fine then
+		return drop(string.format("more than %d room messages in %d s", syncboxes.ROOM_RATE, syncboxes.ROOM_RATE_S))
+	end
+	local rules = self:session_rules()
+	if not rules then
+		return drop("no session rules")
+	end
+	local ok, accepted, why = pcall(rules.accept, r.accept, { event = event, area_id = msg.area_id, at = at,
+		seq = seq, via = via, device_id = id }, now)
+	if not ok then
+		self.log.warn("syncboxes: the session rules failed: %s", util.echo(accepted, util.LOG_MAX))
+		return drop("the session rules failed")
+	end
+	if not accepted then
+		return drop(util.echo(why or "refused by the session rules", 120))
+	end
+	local info = { at = at, via = via, seq = seq, ambient = ambient }
+	self.log.info("syncboxes: %s %s: %s on area %s (via %s%s)", util.echo(self:name_of(box), 80), tag(box), event,
+		msg.area_id, tostring(via or "not said"), ambient and (", " .. ambient) or "")
+	self:call("on_room", msg.area_id, event, info)
+	return { device_id = id, area_id = msg.area_id, event = event, info = info }
+end
+
+function syncboxes:session_of(area_id)
+	local id = syncboxes.area_id(area_id)
+	if not id then
+		return { managed = false }
+	end
+	local own, room = self:own_bridge_id(), nil
+	for _, device_id in ipairs(sorted_ids(self.by_device)) do
+		local box = self.by_device[device_id]
+		if box.area_id == id and self:matches(box, own) then
+			if box.sessions == true then
+				return { managed = true, room = box.room }
+			end
+			room = room or box.room
+		end
+	end
+	return { managed = false, room = room }
 end
 
 -- The take-over (O12, W10) ----------------------------------------------------------------------------
@@ -1184,7 +1444,7 @@ function syncboxes:boxes()
 	for _, id in ipairs(sorted_ids(self.by_device)) do
 		local box = self.by_device[id]
 		out[#out + 1] = { device_id = id, box_id = box.box_id, bridge_id = box.bridge_id, area_id = box.area_id,
-			syncing = box.syncing, keeping = box.keeping, name = box.name }
+			syncing = box.syncing, keeping = box.keeping, sessions = box.sessions, room = box.room, name = box.name }
 	end
 	return out
 end

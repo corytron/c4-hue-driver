@@ -38,6 +38,15 @@
 --   l:status() -> { armed, off, due, claims = { brightness, video, game, music },
 --                   tries, last = { at, outcome, sent } }
 --   l:describe() -> { line }   Diagnostics (4.3)
+--   l:edge(source) -> bool   (#613, docs/syncbox-restore-design.md 5.8b) is `source`
+--                      ("director" | "room" | "stop") the room's power edge in this
+--                      wiring: 3.4's table, the same answer l:room_off acts on. Read
+--                      only: nothing changes
+--   l:off_prior() -> bool    (#613, 5.8b) is the room positively off right now, by a
+--                      room signal: room() reads "off", or "unknown" with the record's
+--                      `off` (the same test as 3.2 step 3); false while no record can
+--                      be read (the box not trusted yet). The sync box's triggers read
+--                      it before a signal clears it (syncbox/triggers.lua)
 --
 -- Dependencies (all but `send` optional; each called under pcall):
 --   now() -> ms; log (common/log.lua's shape); persist_get(key),
@@ -528,6 +537,42 @@ end
 function L:_off_now()
 	local room = self:_room()
 	return room == "off" or (room == "unknown" and self.rec.off == true)
+end
+
+-- #613 (docs/syncbox-restore-design.md 5.8b): the two answers above for the sync box's triggers, so
+-- that its room events and the levels' session cannot diverge. Read only: no record is written, no
+-- call kept for later, nothing changes; a failure reads false.
+function L:edge(source)
+	local ok, is = pcall(self._is_edge, self, source)
+	if not ok then
+		self.log.warn("levels: edge() failed: %s", tostring(is))
+		return false
+	end
+	return is == true
+end
+
+-- The record's `off` is read from the loaded record, else straight from the store for the paired box
+-- (a peek that loads nothing): before the record loads, #603's persisted `off` still says the room was
+-- off before a restart (RC91). With no trusted box the record cannot be judged: only room() counts.
+function L:off_prior()
+	local ok, is = pcall(function()
+		local room = self:_room()
+		if room == "off" then
+			return true
+		elseif room ~= "unknown" then
+			return false
+		end
+		if self.rec then
+			return self.rec.off == true
+		end
+		local id = self:_box_id()
+		return id ~= nil and self:_read(id).off == true
+	end)
+	if not ok then
+		self.log.warn("levels: off_prior() failed: %s", tostring(is))
+		return false
+	end
+	return is == true
 end
 
 function L:_apply_room_off(source)

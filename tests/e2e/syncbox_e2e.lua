@@ -32,7 +32,11 @@
 --                   line), resync_receiver (HSB2_behind_receiver) and
 --                   resync_second (HSB2_second_output); and the rest-awake
 --                   suites' (#602): awake_inline and awake_bridge (each
---                   HSB2, in line) and awake_second (HSB2_second_output)
+--                   HSB2, in line) and awake_second (HSB2_second_output);
+--                   and the room session's (#613): restore_scenes,
+--                   restore_default, restore_sessions, restore_restarts and
+--                   restore_als (each HSB2, in line, with the bridge) and
+--                   restore_sources (HSB2_behind_receiver, #609)
 --   E2E_FAKEBOX     the command that drives the fake: "<it> button --box ID"
 --                   (tools/fakebox.py --state-dir <the run's>)
 --   E2E_FAKE_TIME_SCALE  the fake's --time-scale (its clock against the
@@ -46,9 +50,12 @@
 --                   levels, offers, area-name, takeover, resync-inline,
 --                   resync-stops, resync-av, resync-receiver,
 --                   resync-second, resync-bridge, awake-inline,
---                   awake-second, awake-bridge; "routing" names the five
+--                   awake-second, awake-bridge, restore-scenes,
+--                   restore-default, restore-sessions, restore-restarts,
+--                   restore-als, restore-sources; "routing" names the five
 --                   routing ones, "stage4" the five of stage 4, "resync" the
---                   six of the Resume Guard, "awake" the three of #602).
+--                   six of the Resume Guard, "awake" the three of #602,
+--                   "restore" the six of #613).
 --                   tools/e2e_syncbox.sh runs the routing suites each in a
 --                   process of its own, beside the others: no two suites
 --                   that run at once share a box
@@ -631,7 +638,8 @@ local function wanted(name)
 	end
 	for item in CFG.only:gmatch("[^,%s]+") do
 		if item == name or (item == "routing" and name:find("^routing%-")) or (item == "stage4" and S4_SUITES[name])
-			or (item == "resync" and name:find("^resync%-")) or (item == "awake" and name:find("^awake%-")) then
+			or (item == "resync" and name:find("^resync%-")) or (item == "awake" and name:find("^awake%-"))
+			or (item == "restore" and name:find("^restore%-")) then
 			return true
 		end
 	end
@@ -4266,6 +4274,13 @@ function BR.serve(S)
 				elseif t.method == "PUT" then
 					t.finished = true
 					S.puts[#S.puts + 1] = { url = t.url, data = t.data, at = S.bc4.now_ms }
+					-- A suite's own answer first (the restore suites' scenes, #613):
+					-- a status other than 200 is answered with a not-found body.
+					local status = S.on_put and S.on_put(S, path, json.decode(t.data or "") or {}) or 200
+					if status ~= 200 then
+						t:respond(status, '{"errors":[{"description":"Not Found"}],"data":[]}')
+						return
+					end
 					local rid = path:match("^/clip/v2/resource/light/([%w%-]+)$")
 					if rid and S.view and S.view[rid] then
 						BR.put_light(S, rid, json.decode(t.data or "") or {})
@@ -4278,7 +4293,10 @@ function BR.serve(S)
 				else
 					local kind = assert(path:match("^/clip/v2/resource/([%w_]+)$"), "unexpected " .. t.method .. " " .. t.url)
 					t.finished = true
-					if kind == "light" and S.view then
+					local own = S.body_of and S.body_of(S, kind)
+					if own then
+						t:respond(200, own)
+					elseif kind == "light" and S.view then
 						S.light_gets = (S.light_gets or 0) + 1
 						t:respond(200, BR.light_body(S))
 					else
@@ -4436,6 +4454,11 @@ function BR.tick(S, ms, every)
 		S.lc4.advance(d)
 		BR.settle(S)
 		BR.hue_follow(S)
+		-- A suite's own Hue at each step (the restore suites' dynamic scene).
+		if S.each_step then
+			S.each_step(S, d)
+			BR.settle(S)
+		end
 		left = left - d
 	end
 end
@@ -4473,9 +4496,48 @@ function BR.hue_follow(S)
 	end
 end
 
-function BR.start(box)
+-- An older box (#613, DD25, RC108): what a box of beta 8 tells the bridge,
+-- which never says `sessions` or `room` and sends no HUE_SYNCBOX_ROOM, played
+-- at the bridge's door while S.older is set, so the box driver itself runs
+-- unchanged. Its area is never session-managed: #602's per-stop put-back
+-- applies.
+function BR.older_box(S)
+	local real = S.bridge.ExecuteCommand
+	S.dropped_rooms = 0
+	S.bridge.ExecuteCommand = function(command, params)
+		if S.older and command == "HUE_SYNCBOX_ROOM" then
+			S.dropped_rooms = S.dropped_rooms + 1
+			return
+		end
+		if S.older and (command == "HUE_SYNCBOX_HELLO" or command == "HUE_SYNCBOX_STATE") and type(params) == "table" then
+			params.sessions, params.room = nil, nil
+		end
+		return real(command, params)
+	end
+end
+
+-- The put-back's fades (#613, 2.8): the bridge's properties Lights Come Up
+-- Over (10 s) for a body that ends on, Lights Fade Away Over (5 s) for one
+-- that ends off, #602's per-stop put-back included (it was PB3's 3 s).
+BR.UP_MS, BR.AWAY_MS = 10000, 5000
+
+function BR.faded(b)
+	if type(b) ~= "table" or type(b.dynamics) ~= "table" then
+		return false
+	end
+	local off = type(b.on) == "table" and b.on.on == false
+	return b.dynamics.duration == (off and BR.AWAY_MS or BR.UP_MS)
+end
+
+-- opts: older_box (true: BR.older_box from the start; false: installed, off), setup(S) (before the drivers load: the
+-- suite's own Hue), bridge_setup(S) (the bridge loaded, before its late init).
+function BR.start(box, opts)
+	opts = opts or {}
 	local S = { box = box, first = 1, puts = {}, bodies = BR.bodies(), event_n = 0 }
 	BR.lamps(S)
+	if opts.setup then
+		opts.setup(S)
+	end
 	local T = new_transport({ box = box })
 	S.T = T
 	S.denv = fake.load_driver("hue_syncbox", {}, { device_id = BOX_DEVICE })
@@ -4485,11 +4547,18 @@ function BR.start(box)
 	S.bridge = fake.load_driver("hue_bridge", { ["Event Stream Transport"] = "Web transfer",
 		["Bridge IP Address"] = BR.IP })
 	S.bc4 = S.bridge.C4
+	if opts.older_box ~= nil then
+		S.older = opts.older_box == true
+		BR.older_box(S)
+	end
 	BR.install_transport(T, S.c4)
 	S.bc4.now_ms = S4.at(12, 0)
 	BR.follow_clock(S)
 	S.bc4.persist.hue_app_key = "<key>"
 	S.bc4.persist.hue_bridge_id = BR.HUE_ID
+	if opts.bridge_setup then
+		opts.bridge_setup(S)
+	end
 	-- The zone light and the scene of BR.bodies, as Composer's devices.
 	fake.add_device(BR.ZONE_DEVICE, { name = "TV Zone", driver = "hue_light.c4z", proxy = "light_v2", room_id = ROOM })
 	fake.add_device(BR.SCENE_DEVICE, { name = "Movie", driver = "hue_scene.c4z", proxy = false, room_id = ROOM })
@@ -4597,7 +4666,11 @@ suite("resync-bridge", function()
 	if not box then
 		return skip("resync with the bridge", "E2E_ROUTING has no resync_bridge box")
 	end
-	local T, S = BR.start(box)
+	-- The keep window and its cap belong to #602's per-stop put-back, which
+	-- since #613 applies to an area no session manages (DD25): an older box
+	-- (BR.older_box), whose stops still put the lamps back. The room session
+	-- of a box that says `sessions` is the restore suites'.
+	local T, S = BR.start(box, { older_box = true })
 	if not T then
 		return
 	end
@@ -4687,7 +4760,8 @@ suite("resync-bridge", function()
 	-- of its state from before the sync, though the bridge's view already reads
 	-- it, so none keeps the TV's last frame (AF10); tv_left's commands of the
 	-- earlier hold are long out of the late window (PB11), so it gets its 60 %;
-	-- tv_right (off before the sync) a bare off.
+	-- tv_right (off before the sync) a bare off. The fades are the bridge's
+	-- properties since #613 (BR.faded: 10 s up, 5 s away).
 	for _, key in ipairs(E.tv_lamps) do
 		check("a person's stop in the hold: " .. key .. " is put back (PB3)", (BR.puts_to(S, pn, key)) >= 1
 			and S.output[E.rids[key]] ~= "tv", BR.put_urls(S, pn))
@@ -4695,11 +4769,11 @@ suite("resync-bridge", function()
 	local _, left = BR.puts_to(S, pn, "tv_left")
 	check("a person's stop in the hold: tv_left gets its state from before the sync, faded (PB1, PB3)",
 		type(left) == "table" and type(left.dimming) == "table" and math.floor(tonumber(left.dimming.brightness) + 0.5)
-		== 60 and type(left.dynamics) == "table" and left.dynamics.duration == 3000, json.encode(left or {}))
+		== 60 and BR.faded(left), json.encode(left or {}))
 	local _, right = BR.puts_to(S, pn, "tv_right")
 	check("a person's stop in the hold: tv_right, off before the sync, gets a bare off, faded", type(right) == "table"
-		and type(right.on) == "table" and right.on.on == false and right.dimming == nil and type(right.dynamics) == "table"
-		and right.dynamics.duration == 3000, json.encode(right or {}))
+		and type(right.on) == "table" and right.on.on == false and right.dimming == nil and BR.faded(right),
+		json.encode(right or {}))
 	check("a person's stop in the hold: the lamps' device is told the stream ended", BR.told_not_streaming(S, bm))
 	check("a person's stop in the hold: the label is gone", tostring(S.light.Properties["Status"])
 		:find("Syncing with the TV", 1, true) == nil, S.light.Properties["Status"])
@@ -4991,6 +5065,30 @@ function AW.off_in_cure(T, c4, box, what, act, room_off)
 	if not check(what .. ": the cure's sleep goes out", sleep ~= nil, RG.put_text(T, n)) then
 		return nil
 	end
+	-- Room Off inside the cure's sleep: after the read that shows the box
+	-- asleep has reached the driver (the cure's 3 s count from it,
+	-- syncbox/seat.lua CURE_SLEEP_MS), in quarter-second steps. A transfer's
+	-- real duration becomes fake time (tests/helpers/real_url.lua), so on a
+	-- loaded machine the sleep's answer and that read land later on the fake
+	-- clock; Room Off then must not overtake them.
+	local after_sleep
+	for i = n + 1, #T.history do
+		local h = T.history[i]
+		if h.method == "PUT" and tostring(h.path):find("/execution", 1, true) and not after_sleep then
+			local b = json.decode(h.data or "") or {}
+			if b.mode == "powersave" then
+				after_sleep = i
+			end
+		end
+	end
+	RG.until_(c4, box, function()
+		for i = (after_sleep or n) + 1, #T.history do
+			if T.history[i].method == "GET" and T.history[i].settled then
+				return true
+			end
+		end
+		return false
+	end, 2500, 250)
 	local m = #T.history
 	room_off()
 	RG.tick(c4, box, 15000)
@@ -5294,7 +5392,10 @@ suite("awake-bridge", function()
 	if not box then
 		return skip("rest awake with the bridge", "E2E_ROUTING has no awake_bridge box")
 	end
-	local T, S = BR.start(box)
+	-- #602's put-back at every stop, which since #613 is what an area no
+	-- session manages gets (DD25): an older box (BR.older_box). The room
+	-- session of a box that says `sessions` is the restore suites'.
+	local T, S = BR.start(box, { older_box = true })
 	if not T then
 		return
 	end
@@ -5322,10 +5423,11 @@ suite("awake-bridge", function()
 		end
 		-- A lamp's put-back after the n-th PUT: how many, its body's brightness
 		-- ("off" for an off), whether the lamp left the TV's frame, and whether
-		-- the body carried the fade (dynamics.duration 3000, PB3).
+		-- the body carried the fade (PB3; the bridge's properties since #613,
+		-- BR.faded).
 		local function put_back(n, key)
 			local count, b = BR.puts_to(S, n, key)
-			local faded = type(b) == "table" and type(b.dynamics) == "table" and b.dynamics.duration == 3000
+			local faded = BR.faded(b)
 			return count, b and (b.on and b.on.on == false and "off" or brightness_of(b)), S.output[E.rids[key]] ~= "tv",
 				faded
 		end
@@ -5589,6 +5691,1741 @@ suite("awake-bridge", function()
 		error(err, 0)
 	end
 	token_kept(S.denv, S.c4, "rest awake with the bridge")
+	T:close()
+end)
+
+-- The room session's return (#613) -------------------------------------------------------------
+--
+-- docs/syncbox-restore-design.md 6.3 end to end: the real sync box driver,
+-- whose triggers (5.8b) come from Director's ON and OFF, the Navigator's Hue
+-- Sync button and programming's Start and Stop Sync, against the fake box;
+-- the real Hue Bridge driver in the same process (BR, as awake-bridge), whose
+-- fake Hue bridge gains the room's scenes with their status, a recall's effect
+-- on the lamps, a time-based scene and a light sensor
+-- (tests/fixtures/hue_restore.lua), and for Advanced Lighting the fake agent
+-- of tests/helpers/fake_als.lua. Each suite has a box of its own:
+-- restore-scenes (6.3 items 1, 2, 3, 6, 7, 13, 18), restore-default (4, 5,
+-- 8, 14, 15), restore-sessions (10, 12, 21), restore-restarts (16, 17, 20),
+-- restore-als (9, 19) and restore-sources (11, #609, behind a receiver, no
+-- bridge). The
+-- capture and the return are read where the owner reads them: the PUTs Hue
+-- receives, Held Room State, Last Put-Back, Last Action, the event Lights Put
+-- Back and its two variables.
+
+local RS = {
+	-- tests/spec/daylight_spec.lua's placeholder project location: day at the
+	-- suites' 12:00 UTC (S4.at, TZ=UTC); the same latitude half a world away,
+	-- night.
+	LAT = "52.25",
+	LON = "13.75",
+	NIGHT_LON = "-166.25",
+	WARM_MIREK = 370, -- restore.WARM_KELVIN, 2700 K
+}
+
+function RS.fx()
+	return require("fixtures.hue_restore")
+end
+
+function RS.E()
+	return require("fixtures.hue_entertainment")
+end
+
+function RS.key_of_scene(rid)
+	for key, r in pairs(RS.fx().scenes) do
+		if r == rid then
+			return key
+		end
+	end
+	return nil
+end
+
+-- The fake Hue bridge's answers for the room's resources (BR.serve's S.body_of).
+function RS.body_of(S, kind)
+	local R, E = RS.fx(), RS.E()
+	local function body(data)
+		return json.encode({ errors = {}, data = data })
+	end
+	if kind == "room" then
+		return body({ R.room_item() })
+	elseif kind == "scene" then
+		local data = json.decode(S.bodies.scene).data
+		for _, key in ipairs(R.order) do
+			data[#data + 1] = R.scene_item(key, S.scene_status[key])
+		end
+		return body(data)
+	elseif kind == "smart_scene" then
+		return body({ R.smart_item(S.smart_state) })
+	elseif kind == "device" then
+		local data = json.decode(E.device).data
+		for _, item in ipairs(R.device_items()) do
+			data[#data + 1] = item
+		end
+		return body(data)
+	elseif kind == "motion" then
+		return body(R.motion_items())
+	elseif kind == "light_level" then
+		return body(R.light_level_items(S.sensor_raw))
+	end
+	return nil
+end
+
+-- A scene of the room becomes `status` in Hue: the room's other scenes (and
+-- the time-based one, unless it plays this scene) go inactive, every lamp of
+-- the room takes the scene's look (a streaming lamp in its view only, AF10),
+-- and the events follow as Hue sends them.
+function RS.apply_scene(S, key, status, level, keep_smart)
+	local R, E = RS.fx(), RS.E()
+	for _, other in ipairs(R.order) do
+		if other ~= key and S.scene_status[other] ~= "inactive" then
+			S.scene_status[other] = "inactive"
+			S.echoes[#S.echoes + 1] = R.events.scene(other, "inactive")
+		end
+	end
+	if not keep_smart and S.smart_state ~= "inactive" then
+		S.smart_state = "inactive"
+		S.echoes[#S.echoes + 1] = R.events.smart("inactive")
+	end
+	for _, lamp in ipairs(R.room_lamps) do
+		BR.put_light(S, E.rids[lamp], { on = { on = true }, dimming = { brightness = level or R.levels[key] },
+			color_temperature = { mirek = R.mirek[key] } })
+	end
+	S.scene_status[key] = status
+	S.echoes[#S.echoes + 1] = R.events.scene(key, status)
+end
+
+-- The time-based scene activated: active, playing its first slot (Evening).
+function RS.smart_on(S)
+	local R = RS.fx()
+	S.smart_state = "active"
+	S.echoes[#S.echoes + 1] = R.events.smart("active")
+	RS.apply_scene(S, "evening", "static", nil, true)
+end
+
+-- A PUT to a scene or the time-based scene (BR.serve's S.on_put): the answer
+-- S.fail_put names (404: a scene deleted during the film), else 200 with the
+-- recall's effect.
+function RS.on_put(S, path, body)
+	local R = RS.fx()
+	local kind, rid = path:match("^/clip/v2/resource/([%w_]+)/([%w%-]+)$")
+	if kind ~= "scene" and kind ~= "smart_scene" then
+		return 200
+	end
+	if S.fail_put[rid] then
+		return S.fail_put[rid]
+	end
+	local recall = type(body.recall) == "table" and body.recall or {}
+	if kind == "smart_scene" and rid == R.smart and recall.action == "activate" then
+		RS.smart_on(S)
+	elseif kind == "scene" and RS.key_of_scene(rid) and recall.action then
+		local level = type(recall.dimming) == "table" and tonumber(recall.dimming.brightness) or nil
+		RS.apply_scene(S, RS.key_of_scene(rid), recall.action == "dynamic_palette" and "dynamic_palette" or "static",
+			level)
+	end
+	return 200
+end
+
+-- The Hue app (or a Hue switch) recalls a scene, or starts the time-based one.
+function RS.hue_recall(S, key, status)
+	RS.apply_scene(S, key, status or "static")
+	BR.settle(S)
+end
+
+function RS.hue_smart(S)
+	RS.smart_on(S)
+	BR.settle(S)
+end
+
+-- No scene of the room active any more (a lamp changed by hand in the Hue
+-- app ends them).
+function RS.no_scene(S)
+	local R = RS.fx()
+	for _, key in ipairs(R.order) do
+		if S.scene_status[key] ~= "inactive" then
+			S.scene_status[key] = "inactive"
+			S.echoes[#S.echoes + 1] = R.events.scene(key, "inactive")
+		end
+	end
+	if S.smart_state ~= "inactive" then
+		S.smart_state = "inactive"
+		S.echoes[#S.echoes + 1] = R.events.smart("inactive")
+	end
+	BR.settle(S)
+end
+
+-- A dynamic scene animates the lamps that show it, about once a second
+-- (docs/edge-cases-hue.md 93): Relax while dynamic_palette, on every lamp of
+-- the room that neither streams nor shows the TV's last frame.
+function RS.each_step(S)
+	local R, E = RS.fx(), RS.E()
+	if S.scene_status.relax ~= "dynamic_palette" then
+		return
+	end
+	S.anim = S.anim + 1
+	for _, lamp in ipairs(R.room_lamps) do
+		local rid = E.rids[lamp]
+		if not S.streaming[rid] and S.output[rid] ~= "tv" then
+			BR.put_light(S, rid, { dimming = { brightness = R.levels.relax + (S.anim % 2 == 0 and 2 or -2) } })
+			S.animated[lamp] = (S.animated[lamp] or 0) + 1
+		end
+	end
+end
+
+function RS.install(S)
+	S.scene_status = { evening = "inactive", watch = "inactive", relax = "inactive" }
+	S.smart_state = "inactive"
+	S.sensor_raw = RS.fx().sensor_raw
+	S.fail_put = {}
+	S.anim, S.animated = 0, {}
+	S.body_of, S.on_put, S.each_step = RS.body_of, RS.on_put, RS.each_step
+end
+
+-- The bridge in the project's location, its variables added in OnDriverInit
+-- (5.6), before its late init.
+function RS.bridge_setup(S)
+	S.bc4.project_properties.Latitude = RS.LAT
+	S.bc4.project_properties.Longitude = RS.LON
+	fake.as(S.bridge, S.bridge.OnDriverInit, "DIT_STARTUP")
+end
+
+function RS.start(box, opts)
+	opts = opts or {}
+	local T, S = BR.start(box, { setup = RS.install, bridge_setup = RS.bridge_setup, older_box = opts.older_box })
+	if not T then
+		return nil, S
+	end
+	S.follow, S.hue_streaming, S.view_events = true, false, true
+	BR.tick(S, 3000)
+	BR.tick(S, 30000, 5000)
+	return T, S
+end
+
+-- The room's power through the box (in line: Director's ON and the input,
+-- Director's OFF, 5.8b) and the Navigator's Hue Sync button.
+function RS.room_on(S)
+	S.as(director, S.denv, "ON")
+	S.as(director, S.denv, "SET_INPUT", video_input(1))
+end
+
+function RS.room_off(S)
+	S.as(director, S.denv, "OFF")
+end
+
+function RS.press(S)
+	S.as(S4.press, S.denv, S4.BUTTONS.hue_sync)
+end
+
+-- The messages `command` the box queued for the bridge, taken out of its
+-- outbox (the bridge hears them later, or never); RS.release delivers them.
+function RS.hold(S, command)
+	local held, keep = {}, {}
+	for _, m in ipairs(S.c4.outbox) do
+		if m.command == (command or "HUE_SYNCBOX_ROOM") then
+			held[#held + 1] = m
+		else
+			keep[#keep + 1] = m
+		end
+	end
+	for i = #S.c4.outbox, 1, -1 do
+		S.c4.outbox[i] = nil
+	end
+	for i, m in ipairs(keep) do
+		S.c4.outbox[i] = m
+	end
+	return held
+end
+
+function RS.release(S, held)
+	for _, m in ipairs(held) do
+		table.insert(S.c4.outbox, m)
+	end
+	BR.settle(S)
+end
+
+-- The box and its fake brought up to the bridge's clock after the bridge ran
+-- alone for `ms` (BR.tick_bridge_only).
+function RS.catch_up(S, ms)
+	RG.advance_box(S.box, ms)
+	S.c4.advance(ms)
+	BR.settle(S)
+end
+
+-- Tick until pred() holds, at most max_ms; whether it held.
+function RS.until_(S, pred, max_ms, every)
+	every = every or 1000
+	local waited = 0
+	while not pred() do
+		if waited >= max_ms then
+			return false
+		end
+		BR.tick(S, every)
+		waited = waited + every
+	end
+	return true
+end
+
+-- The PUTs to a scene or the time-based scene after the n-th PUT.
+function RS.scene_puts(S, n)
+	local out = {}
+	for i = (n or 0) + 1, #S.puts do
+		local kind, rid = tostring(S.puts[i].url):match("/clip/v2/resource/([%w_]+)/([%w%-]+)$")
+		if kind == "scene" or kind == "smart_scene" then
+			out[#out + 1] = { kind = kind, rid = rid, key = RS.key_of_scene(rid) or (rid == RS.fx().smart and "golden")
+				or rid, body = json.decode(S.puts[i].data or "") or {} }
+		end
+	end
+	return out
+end
+
+-- The PUTs to each lamp after the n-th PUT: key -> { body, ... }.
+function RS.lamp_puts(S, n)
+	local E = RS.E()
+	local key_of, out = {}, {}
+	for key, rid in pairs(E.rids) do
+		key_of[rid] = key
+	end
+	for i = (n or 0) + 1, #S.puts do
+		local key = key_of[tostring(S.puts[i].url):match("/clip/v2/resource/light/([%w%-]+)$") or ""]
+		if key then
+			out[key] = out[key] or {}
+			table.insert(out[key], json.decode(S.puts[i].data or "") or {})
+		end
+	end
+	return out
+end
+
+-- A lamp's body in short: "off/5000", "on 40/370/10000" (level, mirek, fade).
+function RS.say(b)
+	if type(b) ~= "table" then
+		return "none"
+	end
+	local fade = type(b.dynamics) == "table" and b.dynamics.duration or "-"
+	if type(b.on) == "table" and b.on.on == false then
+		return "off/" .. tostring(fade)
+	end
+	local level = type(b.dimming) == "table" and b.dimming.brightness or "-"
+	if tonumber(level) then
+		level = math.floor(tonumber(level) + 0.5)
+	end
+	local mirek = type(b.color_temperature) == "table" and b.color_temperature.mirek or "-"
+	return string.format("on %s/%s/%s", tostring(level), tostring(mirek), tostring(fade))
+end
+
+-- The last PUT of lamp `key` after the n-th, in short ("none" when none).
+function RS.lamp(S, n, key)
+	local list = RS.lamp_puts(S, n)[key]
+	return list and RS.say(list[#list]) or "none"
+end
+
+-- Every PUT after the n-th, in one line, for a check's detail.
+function RS.line(S, n)
+	local puts, parts = RS.lamp_puts(S, n), {}
+	for _, key in ipairs(RS.E().keys) do
+		if puts[key] then
+			parts[#parts + 1] = key .. "=" .. RS.say(puts[key][#puts[key]]) .. (#puts[key] > 1 and ("(x" .. #puts[key] .. ")")
+				or "")
+		end
+	end
+	for _, s in ipairs(RS.scene_puts(S, n)) do
+		parts[#parts + 1] = s.kind .. ":" .. tostring(s.key) .. "=" .. json.encode(s.body)
+	end
+	return #parts > 0 and table.concat(parts, " ") or "nothing"
+end
+
+-- Whether every lamp of `keys` got `want` (RS.say) as its last PUT after n.
+function RS.all(S, n, keys, want)
+	for _, key in ipairs(keys) do
+		if RS.lamp(S, n, key) ~= want then
+			return false
+		end
+	end
+	return true
+end
+
+function RS.held(S)
+	return tostring(S.bridge.Properties["Held Room State"])
+end
+
+-- How many times the event Lights Put Back (3) fired after the e-th event.
+function RS.fired(S, e)
+	local n = 0
+	for i = (e or 0) + 1, #S.bc4.events_fired do
+		if S.bc4.events_fired[i] == 3 then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+function RS.var(S, name)
+	local v = S.bc4.variables[name]
+	return v and v.value
+end
+
+-- The ROOM messages the box sent after the m-th message, as "event/via" words.
+function RS.rooms(S, m)
+	local out = {}
+	for _, x in ipairs(BR.box_said(S, m, "HUE_SYNCBOX_ROOM")) do
+		out[#out + 1] = tostring(x.params.event) .. "/" .. tostring(x.params.via)
+	end
+	return table.concat(out, ", ")
+end
+
+-- The bridge's Last Action, whole, from its log after the k-th line (a text
+-- longer than its row is whole only there), else the row.
+function RS.said(S, k, text)
+	return log_holds(text, k) ~= nil, fake.last_action(S.bridge)
+end
+
+-- The longitude, at RS.LAT, whose sunset is `minutes` after `epoch`: the
+-- sun's margins tested on the suites' clock, through the bridge's own
+-- calculation (bridge/daylight.lua). The offset to the nearest sunset falls
+-- as the longitude grows east; the first sample pair that crosses the target
+-- on a continuous piece is narrowed down.
+function RS.lon_for_sunset(epoch, minutes)
+	local daylight = require("bridge.daylight")
+	local lat, want = tonumber(RS.LAT), minutes * 60
+	local function offset(lon)
+		local best
+		for _, ev in ipairs(daylight.events(lat, lon, epoch)) do
+			if ev.kind == "set" and (best == nil or math.abs(ev.at - epoch) < math.abs(best - epoch)) then
+				best = ev.at
+			end
+		end
+		return best and (best - epoch) or math.huge
+	end
+	for lon = -179, 179 do
+		local a, b = offset(lon), offset(lon + 1)
+		if a >= want and b < want and a - b < 3600 then
+			local lo, hi = lon, lon + 1
+			for _ = 1, 40 do
+				local mid = (lo + hi) / 2
+				if offset(mid) >= want then
+					lo = mid
+				else
+					hi = mid
+				end
+			end
+			return string.format("%.4f", (lo + hi) / 2)
+		end
+	end
+	error("no longitude has its sunset " .. minutes .. " minutes after " .. tostring(epoch))
+end
+
+function RS.place(S, lon)
+	S.bc4.project_properties.Latitude = RS.LAT
+	S.bc4.project_properties.Longitude = lon
+end
+
+-- One session through the box: the room off (a positively off room, 5.8b),
+-- `before(S)` (the Hue app's scene, a hand change), Director's ON, the sync
+-- streaming for `film_ms`; returns the PUT count and log line count just
+-- before the room goes off. The caller then calls RS.room_off and RS.back.
+function RS.session(S, before, film_ms)
+	RS.room_off(S)
+	BR.tick(S, 15000)
+	if before then
+		before(S)
+	end
+	BR.tick(S, 10000)
+	RS.room_on(S)
+	RS.until_(S, function() return S.hue_streaming == true end, 20000)
+	BR.tick(S, film_ms or 20000, 5000)
+	return #S.puts, #log_lines, #S.bc4.events_fired
+end
+
+-- The return after a room_off or a disable click: ticks until the PUTs stop
+-- coming (the stream's end, RESTORE_AFTER_S, the recall's answer).
+function RS.back(S, n, max_ms)
+	local last, quiet = #S.puts, 0
+	local waited = 0
+	while waited < (max_ms or 30000) do
+		BR.tick(S, 1000)
+		waited = waited + 1000
+		if #S.puts > last then
+			last, quiet = #S.puts, 0
+		elseif #S.puts > n then
+			quiet = quiet + 1
+			if quiet >= 4 then
+				break
+			end
+		end
+	end
+	BR.tick(S, 2000)
+end
+
+-- 6.3 items 1, 2, 3, 6, 7, 13 and 18: the Hue scenes of the room.
+suite("restore-scenes", function()
+	local box = CFG.routing.restore_scenes
+	if not box then
+		return skip("restore: the room's scenes", "E2E_ROUTING has no restore_scenes box")
+	end
+	local T, S = RS.start(box)
+	if not T then
+		return
+	end
+	local R, E = RS.fx(), RS.E()
+	local HELD_EVENING = "Living Room TV: scene Evening, 5 lamps"
+
+	-- 1. A room scene static before the room powers on: Director's ON is the
+	-- room_on; the bridge hears it a second and a half later (as in the
+	-- followed-room wiring), after a Watch scene the Hue app recalled meanwhile:
+	-- the capture is as of the first signal (at less LOOKBACK_S), Evening.
+	RS.room_off(S)
+	BR.tick(S, 15000)
+	RS.hue_recall(S, "evening")
+	BR.tick(S, 10000)
+	local m = #S.c4.sent
+	RS.room_on(S)
+	local held = RS.hold(S)
+	BR.tick_bridge_only(S, 1000)
+	RS.hue_recall(S, "watch")
+	BR.tick_bridge_only(S, 500)
+	RS.release(S, held)
+	RS.catch_up(S, 1500)
+	eq("1: Director's ON is the box's room_on", "room_on/director", RS.rooms(S, m))
+	eq("1: the capture is Evening as of the first signal, not the Watch recalled a second later", HELD_EVENING,
+		RS.held(S))
+	check("1: the sync streams", RS.until_(S, function() return S.hue_streaming == true end, 20000))
+	BR.tick(S, 40000, 5000)
+
+	-- A stream that stops by itself (the Hue Sync app takes the box): nothing
+	-- is put back, nothing recalled; the lamps keep the TV's last frame.
+	local pn, k = #S.puts, #log_lines
+	fb.event(box, "app_stop", {})
+	check("1: the stream stops by itself", RS.until_(S, function() return S.hue_streaming == false end, 20000))
+	BR.tick(S, 15000)
+	eq("1: a self-stop puts nothing back and recalls nothing (DD21)", "nothing", RS.line(S, pn))
+	local frames = 0
+	for _, key in ipairs(E.tv_lamps) do
+		frames = frames + (S.output[E.rids[key]] == "tv" and 1 or 0)
+	end
+	eq("1: ... the five lamps keep the TV's last frame", 5, frames)
+	check("1: ... Last Action says the sync stopped on its own (2.9)", RS.said(S, k, "stopped on its own"))
+	eq("1: ... the capture is kept", HELD_EVENING, RS.held(S))
+	-- The stream returns (programming's Start Sync: a programmed start over a
+	-- capture a lamp streamed under keeps it, DD23 (c)).
+	if not S.hue_streaming then
+		S.as(S4.command, S.denv, "Start Sync", {})
+	end
+	check("1: the stream returns", RS.until_(S, function() return S.hue_streaming == true end, 20000))
+	BR.tick(S, 10000)
+	eq("1: ... under the same capture", HELD_EVENING, RS.held(S))
+
+	-- The room goes off: one recall of Evening (static, the come-up of Lights
+	-- Come Up Over, no dimming: the level matches), no PUT to its lamps, the
+	-- scene static again, the capture consumed; Lights Put Back once.
+	pn, k = #S.puts, #log_lines
+	local e = #S.bc4.events_fired
+	m = #S.c4.sent
+	RS.room_off(S)
+	RS.back(S, pn)
+	eq("1: Director's OFF is the box's room_off", "room_off/director", RS.rooms(S, m))
+	local scenes = RS.scene_puts(S, pn)
+	local recall = scenes[1] and type(scenes[1].body.recall) == "table" and scenes[1].body.recall or {}
+	check("1: the room_off recalls Evening once, static, over 10 s, no dimming (2.4)", #scenes == 1
+		and scenes[1].key == "evening" and recall.action == "static" and recall.duration == BR.UP_MS
+		and recall.dimming == nil, RS.line(S, pn))
+	eq("1: ... and sends no PUT to a lamp (all covered by the scene)", 0, (function()
+		local n = 0
+		for _ in pairs(RS.lamp_puts(S, pn)) do n = n + 1 end
+		return n
+	end)())
+	eq("1: ... Evening is static again", "static", S.scene_status.evening)
+	eq("1: ... the lamps left the TV's last frame", 50, type(S.output[E.rids.tv_left]) == "table"
+		and S.output[E.rids.tv_left].brightness or S.output[E.rids.tv_left])
+	eq("1: the capture is consumed", "Living Room TV: nothing held", RS.held(S))
+	eq("1: Lights Put Back fired once", 1, RS.fired(S, e))
+	eq("1: ... Lights Put Back Area", "Living Room TV", RS.var(S, "Lights Put Back Area"))
+	eq("1: ... Lights Put Back Result", "restored", RS.var(S, "Lights Put Back Result"))
+	check("1: Last Put-Back names the scene", tostring(S.bridge.Properties["Last Put-Back"])
+		:find("^Living Room TV: scene Evening back") ~= nil, S.bridge.Properties["Last Put-Back"])
+	check("1: Last Action says the scene was recalled for its room, up over 10 s (2.9)",
+		log_holds("scene Evening recalled for Living Room, 6 lamps, up over 10 s", k) ~= nil, fake.last_action(S.bridge))
+
+	-- 2. A dynamic scene: Relax animates the room's lamps; through the wait
+	-- after the room_off the shelf (which never streams) keeps changing, which
+	-- is no word: the recall is dynamic_palette and is not cancelled.
+	pn = RS.session(S, function() RS.hue_recall(S, "relax", "dynamic_palette") end)
+	eq("2: the capture is Relax", "Living Room TV: scene Relax, 5 lamps", RS.held(S))
+	S.animated = {}
+	RS.room_off(S)
+	RS.back(S, pn)
+	check("2: the shelf animated through the wait", (S.animated.shelf or 0) >= 2, tostring(S.animated.shelf))
+	scenes = RS.scene_puts(S, pn)
+	recall = scenes[1] and type(scenes[1].body.recall) == "table" and scenes[1].body.recall or {}
+	check("2: Relax recalled once as dynamic_palette over 10 s: the animation cancelled nothing", #scenes == 1
+		and scenes[1].key == "relax" and recall.action == "dynamic_palette" and recall.duration == BR.UP_MS,
+		RS.line(S, pn))
+	eq("2: ... no PUT to the shelf", "none", RS.lamp(S, pn, "shelf"))
+	eq("2: ... Relax plays again", "dynamic_palette", S.scene_status.relax)
+
+	-- 3. A time-based scene: Golden hours (playing Evening) is activated again
+	-- (DD7); its slot scene is not recalled by itself.
+	pn = RS.session(S, function() RS.hue_smart(S) end)
+	RS.room_off(S)
+	RS.back(S, pn)
+	scenes = RS.scene_puts(S, pn)
+	recall = scenes[1] and type(scenes[1].body.recall) == "table" and scenes[1].body.recall or {}
+	check("3: PUT /smart_scene with recall.action activate, alone (DD7)", #scenes == 1
+		and scenes[1].kind == "smart_scene" and recall.action == "activate", RS.line(S, pn))
+	eq("3: ... Golden hours runs again", "active", S.smart_state)
+
+	-- 6. Goodnight: Room Off programming turns the room's lights off as the
+	-- room goes off (the TV lamp's Hue Light and the TV Zone): words, so
+	-- Evening is not recalled and no lamp goes warm; the TV lamp's own off is
+	-- its late note, merged (PB11); the others a bare off.
+	pn = RS.session(S, function() RS.hue_recall(S, "evening") end)
+	local e6 = #S.bc4.events_fired
+	RS.room_off(S)
+	fake.as(S.light, S.light.ReceivedFromProxy, 5001, "SET_BRIGHTNESS_TARGET", { LIGHT_BRIGHTNESS_TARGET = "0",
+		RATE = "0" })
+	S.as_bridge(S.bridge.ExecuteCommand, "HUE_SET", { rid = BR.ZONE, on = "false" })
+	BR.settle(S)
+	RS.back(S, pn)
+	eq("6: Goodnight: Evening is not recalled (DD3)", 0, #RS.scene_puts(S, pn))
+	check("6: Goodnight: every TV lamp goes off, none warm white", RS.all(S, pn, E.tv_lamps, "off/" .. BR.AWAY_MS),
+		RS.line(S, pn))
+	eq("6: Goodnight: Lights Put Back Result", "restored", RS.var(S, "Lights Put Back Result"))
+	eq("6: Goodnight: Lights Put Back fired once", 1, RS.fired(S, e6))
+	-- The same by a Hue-side flip 6 s before the trigger (a Hue dimmer's off
+	-- on the shelf): a word in Evening's scope and the sync's.
+	pn, k = RS.session(S, function() RS.hue_recall(S, "evening") end)
+	BR.hue_change(S, "shelf", { on = false })
+	BR.tick(S, 6000)
+	RS.room_off(S)
+	RS.back(S, pn)
+	eq("6: a Hue-side off 6 s before: Evening is not recalled", 0, #RS.scene_puts(S, pn))
+	check("6: ... the TV lamps go off", RS.all(S, pn, E.tv_lamps, "off/" .. BR.AWAY_MS), RS.line(S, pn))
+	check("6: ... Last Action says why", RS.said(S, k, "not recalled: a command came as the room went off"))
+
+	-- 7. The recall answers 404 (the scene deleted during the film): each lamp
+	-- that streamed gets its own state from the capture, with the come-up fade.
+	pn, k = RS.session(S, function() RS.hue_recall(S, "evening") end)
+	S.fail_put[R.scenes.evening] = 404
+	RS.room_off(S)
+	RS.back(S, pn)
+	S.fail_put[R.scenes.evening] = nil
+	eq("7: the recall went out once", 1, #RS.scene_puts(S, pn))
+	check("7: a 404: the lamps get their own state from before, over 10 s", RS.all(S, pn, E.tv_lamps,
+		"on 50/" .. R.mirek.evening .. "/" .. BR.UP_MS), RS.line(S, pn))
+	eq("7: ... the shelf, which never streamed, gets nothing", "none", RS.lamp(S, pn, "shelf"))
+	check("7: ... Last Action says so", RS.said(S, k, "not recalled: the bridge did not answer"))
+
+	-- 13. A Navigator click with a capture held and nothing streamed: the room
+	-- powers on with HDMI 1 on Do not sync (Evening captured, no sync), Relax is
+	-- recalled later, then the click starts the sync: the click's capture
+	-- replaces the room_on's (DD23 (b)), and Relax comes back.
+	local function no_sync_room_on(scene)
+		RS.room_off(S)
+		BR.tick(S, 15000)
+		RS.hue_recall(S, scene)
+		S.as(set_property, S.denv, "HDMI 1 Sync Mode", "Do not sync")
+		BR.tick(S, 10000)
+		RS.room_on(S)
+		BR.tick(S, 10000)
+		check("13: no sync on a Do not sync input", S.hue_streaming == false)
+		S.as(set_property, S.denv, "HDMI 1 Sync Mode", "Automatic")
+		BR.tick(S, 30000, 5000)
+		RS.hue_recall(S, "relax")
+		BR.tick(S, 30000, 5000)
+	end
+	no_sync_room_on("evening")
+	eq("13: the room_on held Evening", HELD_EVENING, RS.held(S))
+	m = #S.c4.sent
+	RS.press(S)
+	BR.settle(S)
+	eq("13: the click is a user_enable from the Navigator", "user_enable/navigator", RS.rooms(S, m))
+	eq("13: ... its capture replaces the room_on's: Relax", "Living Room TV: scene Relax, 5 lamps", RS.held(S))
+	check("13: ... and the sync streams", RS.until_(S, function() return S.hue_streaming == true end, 20000))
+	BR.tick(S, 20000, 5000)
+	pn = #S.puts
+	RS.room_off(S)
+	RS.back(S, pn)
+	scenes = RS.scene_puts(S, pn)
+	check("13: the room_off recalls Relax, the click's capture", #scenes == 1 and scenes[1].key == "relax",
+		RS.line(S, pn))
+	-- A programmed start in the same position keeps Evening.
+	no_sync_room_on("evening")
+	m = #S.c4.sent
+	S.as(S4.command, S.denv, "Start Sync", {})
+	BR.settle(S)
+	eq("13: programming's Start Sync is a user_enable from programming", "user_enable/programming", RS.rooms(S, m))
+	eq("13: ... it keeps the held Evening", HELD_EVENING, RS.held(S))
+	RS.until_(S, function() return S.hue_streaming == true end, 20000)
+	BR.tick(S, 20000, 5000)
+	pn = #S.puts
+	RS.room_off(S)
+	RS.back(S, pn)
+	scenes = RS.scene_puts(S, pn)
+	check("13: ... the room_off recalls Evening", #scenes == 1 and scenes[1].key == "evening", RS.line(S, pn))
+	-- Once a lamp has streamed, a second click's capture is ignored (DD23 (c)).
+	RS.session(S, function() RS.hue_recall(S, "evening") end)
+	fb.event(box, "app_stop", {})
+	RS.until_(S, function() return S.hue_streaming == false end, 20000)
+	BR.tick(S, 10000)
+	RS.hue_recall(S, "relax")
+	BR.tick(S, 5000)
+	m = #S.c4.sent
+	RS.press(S)
+	BR.settle(S)
+	eq("13: after a stream, the click is a user_enable", "user_enable/navigator", RS.rooms(S, m))
+	eq("13: ... and its capture is ignored: Evening stays", HELD_EVENING, RS.held(S))
+	RS.until_(S, function() return S.hue_streaming == true end, 20000)
+	BR.tick(S, 10000)
+	pn = #S.puts
+	RS.room_off(S)
+	RS.back(S, pn)
+	scenes = RS.scene_puts(S, pn)
+	check("13: ... the room_off recalls Evening", #scenes == 1 and scenes[1].key == "evening", RS.line(S, pn))
+
+	-- 18. A room_off while the previous return's recall and fade are in
+	-- flight: the Navigator's disable click returned Evening with the room on;
+	-- the room goes off two seconds later: no second return, and Room Off
+	-- programming's off goes through over the fade.
+	pn = RS.session(S, function() RS.hue_recall(S, "evening") end)
+	m = #S.c4.sent
+	RS.press(S)
+	BR.settle(S)
+	eq("18: the click is a user_disable from the Navigator", "user_disable/navigator", RS.rooms(S, m))
+	check("18: ... it recalls Evening", RS.until_(S, function() return #RS.scene_puts(S, pn) > 0 end, 30000),
+		RS.line(S, pn))
+	BR.tick(S, 2000)
+	local pn2, e18 = #S.puts, #S.bc4.events_fired
+	m = #S.c4.sent
+	RS.room_off(S)
+	fake.as(S.light, S.light.ReceivedFromProxy, 5001, "SET_BRIGHTNESS_TARGET", { LIGHT_BRIGHTNESS_TARGET = "0",
+		RATE = "0" })
+	BR.settle(S)
+	BR.tick(S, 20000)
+	eq("18: the room_off is sent", "room_off/director", RS.rooms(S, m))
+	eq("18: ... it finds no capture: no second recall", 0, #RS.scene_puts(S, pn2))
+	eq("18: ... no second Lights Put Back", 0, RS.fired(S, e18))
+	check("18: ... and the TV lamp's off goes through", RS.lamp(S, pn2, "tv_left"):find("^off") ~= nil, RS.line(S, pn2))
+	T:close()
+end)
+
+
+-- 6.3 items 4, 5, 8, 14 and 15: no scene was on (DD22), "bright" (2.6), a
+-- music sync, the exact state, and the wait's cap.
+suite("restore-default", function()
+	local box = CFG.routing.restore_default
+	if not box then
+		return skip("restore: the default", "E2E_ROUTING has no restore_default box")
+	end
+	local T, S = RS.start(box)
+	if not T then
+		return
+	end
+	local R, E = RS.fx(), RS.E()
+	local WARM = "on 40/" .. RS.WARM_MIREK .. "/" .. BR.UP_MS
+	local OFF = "off/" .. BR.AWAY_MS
+	-- Before the room powers on: the TV Right off and the TV Left on by hand
+	-- (DD22's two cases), the floor lamp on at 70 %.
+	local function by_hand()
+		BR.hue_change(S, "tv_right", { on = false })
+		BR.hue_change(S, "tv_left", { on = true, brightness = 60 })
+		BR.hue_change(S, "floor", { on = true, brightness = 70 })
+	end
+	local function now_s()
+		return math.floor(S.bc4.now_ms / 1000)
+	end
+	local function back(pn)
+		RS.room_off(S)
+		RS.back(S, pn)
+	end
+
+	-- 4. No scene, no sensor, the project's location: at night every lamp that
+	-- streamed goes to a warm white at Warm White Level, the one that was off
+	-- and the one on by hand alike; the shelf (never streamed) gets nothing.
+	RS.place(S, RS.NIGHT_LON)
+	local pn, k = RS.session(S, by_hand)
+	eq("4: no scene held", "Living Room TV: 5 lamps, no scene", RS.held(S))
+	back(pn)
+	check("4: at night every lamp warm white 40 %, 2700 K, up over 10 s (DD22)", RS.all(S, pn, E.tv_lamps, WARM),
+		RS.line(S, pn))
+	eq("4: ... the shelf, which never streamed, gets nothing", "none", RS.lamp(S, pn, "shelf"))
+	eq("4: ... no scene recalled", 0, #RS.scene_puts(S, pn))
+	check("4: ... Last Action: warm white, the room is dim (sun)", RS.said(S, k, "5 lamps warm white 40 %: the room is "
+		.. "dim (sun)"))
+	-- By day: a bare off with the away fade, the lamp on by hand too.
+	RS.place(S, RS.LON)
+	pn, k = RS.session(S, by_hand)
+	back(pn)
+	check("4: by day every lamp a bare off over 5 s", RS.all(S, pn, E.tv_lamps, OFF), RS.line(S, pn))
+	check("4: ... Last Action: off, the room is bright (sun)", RS.said(S, k, "5 lamps off: the room is bright (sun)"))
+	-- The margins (A3): 20 minutes before sunset reads dark, 40 bright.
+	pn = RS.session(S, by_hand)
+	RS.place(S, RS.lon_for_sunset(now_s() + 5, 20))
+	back(pn)
+	check("4: 20 minutes before sunset reads dark: warm white", RS.all(S, pn, E.tv_lamps, WARM), RS.line(S, pn))
+	pn = RS.session(S, by_hand)
+	RS.place(S, RS.lon_for_sunset(now_s() + 5, 40))
+	back(pn)
+	check("4: 40 minutes before sunset reads bright: off", RS.all(S, pn, E.tv_lamps, OFF), RS.line(S, pn))
+	-- Put each lamp back only (DD10): each lamp its own captured state, the
+	-- one captured off a bare off, no warm white, at night too.
+	RS.place(S, RS.NIGHT_LON)
+	S.as_bridge(set_property, S.bridge, "After A Sync Ends", "Put each lamp back only")
+	pn = RS.session(S, by_hand)
+	back(pn)
+	check("4: Put each lamp back only: the lamp captured on keeps its exact state", RS.lamp(S, pn, "tv_left")
+		:find("^on 60/%d+/" .. BR.UP_MS .. "$") ~= nil, RS.line(S, pn))
+	check("4: ... the floor lamp too (70 %, not the warm white)", RS.lamp(S, pn, "floor")
+		:find("^on 70/%d+/" .. BR.UP_MS .. "$") ~= nil, RS.line(S, pn))
+	eq("4: ... the one captured off a bare off", OFF, RS.lamp(S, pn, "tv_right"))
+	S.as_bridge(set_property, S.bridge, "After A Sync Ends", "Put the lights back")
+
+	-- 14. A lamp captured on with no scene: the default by day and by night
+	-- (above); with restore.EXACT_ON set (OQ15) its exact state, and the one
+	-- captured off still the default.
+	local restore_mod = require("bridge.restore")
+	restore_mod.EXACT_ON = true
+	pn = RS.session(S, by_hand)
+	back(pn)
+	check("14: EXACT_ON at night: the lamp captured on gets its exact state", RS.lamp(S, pn, "tv_left")
+		:find("^on 60/%d+/" .. BR.UP_MS .. "$") ~= nil, RS.line(S, pn))
+	eq("14: ... the one captured off the warm white", WARM, RS.lamp(S, pn, "tv_right"))
+	RS.place(S, RS.LON)
+	pn = RS.session(S, by_hand)
+	back(pn)
+	check("14: EXACT_ON by day: the lamp captured on its exact state", RS.lamp(S, pn, "tv_left")
+		:find("^on 60/%d+/" .. BR.UP_MS .. "$") ~= nil, RS.line(S, pn))
+	eq("14: ... the one captured off a bare off", OFF, RS.lamp(S, pn, "tv_right"))
+	restore_mod.EXACT_ON = false
+
+	-- 8. A music sync: no exception (DD9): off in a bright room, warm white in
+	-- a dim one.
+	S.as(set_property, S.denv, "HDMI 1 Sync Mode", "Music")
+	pn = RS.session(S, by_hand)
+	box_is("8: the box syncs to music", box, { { "execution.mode", "music" } })
+	back(pn)
+	check("8: music by day: every lamp off", RS.all(S, pn, E.tv_lamps, OFF), RS.line(S, pn))
+	RS.place(S, RS.NIGHT_LON)
+	pn = RS.session(S, by_hand)
+	back(pn)
+	check("8: music at night: every lamp warm white, the one that was off included", RS.all(S, pn, E.tv_lamps, WARM),
+		RS.line(S, pn))
+	S.as(set_property, S.denv, "HDMI 1 Sync Mode", "Automatic")
+	RS.place(S, RS.LON)
+
+	-- 15. The wait's cap (DD28): the room goes off but the TV Strip keeps
+	-- streaming (another app holds it); at 60 s from the trigger the tree runs
+	-- for the four other lamps, the strip is left, and Last Action says so.
+	pn, k = RS.session(S, by_hand)
+	S.follow = false
+	RS.room_off(S)
+	BR.tick(S, 5000)
+	local others = { "tv_left", "tv_right", "tv_bar", "floor" }
+	for _, key in ipairs(others) do
+		S.streaming[E.rids[key]] = nil
+		S.view[E.rids[key]].mode = "normal"
+	end
+	BR.event(S, E.events.lamp_mode(others, "normal"))
+	BR.tick(S, 40000, 5000)
+	eq("15: 45 s after the room_off, with the strip streaming: still waiting", "nothing", RS.line(S, pn))
+	BR.tick(S, 25000)
+	check("15: at 60 s the four lamps that do not stream are put back (off: bright)", RS.all(S, pn, others, OFF),
+		RS.line(S, pn))
+	eq("15: ... the strip, still streaming, is left", "none", RS.lamp(S, pn, "tv_strip"))
+	check("15: ... Last Action: 1 lamp still streaming: left as they are", RS.said(S, k, "1 lamp still streaming: left as "
+		.. "they are"))
+	S.streaming[E.rids.tv_strip] = nil
+	S.view[E.rids.tv_strip].mode = "normal"
+	BR.event(S, E.events.area_status("tv", "inactive"))
+	BR.event(S, E.events.lamp_mode({ "tv_strip" }, "normal"))
+	S.hue_streaming, S.follow = false, true
+	BR.tick(S, 15000)
+
+	-- 5. "Bright": the light sensor in the room (63 lux, 2.6 source 2) is
+	-- ignored while daylight.USE_HUE_SENSORS is false (the shipped value): by
+	-- day the sun decides.
+	local daylight = require("bridge.daylight")
+	local function lux_now(raw)
+		S.sensor_raw = raw
+		BR.event(S, R.events.light_level(raw))
+	end
+	local BRIGHT_RAW, DIM_RAW = 30001, R.sensor_raw -- 1000 lux and 63 lux (R.lux)
+	pn, k = RS.session(S, by_hand)
+	back(pn)
+	check("5: the room's light sensor ignored while USE_HUE_SENSORS is false: the sun decides (off)",
+		RS.all(S, pn, E.tv_lamps, OFF), RS.line(S, pn))
+	check("5: ... Last Action names the sun", RS.said(S, k, "off: the room is bright (sun)"))
+	-- With it set true in the fake: both ways, and the capture's reading.
+	daylight.USE_HUE_SENSORS = true
+	pn, k = RS.session(S, by_hand)
+	back(pn)
+	check("5: USE_HUE_SENSORS: 63 lux before and after, by day: warm white (light sensor)",
+		RS.all(S, pn, E.tv_lamps, WARM), RS.line(S, pn))
+	check("5: ... Last Action names the light sensor", RS.said(S, k, "the room is dim (light sensor)"))
+	RS.place(S, RS.NIGHT_LON)
+	pn, k = RS.session(S, function()
+		by_hand()
+		lux_now(BRIGHT_RAW)
+	end)
+	back(pn)
+	check("5: USE_HUE_SENSORS: 1000 lux before and after, at night: off (light sensor)",
+		RS.all(S, pn, E.tv_lamps, OFF), RS.line(S, pn))
+	check("5: ... Last Action names the light sensor", RS.said(S, k, "the room is bright (light sensor)"))
+	RS.place(S, RS.LON)
+	pn = RS.session(S, function()
+		by_hand()
+		lux_now(DIM_RAW)
+	end)
+	lux_now(BRIGHT_RAW)
+	back(pn)
+	check("5: 63 lux before the film, 1000 at the return (the sync's own light): dim, warm white (DD1)",
+		RS.all(S, pn, E.tv_lamps, WARM), RS.line(S, pn))
+	pn = RS.session(S, function()
+		by_hand()
+		lux_now(BRIGHT_RAW)
+	end)
+	lux_now(DIM_RAW)
+	back(pn)
+	check("5: 1000 lux before the film, 63 at the return: the return's low reading vetoes, warm white",
+		RS.all(S, pn, E.tv_lamps, WARM), RS.line(S, pn))
+	daylight.USE_HUE_SENSORS = false
+
+	-- A wall dimmer's ambient sensor bound to the box (DD24): decides first,
+	-- the box's verdict carried by each event.
+	local DIMMER = 9100
+	fake.add_device(DIMMER, { name = "Wall Dimmer", driver = "dimmer_keypad.c4z", proxy = "light_v2", proxy_id = 9101,
+		room_id = ROOM })
+	table.insert(S.c4.bindings, { provider = DIMMER, provider_binding = 400, consumer = BOX_DEVICE,
+		consumer_binding = 6000, class = "AMBIENT_LEVEL" })
+	S.as(S.denv.OnBindingChanged, 6000, "AMBIENT_LEVEL", true, DIMMER, 400)
+	BR.tick(S, 6000)
+	local function ambient(level)
+		S.as(S.denv.ExecuteCommand, "AMBIENT_LIGHT_LEVEL", { GROUP = tostring(DIMMER), LEVEL = tostring(level),
+			TARGET = "1" })
+	end
+	-- The ambient verdicts the ROOM messages after the m-th carried: "bright"
+	-- when every one said bright, "nil" when none carried one, else the list.
+	local function ambient_of(m)
+		local out, seen = {}, {}
+		for _, x in ipairs(BR.box_said(S, m, "HUE_SYNCBOX_ROOM")) do
+			out[#out + 1] = tostring(x.params.ambient)
+			seen[out[#out]] = true
+		end
+		if #out >= 2 and seen.bright and not seen.dim and not seen["nil"] then
+			return "bright"
+		elseif #out >= 2 and seen["nil"] and not seen.dim and not seen.bright then
+			return "nil"
+		end
+		return table.concat(out, ",")
+	end
+	RS.place(S, RS.NIGHT_LON)
+	ambient(200)
+	local m = #S.c4.sent
+	pn, k = RS.session(S, by_hand)
+	back(pn)
+	eq("5: a bright wall sensor: the room_on and the room_off carry ambient bright", "bright", ambient_of(m))
+	check("5: ... at night: off, by the wall sensor", RS.all(S, pn, E.tv_lamps, OFF), RS.line(S, pn))
+	check("5: ... Last Action names the wall sensor", RS.said(S, k, "the room is bright (wall sensor)"))
+	RS.place(S, RS.LON)
+	ambient(10)
+	pn, k = RS.session(S, by_hand)
+	back(pn)
+	check("5: a dim wall sensor by day: warm white", RS.all(S, pn, E.tv_lamps, WARM), RS.line(S, pn))
+	check("5: ... Last Action names the wall sensor", RS.said(S, k, "the room is dim (wall sensor)"))
+	-- A bright reading kept however old: 6 h 30 later, after sunset, still bright.
+	ambient(200)
+	RS.room_off(S)
+	BR.tick(S, 23400000, 600000)
+	RS.place(S, RS.LON)
+	check("5: (6 h 30 later the sun is down)", not daylight.bright(tonumber(RS.LAT), tonumber(RS.LON), now_s(), 1800,
+		1800))
+	m = #S.c4.sent
+	pn = RS.session(S, by_hand)
+	back(pn)
+	eq("5: a bright reading 6 h 30 old still counts (the device reports on change only)", "bright", ambient_of(m))
+	check("5: ... off, by the wall sensor", RS.all(S, pn, E.tv_lamps, OFF), RS.line(S, pn))
+	-- A dim reading older than 6 h is no verdict: the sun decides (placed so
+	-- that it is day then).
+	ambient(10)
+	RS.room_off(S)
+	BR.tick(S, 23400000, 600000)
+	RS.place(S, RS.lon_for_sunset(now_s() + 60, 180))
+	m = #S.c4.sent
+	pn, k = RS.session(S, by_hand)
+	back(pn)
+	eq("5: a dim reading older than 6 h: the events carry no verdict", "nil", ambient_of(m))
+	check("5: ... the sun decides: off by day", RS.all(S, pn, E.tv_lamps, OFF), RS.line(S, pn))
+	check("5: ... Last Action names the sun", RS.said(S, k, "the room is bright (sun)"))
+	T:close()
+end)
+
+
+-- Hue's side of the box's stream while the bridge driver is down (no event
+-- reaches it; its next resync reads the lamps' modes): BR.hue_follow without
+-- the events.
+function RS.follow_quietly(S)
+	local E = RS.E()
+	local syncing = lookup_path(fb.state(S.box), "execution.syncActive") == true
+	if not S.follow or syncing == S.hue_streaming then
+		return
+	end
+	S.hue_streaming = syncing
+	for _, key in ipairs(E.tv_lamps) do
+		local rid = E.rids[key]
+		S.streaming[rid] = syncing or nil
+		S.view[rid].mode = syncing and "streaming" or "normal"
+		if syncing then
+			S.output[rid] = "tv"
+		end
+	end
+end
+
+-- The Hue Bridge driver restarted (an update in place): its persisted values
+-- and properties kept, everything else new. For `down_ms` it is gone: the box,
+-- the light and the fakes run on, a message to the bridge is lost, and
+-- `during(S)` runs at the start of that time (a Room Off nobody heard).
+function RS.restart_bridge(S, down_ms, during)
+	local old = S.bridge
+	local persist, props = {}, {}
+	for key, v in pairs(old.C4.persist) do
+		persist[key] = v
+	end
+	for key, v in pairs(old.Properties) do
+		props[key] = v
+	end
+	if type(old.OnDriverDestroyed) == "function" then
+		pcall(fake.as, old, old.OnDriverDestroyed, "DIT_UPDATING")
+	end
+	for _, timer in ipairs(old.C4.timers) do
+		timer.active = false
+	end
+	old.C4.removed = true
+	if during then
+		during(S)
+	end
+	local left = down_ms or 1000
+	while left > 0 do
+		local d = math.min(1000, left)
+		RG.advance_box(S.box, d)
+		S.c4.advance(d)
+		S.lc4.advance(d)
+		fake.pump()
+		RS.follow_quietly(S)
+		left = left - d
+	end
+	local project, bindings, places = fake.project, old.C4.bindings, old.C4.project_properties
+	S.bridge = fake.load_driver("hue_bridge", props)
+	fake.project = project
+	S.bc4 = S.bridge.C4
+	S.bc4.now_ms = old.C4.now_ms + (down_ms or 1000)
+	for key, v in pairs(persist) do
+		S.bc4.persist[key] = v
+	end
+	S.bc4.bindings = bindings
+	S.bc4.project_properties = places
+	if S.older ~= nil then
+		BR.older_box(S)
+	end
+	fake.pair(S.bridge, S.light, { light_id = BR.LIGHT_ID, bind = false })
+	fake.pair(S.bridge, S.denv, { light_id = BOX_DEVICE, bind = false })
+	S.as_bridge = function(fn, ...) return fake.as(S.bridge, fn, ...) end
+	BR.install_transport(S.T, S.c4)
+	S.first, S.stream = 1, nil
+	fake.as(S.bridge, S.bridge.OnDriverInit, "DIT_UPDATING")
+	fake.as(S.bridge, S.bridge.OnDriverLateInit, "DIT_UPDATING")
+	BR.settle(S)
+	fake.as(S.bridge, function() S.bc4.advance(2500) end)
+	BR.settle(S)
+	RS.catch_up(S, 2500)
+	S.lc4.advance(2500)
+	BR.settle(S)
+end
+
+-- Composer binds the box to the bridge again: the box says hello (with the
+-- room as it sees it).
+function RS.rebind(S)
+	S.as(S.denv.OnBindingChanged, 1, "HUE_SYNCBOX", true, S.bc4.device_id, 2)
+	BR.settle(S)
+end
+
+-- A second sync box (RC104), played as a peer on the wire: a device Director
+-- shows bound on the bridge's connection 2 that says hello for the Office
+-- area and sends its room's events.
+function RS.peer(S, area_id)
+	local E = RS.E()
+	local id, seq = 2302, 0
+	local template = BR.box_said(S, 0, "HUE_SYNCBOX_HELLO")[1]
+	local bridge_id = template and template.params.bridge_id or BR.HUE_ID
+	if not fake.project.devices[id] then
+		fake.add_device(id, { name = "Office Sync Box", driver = "hue_syncbox.c4z", proxy = false, room_id = ROOM })
+		table.insert(S.bc4.bindings, { provider = S.bc4.device_id, provider_binding = 2, consumer = id,
+			consumer_binding = 1, class = "HUE_SYNCBOX" })
+	end
+	local peer = {}
+	local function base()
+		return { device_id = tostring(id), box_id = "0A1B2C3D4E80", bridge_id = bridge_id,
+			area_id = area_id or E.area_rids.office }
+	end
+	function peer.hello(room)
+		local p = base()
+		p.syncing, p.keeping, p.sessions, p.room = "false", "false", "true", room
+		S.as_bridge(S.bridge.ExecuteCommand, "HUE_SYNCBOX_HELLO", p)
+		BR.settle(S)
+	end
+	function peer.room(event)
+		seq = seq + 1
+		local p = base()
+		p.event, p.at, p.seq, p.via = event, string.format("%.0f", S.bc4.now_ms), tostring(seq), "director"
+		S.as_bridge(S.bridge.ExecuteCommand, "HUE_SYNCBOX_ROOM", p)
+		BR.settle(S)
+	end
+	return peer
+end
+
+-- Hue streams area `key` ("tv", "office") on its own (another app, the Hue
+-- app), or stops it.
+function RS.hue_stream(S, key, on)
+	local E = RS.E()
+	local lamps = key == "tv" and E.tv_lamps or E.office_lamps
+	for _, lamp in ipairs(lamps) do
+		local rid = E.rids[lamp]
+		S.streaming[rid] = on or nil
+		S.view[rid].mode = on and "streaming" or "normal"
+		if on then
+			S.output[rid] = "tv"
+		end
+	end
+	BR.event(S, E.events.area_status(key, on and "active" or "inactive"))
+	BR.event(S, E.events.lamp_mode(lamps, on and "streaming" or "normal"))
+end
+
+-- 6.3 items 21, 10 and 12: the session's life.
+suite("restore-sessions", function()
+	local box = CFG.routing.restore_sessions
+	if not box then
+		return skip("restore: the sessions", "E2E_ROUTING has no restore_sessions box")
+	end
+	local T, S = RS.start(box, { older_box = false })
+	if not T then
+		return
+	end
+	local R = RS.fx()
+	local HELD_EVENING = "Living Room TV: scene Evening, 5 lamps"
+	local NOTHING = "Living Room TV: nothing held"
+	local function evening()
+		RS.hue_recall(S, "evening")
+	end
+	local function one_recall(pn, key)
+		local scenes = RS.scene_puts(S, pn)
+		return #scenes == 1 and scenes[1].key == key
+	end
+
+	-- 21. The syncs with no session (RC137) keep #602's per-stop put-back. A
+	-- room that was already on when no capture was held (the box's first
+	-- input came from a room it had not seen off): a stop puts each lamp back
+	-- to its own state, with the fades of 2.8.
+	eq("21: the room was on before any capture: nothing held", "", tostring(S.bridge.Properties["Held Room State"]))
+	local pn, k = #S.puts, #log_lines
+	fb.event(box, "app_stop", {})
+	RS.until_(S, function() return S.hue_streaming == false end, 20000)
+	BR.tick(S, 10000)
+	eq("21: a room already on, no capture: the stop puts the TV Left back to its own state", "on 60/370/" .. BR.UP_MS,
+		RS.lamp(S, pn, "tv_left"))
+	eq("21: ... the TV Right (off before) a bare off", "off/" .. BR.AWAY_MS, RS.lamp(S, pn, "tv_right"))
+	eq("21: ... no scene recalled", 0, #RS.scene_puts(S, pn))
+	check("21: ... Last Action: their state from before the sync", RS.said(S, k, "their state from before the sync"))
+	-- A stream the box did not start (the Hue app's, with the room off).
+	RS.room_off(S)
+	BR.tick(S, 15000)
+	S.follow = false
+	RS.hue_stream(S, "tv", true)
+	BR.tick(S, 20000, 5000)
+	pn = #S.puts
+	RS.hue_stream(S, "tv", false)
+	BR.tick(S, 10000)
+	check("21: a Hue app stream with the room off: put back at its stop", RS.lamp(S, pn, "tv_left"):find("^on ") ~= nil
+		and RS.lamp(S, pn, "tv_right") == "off/" .. BR.AWAY_MS, RS.line(S, pn))
+	-- An unbound stream: the Office area, which no bound box names.
+	RS.hue_stream(S, "office", true)
+	BR.tick(S, 20000, 5000)
+	pn = #S.puts
+	RS.hue_stream(S, "office", false)
+	BR.tick(S, 15000)
+	check("21: an unbound stream (Office): its lamps are put back at its stop", RS.lamp(S, pn, "desk") == "off/"
+		.. BR.AWAY_MS and RS.lamp(S, pn, "shelf"):find("^on 100/") ~= nil, RS.line(S, pn))
+	S.hue_streaming, S.follow = false, true
+	BR.tick(S, 5000)
+	-- An older box (no `sessions`): its room's events never reach the bridge
+	-- and a stop puts the lamps back (DD25).
+	S.older = true
+	RS.rebind(S)
+	pn = RS.session(S, evening)
+	check("21: an older box: nothing is held", RS.held(S) ~= HELD_EVENING, RS.held(S))
+	RS.room_off(S)
+	RS.back(S, pn)
+	eq("21: ... the room's off recalls nothing", 0, #RS.scene_puts(S, pn))
+	check("21: ... the stop puts each lamp back to its own state", RS.lamp(S, pn, "tv_left") == "on 50/"
+		.. R.mirek.evening .. "/" .. BR.UP_MS, RS.line(S, pn))
+	check("21: ... the older box's room events were dropped", (S.dropped_rooms or 0) >= 2, tostring(S.dropped_rooms))
+	S.older = false
+	RS.rebind(S)
+
+	-- 10. A room_on with no sync and a room_off: dropped silently (2.2 step 4).
+	RS.room_off(S)
+	BR.tick(S, 15000)
+	S.as(set_property, S.denv, "HDMI 1 Sync Mode", "Do not sync")
+	local m, e = #S.c4.sent, #S.bc4.events_fired
+	pn = #S.puts
+	RS.room_on(S)
+	BR.tick(S, 15000)
+	check("10: the room_on is held", RS.held(S) ~= NOTHING, RS.held(S))
+	RS.room_off(S)
+	BR.tick(S, 15000)
+	eq("10: no sync: the room_on and the room_off are sent", "room_on/director, room_off/director", RS.rooms(S, m))
+	eq("10: ... and drop silently: nothing sent", "nothing", RS.line(S, pn))
+	eq("10: ... no Lights Put Back", 0, RS.fired(S, e))
+	eq("10: ... nothing held", NOTHING, RS.held(S))
+	S.as(set_property, S.denv, "HDMI 1 Sync Mode", "Automatic")
+	-- The Navigator's disable click returns at once, the room still on; the
+	-- later room_off finds nothing.
+	pn = RS.session(S, evening)
+	m = #S.c4.sent
+	RS.press(S)
+	BR.settle(S)
+	RS.back(S, pn)
+	eq("10: the disable click is a user_disable", "user_disable/navigator", RS.rooms(S, m))
+	check("10: ... Evening comes back at once", one_recall(pn, "evening"), RS.line(S, pn))
+	pn, e = #S.puts, #S.bc4.events_fired
+	RS.room_off(S)
+	BR.tick(S, 15000)
+	eq("10: the later room_off finds none", "nothing", RS.line(S, pn))
+	eq("10: ... no Lights Put Back", 0, RS.fired(S, e))
+	-- A hello that says the room is off drops a capture taken with the room
+	-- on: the room_off was lost (the box's message never arrived); the STATE
+	-- that carried the room off dropped nothing.
+	pn = RS.session(S, evening)
+	k = #log_lines
+	m = #S.c4.sent
+	RS.room_off(S)
+	RS.hold(S)
+	BR.settle(S)
+	local states = BR.box_said(S, m, "HUE_SYNCBOX_STATE")
+	check("10: the STATE says the room is off", #states > 0 and states[#states].params.room == "off",
+		states[#states] and json.encode(states[#states].params))
+	eq("10: ... and drops nothing", HELD_EVENING, RS.held(S))
+	BR.tick(S, 15000)
+	RS.rebind(S)
+	BR.tick(S, 5000)
+	eq("10: a hello that says off drops it (20: the drops)", NOTHING, RS.held(S))
+	eq("10: ... nothing is sent to any lamp", "nothing", RS.line(S, pn))
+	check("10: ... Last Action says so", RS.said(S, k, "held room state dropped: the room went off unseen; 5 lamps stay "
+		.. "as the TV left them"))
+	-- A bridge restart between the events keeps the capture (the hello says on).
+	RS.session(S, evening)
+	RS.restart_bridge(S, 2000)
+	BR.tick(S, 10000)
+	eq("10: after a bridge restart the persisted capture holds", HELD_EVENING, RS.held(S))
+	pn = #S.puts
+	RS.room_off(S)
+	RS.back(S, pn)
+	check("10: ... the room_off recalls Evening", one_recall(pn, "evening"), RS.line(S, pn))
+	-- A restart with a hello that says off does not keep it: the room went off
+	-- while the bridge was down.
+	pn = RS.session(S, evening)
+	k = #log_lines
+	RS.restart_bridge(S, 3000, function() RS.room_off(S) end)
+	BR.tick(S, 10000)
+	eq("10: a restart whose hello says off: dropped", NOTHING, RS.held(S))
+	eq("10: ... nothing sent", "nothing", RS.line(S, pn))
+	check("10: ... Last Action says so", RS.said(S, k, "held room state dropped: the room went off unseen"))
+
+	-- 12. The order of the box's messages: the room_off's ROOM and the STATE
+	-- that carries the room off, either way round: the return runs.
+	pn = RS.session(S, evening)
+	m = #S.c4.sent
+	RS.room_off(S)
+	local sequence = {}
+	for i = m + 1, #S.c4.sent do
+		local x = S.c4.sent[i]
+		if x.id == S.bc4.device_id and (x.command == "HUE_SYNCBOX_ROOM" or x.command == "HUE_SYNCBOX_STATE") then
+			sequence[#sequence + 1] = x.command == "HUE_SYNCBOX_ROOM" and "ROOM" or ("STATE:" .. tostring(x.params.room))
+		end
+	end
+	check("12: the box sends the ROOM, then the STATE with the room off", table.concat(sequence, ",")
+		:find("^ROOM,STATE:off") ~= nil, table.concat(sequence, ","))
+	RS.back(S, pn)
+	check("12: ROOM then STATE: the return runs (the STATE drops nothing)", one_recall(pn, "evening"), RS.line(S, pn))
+	pn = RS.session(S, evening)
+	RS.room_off(S)
+	local held = RS.hold(S)
+	BR.settle(S)
+	RS.release(S, held)
+	RS.back(S, pn)
+	check("12: STATE then ROOM: the return runs", one_recall(pn, "evening"), RS.line(S, pn))
+	-- A click session: the Navigator starts a sync with the room off; the
+	-- STATE the stream's start produces keeps it; the disable click returns.
+	RS.room_off(S)
+	BR.tick(S, 15000)
+	evening()
+	BR.tick(S, 10000)
+	m = #S.c4.sent
+	RS.press(S)
+	BR.settle(S)
+	eq("12: the click with the room off is a user_enable", "user_enable/navigator", RS.rooms(S, m))
+	eq("12: ... it holds Evening", HELD_EVENING, RS.held(S))
+	check("12: ... the sync streams", RS.until_(S, function() return S.hue_streaming == true end, 20000))
+	BR.tick(S, 20000, 5000)
+	states = BR.box_said(S, m, "HUE_SYNCBOX_STATE")
+	check("12: ... the STATEs since said the room off", #states > 0 and states[#states].params.room == "off",
+		states[#states] and json.encode(states[#states].params))
+	eq("12: ... the click session survives them", HELD_EVENING, RS.held(S))
+	pn = #S.puts
+	RS.press(S)
+	BR.settle(S)
+	RS.back(S, pn)
+	check("12: the disable click returns Evening", one_recall(pn, "evening"), RS.line(S, pn))
+
+	T:close()
+end)
+
+-- 6.3 items 16, 17 and 20: the bridge's restarts, two boxes and the drops (a
+-- suite and a box of their own beside restore-sessions, for the run's time).
+suite("restore-restarts", function()
+	local box = CFG.routing.restore_restarts
+	if not box then
+		return skip("restore: restarts and drops", "E2E_ROUTING has no restore_restarts box")
+	end
+	local T, S = RS.start(box)
+	if not T then
+		return
+	end
+	local E = RS.E()
+	local NOTHING = "Living Room TV: nothing held"
+	local function evening()
+		RS.hue_recall(S, "evening")
+	end
+	local function one_recall(pn, key)
+		local scenes = RS.scene_puts(S, pn)
+		return #scenes == 1 and scenes[1].key == key
+	end
+	local pn, k
+
+	-- 16. A bridge restart inside a pending return's wait: the room went off
+	-- while a lamp still streamed (another app); the hello that says off only
+	-- confirms the armed return, which runs once after the resync.
+	pn = RS.session(S, evening)
+	S.follow = false
+	RS.room_off(S)
+	BR.tick(S, 5000)
+	eq("16: the return waits for the stream to end", 0, #RS.scene_puts(S, pn))
+	RS.restart_bridge(S, 3000, function()
+		for _, key in ipairs(E.tv_lamps) do
+			S.streaming[E.rids[key]] = nil
+			S.view[E.rids[key]].mode = "normal"
+		end
+	end)
+	S.hue_streaming, S.follow = false, true
+	RS.back(S, pn)
+	check("16: after the restart the armed return runs, once", one_recall(pn, "evening"), RS.line(S, pn))
+	eq("16: ... Lights Put Back once (the restarted bridge's events)", 1, RS.fired(S, 0))
+	-- The same with the return armed 3 minutes before the bridge is back: a
+	-- missed edge, dropped (RETURN_RESUME_S), nothing sent.
+	pn = RS.session(S, evening)
+	k = #log_lines
+	S.follow = false
+	RS.room_off(S)
+	BR.tick(S, 5000)
+	RS.restart_bridge(S, 180000, function()
+		for _, key in ipairs(E.tv_lamps) do
+			S.streaming[E.rids[key]] = nil
+			S.view[E.rids[key]].mode = "normal"
+		end
+	end)
+	S.hue_streaming, S.follow = false, true
+	BR.tick(S, 15000)
+	eq("16: a return armed 3 minutes before the restart: nothing sent", "nothing", RS.line(S, pn))
+	eq("16: ... nothing held", NOTHING, RS.held(S))
+	check("16: ... Last Action says it was dropped", RS.said(S, k, "held room state dropped"))
+	-- The first lamp's `streamed` is written at once: a reload 2 s after the
+	-- stream starts still returns at the room_off.
+	RS.room_off(S)
+	BR.tick(S, 15000)
+	evening()
+	BR.tick(S, 10000)
+	RS.room_on(S)
+	RS.until_(S, function() return S.hue_streaming == true end, 20000, 500)
+	BR.tick(S, 2000)
+	RS.restart_bridge(S, 1000)
+	BR.tick(S, 10000)
+	pn = #S.puts
+	RS.room_off(S)
+	RS.back(S, pn)
+	check("16: a reload 2 s into the stream: the room_off still returns Evening", one_recall(pn, "evening"),
+		RS.line(S, pn))
+
+	-- 17. Two boxes, one shared lamp (RC104): the Floor Lamp is in the TV area
+	-- and in the Office area, which a second box manages. The TV's session
+	-- captures it first; the Office's captures only its own two; the lamp
+	-- goes back when the last session holding it ends.
+	local peer = RS.peer(S)
+	peer.hello("off")
+	RS.session(S, RS.no_scene)
+	peer.room("room_on")
+	check("17: the Office's capture leaves the shared lamp to the TV's (2 lamps)", RS.held(S):find("^Office: .-2 lamps")
+		~= nil, RS.held(S))
+	S.follow = false
+	fb.event(box, "app_stop", {})
+	BR.tick(S, 5000)
+	RS.hue_stream(S, "tv", false)
+	RS.hue_stream(S, "office", true)
+	BR.tick(S, 20000, 5000)
+	pn = #S.puts
+	RS.room_off(S)
+	RS.back(S, pn, 20000)
+	eq("17: the TV's return leaves the shared lamp, which the Office streams", "none", RS.lamp(S, pn, "floor"))
+	RS.hue_stream(S, "office", false)
+	BR.tick(S, 5000)
+	pn = #S.puts
+	peer.room("room_off")
+	RS.back(S, pn, 20000)
+	check("17: the Office's return, the last session holding it, puts the shared lamp back", RS.lamp(S, pn, "floor")
+		~= "none", RS.line(S, pn))
+	S.hue_streaming, S.follow = false, true
+	BR.tick(S, 5000)
+
+	-- 20. The drops of 2.2 step 5 (the hello's is item 10's): the age cap and
+	-- Forget Pairing send nothing and say so.
+	-- The age cap, with session.SESSION_MAX_H set to 72 s in the fake (it is
+	-- 14 h: the fake clock cannot run 14 hours of the box's and the bridge's
+	-- timers); a resync after it (the event stream reconnecting) drops it.
+	pn, k = RS.session(S, evening)
+	S.follow = false
+	fb.event(box, "app_stop", {})
+	BR.tick(S, 5000)
+	RS.hue_stream(S, "tv", false)
+	local session_mod = require("bridge.session")
+	local max_h = session_mod.SESSION_MAX_H
+	session_mod.SESSION_MAX_H = 0.02
+	BR.tick(S, 80000, 5000)
+	fake.as(S.bridge, function() S.stream:done(56, "Failure when receiving data from the peer") end)
+	BR.tick(S, 20000)
+	session_mod.SESSION_MAX_H = max_h
+	eq("20: a session past SESSION_MAX_H, found by a resync: dropped", NOTHING, RS.held(S))
+	eq("20: ... nothing sent", "nothing", RS.line(S, pn))
+	check("20: ... Last Action says so", RS.said(S, k, "held room state dropped: older than "))
+	S.hue_streaming, S.follow = false, true
+	pn = RS.session(S, evening)
+	k = #log_lines
+	S.as(action, S.denv, "Forget Pairing", { Confirm = "Yes" })
+	BR.tick(S, 20000)
+	eq("20: Forget Pairing at the box: dropped", NOTHING, RS.held(S))
+	check("20: ... Last Action says so", RS.said(S, k, "held room state dropped: the pairing changed"))
+	local sent_after = 0
+	for _, list in pairs(RS.lamp_puts(S, pn)) do
+		sent_after = sent_after + #list
+	end
+	eq("20: ... nothing sent to a lamp by the drop", 0, sent_after + #RS.scene_puts(S, pn))
+	T:close()
+end)
+
+-- 6.3 items 9 and 19: a Control4 Advanced Lighting scene (2.7), with
+-- als.ENABLED set in the fake (it ships false until the probes pass) and the
+-- fake agent of tests/helpers/fake_als.lua in the bridge's runtime.
+suite("restore-als", function()
+	local box = CFG.routing.restore_als
+	if not box then
+		return skip("restore: Advanced Lighting", "E2E_ROUTING has no restore_als box")
+	end
+	local T, S = RS.start(box)
+	if not T then
+		return
+	end
+	local E = RS.E()
+	local fake_als = require("helpers.fake_als")
+	local als = require("bridge.als")
+	local entry = S.bc4.persist.hue_lights and S.bc4.persist.hue_lights[E.rids.tv_left] or {}
+	local LEFT = tonumber(entry.device_id) or BR.LIGHT_ID -- the TV Left's Hue Light device
+	-- The TV Left's light_v2 proxy (the project's, else one bound on 5001 as
+	-- Composer binds it): the registry may lack its id, and proxy_of resolves
+	-- it (5.6, RC145).
+	local rec = fake.project.devices[LEFT]
+	local PROXY = rec and rec.proxy_id
+	if not PROXY then
+		PROXY = 2099
+		table.insert(S.bc4.bindings, { provider = LEFT, provider_binding = 5001, consumer = PROXY,
+			consumer_binding = 5001, class = "LIGHT_V2" })
+	end
+	local DIMMER = 9001 -- a Control4 dimmer, not ours
+	fake.add_device(DIMMER, { name = "Hall Dimmer", driver = "dimmer.c4z", proxy = "light_v2", proxy_id = 9002,
+		room_id = ROOM })
+	local agent = fake_als.new({ scenes = {
+		{ id = 7, name = "Evening", active = true, members = { { device_id = LEFT, level = 60 },
+			{ device_id = 9002, level = 50 } } },
+		{ id = 8, name = "Evening (Toggle)", active = true, members = { { device_id = LEFT, level = 0 } } },
+	} })
+	agent:install(S.bc4, fake)
+	-- The agent's burst after an ACTIVATE_SCENE: each Hue member's own
+	-- command through its Hue Light device (SET_BRIGHTNESS_TARGET), as the
+	-- agent drives a reduced_als_support light (2.7).
+	local played = 0
+	local each_step = S.each_step
+	S.each_step = function(S_, d)
+		each_step(S_, d)
+		while played < #agent.activations do
+			played = played + 1
+			fake.as(S.light, S.light.ReceivedFromProxy, 5001, "SET_BRIGHTNESS_TARGET", { LIGHT_BRIGHTNESS_TARGET = "60",
+				RATE = "1000" })
+		end
+	end
+	local function never_to_dimmer(from)
+		for i = from + 1, #S.bc4.sent do
+			local x = S.bc4.sent[i]
+			if x.id == DIMMER or x.id == 9002 then
+				return false
+			end
+		end
+		return true
+	end
+	-- TV Left at the scene's 60 % before the room powers on.
+	local function left_at_60()
+		BR.hue_change(S, "tv_left", { on = true, brightness = 60 })
+	end
+	local sent0 = #S.bc4.sent
+
+	-- 9. The mixed scene: captured through the agent at the room_on, activated
+	-- once at the room_off after the Hue recalls (none here); its burst is no
+	-- word; the TV Left gets no PUT of its own; the dimmer hears nothing of ours.
+	als.ENABLED = true
+	local pn, k, e = RS.session(S, left_at_60)
+	eq("9: the capture read the agent's list once", 1, agent:count("GET_SCENE_LIST"))
+	eq("9: ... Held Room State names the Advanced Lighting scene", "Living Room TV: Advanced Lighting scene Evening, "
+		.. "5 lamps", RS.held(S))
+	RS.room_off(S)
+	RS.back(S, pn)
+	eq("9: one ACTIVATE_SCENE, with its id (not its Toggle companion)", "7", table.concat(agent.activations, ","))
+	local last_call = agent.calls[#agent.calls] or {}
+	check("9: ... and nothing is read from the agent after it", last_call.name == "SendToDevice"
+		and last_call.args[2] == "ACTIVATE_SCENE", json.encode(last_call))
+	eq("9: ... no Hue scene recalled", 0, #RS.scene_puts(S, pn))
+	local left = RS.lamp_puts(S, pn).tv_left or {}
+	check("9: ... the TV Left's only PUT is the agent's own command (no put-back of ours)", #left == 1
+		and RS.say(left[1]):find("^on 60/") ~= nil, RS.line(S, pn))
+	eq("9: ... the burst is no word: Lights Put Back Result", "restored", RS.var(S, "Lights Put Back Result"))
+	check("9: ... the other lamps take the default (by day: off)", RS.all(S, pn, { "tv_strip", "tv_right", "tv_bar",
+		"floor" }, "off/" .. BR.AWAY_MS), RS.line(S, pn))
+	check("9: ... Last Action: the Advanced Lighting scene activated", RS.said(S, k, "Advanced Lighting scene Evening "
+		.. "activated"))
+	eq("9: ... Lights Put Back once", 1, RS.fired(S, e))
+	-- The agent silent at the return: nothing activated; the scene's Hue
+	-- members take their own state from the capture (the fallback).
+	local function fallback_case(what, before_off, after)
+		local n = #agent.activations
+		pn, k = RS.session(S, left_at_60)
+		before_off()
+		RS.room_off(S)
+		RS.back(S, pn)
+		after()
+		eq("9: " .. what .. ": nothing activated", n, #agent.activations)
+		eq("9: " .. what .. ": the TV Left gets its own state (the fallback)", "on 60/370/" .. BR.UP_MS,
+			RS.lamp(S, pn, "tv_left"))
+		return k
+	end
+	k = fallback_case("the agent silent", function() agent.fail.GET_SCENE_LIST = "nil" end,
+		function() agent.fail.GET_SCENE_LIST = nil end)
+	check("9: the agent silent: Last Action says so", RS.said(S, k, "not activated: the agent did not answer"))
+	k = fallback_case("the scene renamed", function() agent:rename(7, "Evening Glow") end,
+		function() agent:rename(7, "Evening") end)
+	check("9: the scene renamed: Last Action says it changed", RS.said(S, k, "not activated: it changed since"))
+	-- A Hue member beyond the sync's rooms: the TV Zone light (TV Left and the
+	-- Desk Lamp, in no room of the sync) joined the scene since the capture.
+	k = fallback_case("a Hue member beyond the sync's rooms", function()
+		agent:set_members(7, { { device_id = LEFT, level = 60 }, { device_id = 9002, level = 50 },
+			{ device_id = BR.ZONE_DEVICE, level = 60 } })
+	end, function()
+		agent:set_members(7, { { device_id = LEFT, level = 60 }, { device_id = 9002, level = 50 } })
+	end)
+	check("9: beyond the rooms: Last Action says so", RS.said(S, k, "not activated: it reaches beyond the sync's rooms"))
+	check("9: nothing is ever sent to the Control4 dimmer by this driver", never_to_dimmer(sent0))
+	-- als.ENABLED false: nothing is read at the capture; the default applies.
+	als.ENABLED = false
+	local calls = #agent.calls
+	pn = RS.session(S, left_at_60)
+	RS.room_off(S)
+	RS.back(S, pn)
+	eq("9: ENABLED false: nothing read from the agent at the capture or the return", calls, #agent.calls)
+	eq("9: ... the TV Left takes the default (by day: off)", "off/" .. BR.AWAY_MS, RS.lamp(S, pn, "tv_left"))
+
+	-- 19. The guards (DD29). A Watch scene the agent already tracks as active
+	-- at the read, whose level differs from the TV Left's as of the trigger:
+	-- not captured.
+	als.ENABLED = true
+	agent:set_active(7, false)
+	agent:set_active(8, false)
+	agent:add({ id = 11, name = "Watch", active = true, members = { { device_id = LEFT, level = 10 } } })
+	pn = RS.session(S, left_at_60)
+	eq("19: a Watch scene that disagrees with the lamps as of the trigger: no Advanced Lighting fact",
+		"Living Room TV: 5 lamps, no scene", RS.held(S))
+	RS.room_off(S)
+	RS.back(S, pn)
+	agent:set_active(11, false)
+	-- An all-off scene tracked active (a Goodnight): none; the default applies.
+	agent:add({ id = 13, name = "Goodnight", active = true, members = { { device_id = LEFT, level = 0 },
+		{ device_id = 9002, level = 0 } } })
+	pn = RS.session(S, left_at_60)
+	eq("19: an all-off scene tracked active: no fact", "Living Room TV: 5 lamps, no scene", RS.held(S))
+	RS.room_off(S)
+	RS.back(S, pn)
+	eq("19: ... the default applies (by day: off)", "off/" .. BR.AWAY_MS, RS.lamp(S, pn, "tv_left"))
+	agent:set_active(13, false)
+	-- The members cache: a second trigger reads the list again but not the
+	-- scene (MEMBERS_TTL_S).
+	agent:set_active(7, true)
+	pn = RS.session(S, left_at_60)
+	RS.room_off(S)
+	RS.back(S, pn)
+	local scenes_read, lists_read = agent:count("GET_SCENE"), agent:count("GET_SCENE_LIST")
+	RS.room_off(S)
+	BR.tick(S, 15000)
+	RS.room_on(S)
+	BR.tick(S, 5000)
+	eq("19: a second trigger: the list once more", lists_read + 1, agent:count("GET_SCENE_LIST"))
+	eq("19: ... the members from the cache: no GET_SCENE", scenes_read, agent:count("GET_SCENE"))
+	-- A member named by the light's proxy id, which the registry lacks:
+	-- resolved through proxy_of (the proxy bound on 5001), cached.
+	agent:set_members(7, { { device_id = PROXY, level = 60 }, { device_id = 9002, level = 50 } })
+	agent:rename(7, "Evening Light") -- a new name: the cache misses
+	pn = RS.session(S, left_at_60)
+	eq("19: a member by the light's proxy id, resolved through proxy_of: captured",
+		"Living Room TV: Advanced Lighting scene Evening Light, 5 lamps", RS.held(S))
+	RS.room_off(S)
+	RS.back(S, pn)
+	agent:set_members(7, { { device_id = LEFT, level = 60 }, { device_id = 9002, level = 50 } })
+	agent:rename(7, "Evening")
+	-- A call slower than SLOW_MS: the next trigger skips the agent.
+	agent.latency.GET_SCENE_LIST = 1500
+	RS.room_off(S)
+	BR.tick(S, 15000)
+	RS.room_on(S)
+	BR.tick(S, 2000)
+	agent.latency.GET_SCENE_LIST = nil
+	lists_read = agent:count("GET_SCENE_LIST")
+	RS.room_off(S)
+	BR.tick(S, 15000)
+	RS.room_on(S)
+	BR.tick(S, 2000)
+	eq("19: after a call slower than SLOW_MS the next trigger skips the agent", lists_read,
+		agent:count("GET_SCENE_LIST"))
+	check("19: still nothing sent to the dimmer", never_to_dimmer(sent0))
+	als.ENABLED = false
+	T:close()
+end)
+
+
+-- 6.3 item 11: #609, the sources' lifecycle (section 3), behind a receiver,
+-- on the box alone: a source replaced by another driver for the same
+-- hardware is offered its stored mode and the click moves it (SC3, SL5, SL6);
+-- a restored project whose id now names another device holds the stored mode
+-- (SC8, SC18); the Status tail's short forms (3.5).
+suite("restore-sources", function()
+	local box = CFG.routing.restore_sources
+	if not box then
+		return skip("restore: the sources (#609)", "E2E_ROUTING has no restore_sources box")
+	end
+	local T, denv, c4 = routing_start(box, routing_project(2000), "behind_receiver", "sources")
+	if not T then
+		return
+	end
+	local through = { SRC.receiver.proxy, box_proxy(), SRC.tv.proxy }
+	local function watch(proxy)
+		step(c4, function()
+			room_set(selection("watch", { proxy = proxy }, { proxy, through[1], through[2], through[3] }))
+			director(denv, "ON")
+			director(denv, "SET_INPUT", video_input(1))
+		end, nil, 6000)
+	end
+	local function item(prefix)
+		for _, it in ipairs(denv.SourceList()) do
+			if tostring(it.text):sub(1, #prefix) == prefix then
+				return it.value, it.text
+			end
+		end
+		return nil, nil
+	end
+	local function items()
+		local out = {}
+		for _, it in ipairs(denv.SourceList()) do
+			out[#out + 1] = tostring(it.text)
+		end
+		return table.concat(out, " | ")
+	end
+	local function project_changed()
+		denv.OnSystemEvent("<OnPIP/>")
+		c4.advance(2000)
+	end
+
+	-- The PS5 set to Video, then replaced by another driver for the same
+	-- console: same name, new ids (the game console of 2026-12-04).
+	watch(SRC.ps5.proxy)
+	action(denv, "Set Source Sync Mode", { Source = "source:" .. SRC.ps5.proxy, Mode = "Video" })
+	c4.advance(1000)
+	check("11: the PS5 set to Video", tostring(P(denv, "Source Sync Modes")):find("PS5: Video", 1, true) ~= nil,
+		P(denv, "Source Sync Modes"))
+	local NEW_PS5 = 513
+	fake.replace_device(SRC.ps5.id, { id = 413, proxy_id = NEW_PS5 })
+	project_changed()
+	watch(NEW_PS5)
+	project_changed()
+	local offer, text = item("Offer: ")
+	eq("11: a replaced source: the offer names the new device and the stored mode (SC3, 3.5)",
+		"Offer: PS5 (device " .. NEW_PS5 .. ") replaces a source set to Video: give it Video", text or items())
+	check("11: ... the Status tail's short form", tostring(P(denv, "Status")):find("sources: 1 offer waits", 1, true)
+		~= nil,
+		P(denv, "Status"))
+	check("11: ... nothing is applied by itself: the new PS5 is not yet set", tostring(P(denv, "Source Sync Modes"))
+		:find("PS5: Video", 1, true) == nil or tostring(P(denv, "Source Sync Modes")):find("device gone", 1, true) ~= nil,
+		P(denv, "Source Sync Modes"))
+	local m = #c4.calls
+	action(denv, "Set Source Sync Mode", { Source = offer or "", Mode = "Automatic" })
+	c4.advance(1000)
+	eq("11: the click moves the mode to the new device (SL6)", "Source Sync Mode of PS5: Video (from device "
+		.. SRC.ps5.proxy .. ", which it replaces)", said(c4, m, "^Source Sync Mode of"))
+	-- (The Status is rewritten at its next refresh: the offer branch of Set
+	-- Source Sync Mode, unlike keep, decline and forget, does not refresh it.)
+	check("11: ... the offer is gone from the Status", until_(c4, function()
+		return tostring(P(denv, "Status")):find("offer waits", 1, true) == nil
+	end, 15000), P(denv, "Status"))
+
+	-- A restored project with a reissued id: the Apple TV set to Music, and
+	-- after the restore its id names another device (another name, another
+	-- driver): at the start the stored Music is held, not applied (SC8, SC18).
+	watch(SRC.appletv.proxy)
+	action(denv, "Set Source Sync Mode", { Source = "source:" .. SRC.appletv.proxy, Mode = "Music" })
+	c4.advance(1000)
+	check("11: the Apple TV set to Music", tostring(P(denv, "Source Sync Modes")):find("Apple TV: Music", 1, true) ~= nil,
+		P(denv, "Source Sync Modes"))
+	local persist, props = {}, {}
+	for key, v in pairs(c4.persist) do
+		persist[key] = v
+	end
+	for key, v in pairs(denv.Properties) do
+		props[key] = v
+	end
+	local project, bindings = fake.project, c4.bindings
+	fake.rename_device(SRC.appletv.id, "Turntable")
+	fake.project.devices[SRC.appletv.id].c4i = "generic_turntable.c4z"
+	fake.project.devices[SRC.appletv.id].driver_name = "generic_turntable"
+	denv.OnDriverDestroyed()
+	denv, c4 = start_driver(T, { persist = persist, project = function(c4_, denv_)
+		fake.project = project
+		c4_.bindings = bindings
+		for key, v in pairs(props) do
+			denv_.Properties[key] = v
+		end
+	end })
+	c4.advance(6000)
+	check("11: after the restore the stored Music is held for the device now at the id (3.5)",
+		tostring(P(denv, "Source Sync Modes")):find("(the Music stored for Apple TV is held)", 1, true) ~= nil,
+		P(denv, "Source Sync Modes"))
+	local _, held = item("Held: ")
+	eq("11: ... the Source list offers to keep it", "Held: Turntable has Music stored for Apple TV: keep it",
+		held or items())
+	check("11: ... the Status tail's short form", tostring(P(denv, "Status")):find("1 mode held", 1, true) ~= nil,
+		P(denv, "Status"))
 	T:close()
 end)
 

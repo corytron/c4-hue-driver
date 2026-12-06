@@ -221,6 +221,56 @@ describe("syncbox/room.lua (#557)", function()
 			assert.is_true(c4.now_ms - start <= room.SETTLE_MAX_MS + 500)
 		end)
 
+		it("#613 (5.8b): the change carries the time of the settle's first variable change as its third argument",
+			function()
+				local firsts = {}
+				new_room({ on_change = function(s, p, first_ms)
+					seen.changes[#seen.changes + 1] = { state = s, prev = p }
+					firsts[#firsts + 1] = first_ms
+				end })
+				r:follow(BEDROOM, "Bedroom")
+				c4.advance(room.BASELINE_MS)
+				local t0 = c4.now_ms
+				fake.room_variable(BEDROOM, 1002, APPLE)   -- the first signal of a Watch
+				c4.advance(400)
+				watch(BEDROOM, APPLE)                       -- the rest re-arms the settle
+				c4.advance(room.SETTLE_MS)
+				assert.equal(1, #seen.changes)
+				assert.equal(t0, firsts[1], "the first change of the settle, not the last")
+				assert.equal(t0 + 400 + room.SETTLE_MS, c4.now_ms, "reported about a second after it")
+				-- The next settle starts afresh: its own first change.
+				local t1 = c4.now_ms + 2000
+				c4.advance(2000)
+				room_off(BEDROOM)
+				c4.advance(room.SETTLE_MS)
+				assert.equal(2, #seen.changes)
+				assert.equal("off", seen.changes[2].state.kind)
+				assert.equal(t1, firsts[2])
+			end)
+
+		it("#613: a settle that ends where it began reports nothing, and the next change has its own first time",
+			function()
+				local firsts = {}
+				new_room({ on_change = function(s, p, first_ms)
+					seen.changes[#seen.changes + 1] = { state = s, prev = p }
+					firsts[#firsts + 1] = first_ms
+				end })
+				fake.room_variable(BEDROOM, 1000, APPLE)
+				fake.room_variable(BEDROOM, 1002, APPLE)
+				r:follow(BEDROOM, "Bedroom")
+				c4.advance(room.BASELINE_MS)
+				fake.room_variable(BEDROOM, 1000, PS5)
+				fake.room_variable(BEDROOM, 1000, APPLE)
+				c4.advance(room.SETTLE_MS)
+				assert.same({}, seen.changes)
+				local t1 = c4.now_ms + 500
+				c4.advance(500)
+				room_off(BEDROOM)
+				c4.advance(room.SETTLE_MS)
+				assert.equal(1, #seen.changes)
+				assert.equal(t1, firsts[1], "not the first change of the settle that reported nothing")
+			end)
+
 		it("a change and its undoing within the settle report nothing", function()
 			fake.room_variable(BEDROOM, 1000, APPLE)
 			fake.room_variable(BEDROOM, 1002, APPLE)

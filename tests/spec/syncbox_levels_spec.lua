@@ -1087,6 +1087,135 @@ describe("syncbox/levels.lua (#603)", function()
 		end)
 	end)
 
+	describe("#613: edge() and off_prior() for the sync box's triggers (restore 5.8b)", function()
+		local WIRINGS = { "in_line", "behind_receiver", "second_output" }
+		local ROOMS = { "off", "on", "bypass", "unknown" }
+
+		it("edge() is _is_edge's answer for every source, wiring, followed room and room() state", function()
+			local n = 0
+			for _, wiring in ipairs(WIRINGS) do
+				for _, followed in ipairs({ true, false }) do
+					for _, room_now in ipairs(ROOMS) do
+						h.wiring_now, h.followed_now, h.room_now = wiring, followed, room_now
+						for _, source in ipairs({ "director", "room", "stop", "other" }) do
+							assert.equal(l:_is_edge(source), l:edge(source),
+								string.format("%s, %s, %s, %s", wiring, tostring(followed), room_now, tostring(source)))
+							n = n + 1
+						end
+						assert.is_false(l:edge(nil))
+					end
+				end
+			end
+			assert.equal(3 * 2 * 4 * 4, n)
+		end)
+
+		it("edge() follows 3.4's table: Director's OFF in line, the followed room elsewhere, a stop on a"
+			.. " second output with no room", function()
+			h.wiring_now = "in_line"
+			assert.is_true(l:edge("director"))
+			assert.is_false(l:edge("room"))
+			assert.is_false(l:edge("stop"))
+			h.wiring_now, h.followed_now, h.room_now = "behind_receiver", true, "on"
+			assert.is_false(l:edge("director"), "while the room answers it is not Room Off")
+			assert.is_true(l:edge("room"))
+			h.followed_now, h.room_now = false, "unknown"
+			assert.is_true(l:edge("director"), "Follow Room None: Director's OFF")
+			h.wiring_now = "second_output"
+			assert.is_true(l:edge("stop"))
+			assert.is_false(l:edge("director"))
+			h.followed_now, h.room_now = true, "off"
+			assert.is_false(l:edge("stop"), "a followed room that answers is the edge, not a stop")
+			assert.is_true(l:edge("room"))
+		end)
+
+		it("edge() and off_prior() change nothing: no write, no cancel, no read of the box's state kept", function()
+			stored({ id = ID, armed = false, claims = { brightness = true }, off = true })
+			h.wiring_now, h.room_now = "in_line", "unknown"
+			local before = h.store[levels.KEY]
+			for _ = 1, 3 do
+				l:edge("director")
+				l:edge("stop")
+				l:off_prior()
+			end
+			assert.equal(before, h.store[levels.KEY], "the stored record is the same table")
+			assert.same({}, h.cancels)
+			assert.same({}, h.deletes)
+			assert.same({}, h.sent)
+			assert.same({}, h.soons)
+			assert.same({ armed = false, off = true, due = nil, claims = { brightness = true, video = false,
+				game = false, music = false }, tries = 0, last = nil }, l:status())
+		end)
+
+		it("off_prior() is room() off, or room() unknown with the record's off; never on or bypass", function()
+			stored({ id = ID, armed = true, claims = {}, off = true })
+			l:status() -- the record loads
+			for _, case in ipairs({ { "off", true }, { "on", false }, { "bypass", false }, { "unknown", true } }) do
+				h.room_now = case[1]
+				assert.equal(case[2], l:off_prior(), case[1])
+				assert.equal(l:_off_now(), l:off_prior(), "the same answer as 3.2 step 3: " .. case[1])
+			end
+			stored({ id = ID, armed = true, claims = {}, off = false })
+			new_levels()
+			l:status()
+			h.room_now = "unknown"
+			assert.is_false(l:off_prior(), "unknown and not off: not positively off (RC91)")
+			assert.equal(l:_off_now(), l:off_prior())
+			h.room_now = "off"
+			assert.is_true(l:off_prior())
+		end)
+
+		it("off_prior() reads #603's persisted off before the record loads, for the paired box only", function()
+			stored({ id = ID, armed = true, claims = {}, off = true })
+			new_levels()
+			h.room_now = "unknown"
+			assert.is_nil(l.rec, "nothing loaded yet")
+			assert.is_true(l:off_prior())
+			assert.is_nil(l.rec, "a peek: still nothing loaded")
+			stored({ id = OTHER_ID, armed = true, claims = {}, off = true })
+			assert.is_false(l:off_prior(), "another box's record says nothing of this room")
+			stored({ id = ID, armed = true, claims = {}, off = true })
+			h.id = nil
+			assert.is_false(l:off_prior(), "no trusted box: the record cannot be judged")
+			h.room_now = "off"
+			assert.is_true(l:off_prior(), "room() still counts")
+		end)
+
+		it("off_prior() is read before a signal clears it: Director's ON in line clears the record's off", function()
+			stored({ id = ID, armed = true, claims = {}, off = true })
+			new_levels()
+			h.wiring_now, h.room_now = "in_line", "unknown"
+			assert.is_true(l:off_prior(), "read first: the room was off")
+			l:room_on("director")
+			assert.is_false(l:off_prior(), "after the signal it is not")
+			assert.is_false(l:status().off)
+		end)
+
+		it("off_prior() after the off edge: Director's OFF in line sets the record's off", function()
+			start("av")
+			land()
+			h.room_now = "unknown"
+			assert.is_false(l:off_prior())
+			l:room_off("director")
+			assert.is_true(l:off_prior())
+			l:room_off("stop") -- not an edge in line: changes nothing
+			assert.is_true(l:off_prior())
+		end)
+
+		it("a dependency that raises reads false and is logged, never an error", function()
+			h.deps.wiring = function() error("no wiring") end
+			h.deps.room = function() error("no room") end
+			new_levels()
+			assert.is_true(l:edge("director"), "a wiring that cannot be read counts as in line, as _is_edge does")
+			assert.is_false(l:off_prior())
+			h.deps.box_id = function() error("no id") end
+			new_levels()
+			assert.is_false(l:off_prior())
+			l._is_edge = function() error("broken") end
+			assert.is_false(l:edge("director"))
+			assert.truthy(has_line("levels: edge() failed"))
+		end)
+	end)
+
 	describe("the module's own rules (9.2)", function()
 		it("makes no C4 call: a whole session runs with a C4 that refuses every call", function()
 			rawset(_G, "C4", setmetatable({}, { __index = function(_, k) error("C4." .. tostring(k) .. " called", 2) end }))

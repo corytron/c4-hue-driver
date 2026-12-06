@@ -415,6 +415,8 @@ describe("Hue Sync Box driver (#534)", function()
 				"3003 | 6 | HDMI 4 | True | HDMI | 5001",
 				"4000 | 6 | HDMI Out | False | HDMI | 5001",
 				"1 | 1 | Hue Bridge | True | HUE_SYNCBOX | -",
+				-- #613 (5.8b, DD24): the wall device's ambient sensor, optional.
+				"6000 | 1 | Ambient Light Level (Follower) | True | AMBIENT_LEVEL | -",
 			}, connections)
 			-- #531: no room binding (type 7, ids 7000-7999) and no Power Manager (8000-8999).
 			for _, body in ipairs(each(xml(), "connection")) do
@@ -501,10 +503,11 @@ describe("Hue Sync Box driver (#534)", function()
 				"Last Action (3)", "Last Action (4)", "Last Action (5)", "Last Action (6)", "Sync Box", "Model", "Firmware",
 				"Box ID", "Box Address", "Wiring", "Sync", "Inputs", "Bridge Link", "Entertainment Area", "Input Switching",
 				"Sync Interruptions", "HDMI 1 Sync Mode", "HDMI 2 Sync Mode", "HDMI 3 Sync Mode", "HDMI 4 Sync Mode",
-				"Follow Room", "Source Sync Modes", "When Sync Ends By Itself" }, names, "#602 (design 3.2): At Room Off "
-				.. "and When The Source Leaves The Box are gone; #603 (levels 2.1): the ten period rows are gone")
+				"Follow Room", "Source Sync Modes", "Ambient Bright From", "When Sync Ends By Itself" }, names,
+				"#602 (design 3.2): At Room Off and When The Source Leaves The Box are gone; #603 (levels 2.1): the ten "
+				.. "period rows are gone; #613 (2.9): Ambient Bright From")
 			assert.same({ "Debug Mode", "Entertainment Area", "HDMI 1 Sync Mode", "HDMI 2 Sync Mode", "HDMI 3 Sync Mode",
-				"HDMI 4 Sync Mode", "Follow Room", "When Sync Ends By Itself" }, writable)
+				"HDMI 4 Sync Mode", "Follow Room", "Ambient Bright From", "When Sync Ends By Itself" }, writable)
 		end)
 
 		it("declares the settings of contracts C1.4 and research §7.2 with their items and defaults (S3 §5; stage 4)",
@@ -732,8 +735,10 @@ describe("Hue Sync Box driver (#534)", function()
 			-- Resume Guard's keeping flag (#586: false, no sync of Control4's).
 			local sent = to_bridge(c4)
 			assert.equal("HUE_SYNCBOX_HELLO", sent[#sent][1])
+			-- #613 (5.7): with the room as the box sees it and `sessions`.
 			assert.same({ device_id = tostring(BOX_DEVICE), box_id = F.BOX_ID, bridge_id = F.BRIDGE_ID,
-				area_id = F.AREA.tv, syncing = "true", keeping = "false" }, sent[#sent][2])
+				area_id = F.AREA.tv, syncing = "true", keeping = "false", room = "unknown", sessions = "true" },
+				sent[#sent][2])
 			-- Polling: a read every 5 s while the box is on.
 			local reads = #box:requests_of("GET", "")
 			c4.advance(5000)
@@ -1686,16 +1691,174 @@ describe("Hue Sync Box driver (#534)", function()
 			env.OnSystemEvent("<OnPIP/>")
 			assert.equal("Apple TV (device " .. new .. ") replaces a source set to Music: give it Music with Set Source "
 				.. "Sync Mode", fake.last_action(env))
-			assert.truthy(env.Properties["Source Sync Modes"]:find("Apple TV: Music (device gone)", 1, true),
-				env.Properties["Source Sync Modes"])
-			assert.truthy(env.Properties["Source Sync Modes"]:find("Apple TV: Video", 1, true), "not applied by itself")
+			-- #609 (SC10): the gone entry and its namesake are told apart.
+			assert.truthy(env.Properties["Source Sync Modes"]:find("Apple TV (device " .. src.apple
+				.. ", Living Room): Music (device gone)", 1, true), env.Properties["Source Sync Modes"])
+			assert.truthy(env.Properties["Source Sync Modes"]:find("Apple TV (device " .. new .. ", Living Room): Video", 1,
+				true), "not applied by itself")
+			c4.advance(1500)
+			assert.truthy(env.Properties["Status"]:find("sources: 1 offer waits", 1, true), env.Properties["Status"])
 			local list = fake.custom_select(env, "SourceList")
 			assert.equal(string.format("offer:%d:%d", src.apple, new), list[1].value)
 			action(env, "Set Source Sync Mode", { Source = list[1].value, Mode = "Automatic" })
 			assert.equal("Source Sync Mode of Apple TV: Music (from device " .. src.apple .. ", which it replaces)",
 				fake.last_action(env))
+			assert.is_nil(env.Properties["Status"]:find("offer waits", 1, true),
+				"an accepted offer leaves the Status tail at once: " .. env.Properties["Status"])
 			assert.equal("Apple TV: Music; PS5: Game (guessed from its driver); Radio: Music",
 				env.Properties["Source Sync Modes"])
+		end)
+	end)
+
+	-- #609 and #613 (docs/syncbox-restore-design.md 5.9, 6.2 "Coordinator"): the
+	-- driver's wiring of the stored modes' lifecycle (the reconcile at start
+	-- before the row and on the project's events, the Status tail's short forms,
+	-- the Source list's keep, decline and forget items), of the room session's
+	-- four events (HUE_SYNCBOX_ROOM from Director's commands, the Navigator's
+	-- press and programming) and of the wall device's ambient sensor (the
+	-- connection's OnBindingChanged, AMBIENT_LIGHT_LEVEL).
+	describe("the sources' lifecycle and the room session (#609, #613)", function()
+		-- The ROOM messages to the bridge, in order: { event, via, ambient }.
+		local function rooms(c4)
+			local out = {}
+			for _, m in ipairs(to_bridge(c4)) do
+				if m[1] == "HUE_SYNCBOX_ROOM" then out[#out + 1] = { m[2].event, m[2].via, m[2].ambient } end
+			end
+			return out
+		end
+
+		it("registers OnItemAdded and OnItemRemoved too, and reconciles the stored modes a second after each event",
+			function()
+			local registered = {}
+			local env, c4 = asleep(F.state.HSB2_behind_receiver, { debug = true, before_late = function(e, c)
+				e.C4SystemEvents = { OnPIP = 6, OnItemNameChanged = 13, OnItemAdded = 14, OnItemRemoved = 15 }
+				c.RegisterSystemEvent = function(_, id, device) registered[#registered + 1] = { id, device } end
+			end })
+			assert.same({ { 6, 0 }, { 13, 0 }, { 14, 0 }, { 15, 0 } }, registered)
+			c4.advance(5000)  -- the start's own second run (late init plus 5 s)
+			local from = #lines
+			env.OnSystemEvent("<OnItemAdded/>")
+			env.OnSystemEvent("<OnItemRemoved/>")
+			c4.advance(1500)
+			local n = 0
+			for i = from + 1, #lines do
+				if lines[i]:find("source modes: ", 1, true) then n = n + 1 end
+			end
+			assert.equal(1, n, "one reconcile for the burst, its one log line (3.5)")
+		end)
+
+		-- PAIRED with the stored modes `modes`.
+		local function paired_with(modes)
+			local persist = { syncbox_source_modes = modes }
+			for k, v in pairs(PAIRED) do persist[k] = v end
+			return persist
+		end
+
+		it("holds a stored mode whose id names another device at start, says so in Status, and keeps it on a click",
+			function()
+			local env, c4 = asleep(F.state.HSB2_behind_receiver, { before_late = function()
+				add_sources()
+			end, persist = paired_with({ ["4001"] = { mode = "game", name = "Game Console",
+				file = "game_console_ip.c4z", kind = "dvd", at = 1 } }) })
+			connect_receiver(c4, { apple = 4001, ps5 = 4011, radio = 4021 })
+			env.OnSystemEvent("<OnPIP/>")
+			c4.advance(1500)
+			assert.truthy(env.Properties["Source Sync Modes"]:find("the Game stored for Game Console is held", 1, true),
+				env.Properties["Source Sync Modes"])
+			assert.truthy(env.Properties["Status"]:find("sources: 1 mode held", 1, true), env.Properties["Status"])
+			local list = fake.custom_select(env, "SourceList")
+			local keep
+			for _, item in ipairs(list) do
+				if item.value == "keep:4001" then keep = item end
+			end
+			assert.truthy(keep, "the held entry's keep item")
+			assert.equal("Held: Apple TV has Game stored for Game Console: keep it", keep.text)
+			action(env, "Set Source Sync Mode", { Source = "keep:4001", Mode = "Automatic" })
+			assert.equal("Source Sync Mode of Apple TV: Game (kept for this device)", fake.last_action(env))
+			assert.is_nil(env.Properties["Status"]:find("mode held", 1, true), env.Properties["Status"])
+		end)
+
+		it("declines an offer until the next start, and forgets the gone sources on a click", function()
+			local env, c4 = asleep(F.state.HSB2_behind_receiver, { persist = paired_with({
+				["4999"] = { mode = "music", name = "Old Player", file = "old_player.c4z", kind = "dvd", at = 1 } }) })
+			local src = add_sources()
+			local receiver = connect_receiver(c4, src)
+			env.ReceivedFromProxy(5001, "BINDING_CHANGE_ACTION", { BINDING_ID = "1000", IS_BOUND = "True" })
+			action(env, "Set Source Sync Mode", { Source = "source:" .. src.apple, Mode = "Music" })
+			fake.delete_device(4001)
+			local new = fake.add_device(4301, { name = "Apple TV", driver = "apple_tv_ip.c4z", proxy = "dvd" })
+			c4:Bind(new, 2000, receiver, 1000, "HDMI")
+			env.OnSystemEvent("<OnPIP/>")
+			c4.advance(1500)
+			assert.truthy(env.Properties["Status"]:find("sources: 1 offer waits", 1, true), env.Properties["Status"])
+			local values = {}
+			for _, item in ipairs(fake.custom_select(env, "SourceList")) do values[item.value] = item.text end
+			assert.truthy(values["decline:" .. src.apple], "the offer's decline item")
+			assert.truthy(values["forget:gone"], "Forget gone sources")
+			action(env, "Set Source Sync Mode", { Source = "decline:" .. src.apple, Mode = "Automatic" })
+			assert.equal("Source Sync Modes: offer for Apple TV declined until the next start", fake.last_action(env))
+			assert.is_nil(env.Properties["Status"]:find("offer waits", 1, true), env.Properties["Status"])
+			action(env, "Set Source Sync Mode", { Source = "forget:gone", Mode = "Automatic" })
+			assert.truthy(fake.last_action(env):find("^Source Sync Modes: forgot %d source"), fake.last_action(env))
+			assert.is_nil(c4.persist.syncbox_source_modes["4999"], "the gone entry forgotten")
+		end)
+
+		it("tells the bridge room_off and room_on from Director's OFF and ON in line, once each, with the STATE", function()
+			local env, c4 = asleep(nil, { bind = true })
+			c4.sent = {}
+			env.ReceivedFromProxy(5001, "OFF", {})
+			c4.advance(3000)
+			env.ReceivedFromProxy(5001, "ON", {})
+			env.ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1000", OUTPUT = "4000", VIDEO = "True" })
+			c4.advance(3000)
+			local said = rooms(c4)
+			assert.same({ "room_off", "director" }, { said[1][1], said[1][2] })
+			assert.same({ "room_on", "director" }, { said[2][1], said[2][2] })
+			assert.equal(2, #said, "the SET_INPUT of the same power-on is not a second room_on")
+			local states = {}
+			for _, m in ipairs(to_bridge(c4)) do
+				if m[1] == "HUE_SYNCBOX_STATE" or m[1] == "HUE_SYNCBOX_HELLO" then states[#states + 1] = m[2].room end
+			end
+			assert.truthy(#states > 0, "the room's view went out after the signals")
+			assert.equal("on", states[#states])
+		end)
+
+		it("tells the bridge user_enable and user_disable from the Navigator's press and from programming", function()
+			local env, c4 = paired(nil, { bind = true })
+			c4.advance(2000)
+			c4.sent = {}
+			env.ReceivedFromProxy(5002, "SELECT", { ["Device ID"] = "7", Menu = "watch" })
+			c4.advance(3000)
+			env.ExecuteCommand("Start Sync", {})
+			c4.advance(3000)
+			local said = rooms(c4)
+			assert.same({ { "user_disable", "navigator" }, { "user_enable", "programming" } },
+				{ { said[1][1], said[1][2] }, { said[2][1], said[2][2] } })
+		end)
+
+		it("routes AMBIENT_LIGHT_LEVEL to the ambient module once the connection is bound, and sends its verdict",
+			function()
+			local env, c4 = asleep(nil, { bind = true })
+			local wall = fake.add_device(5101, { name = "Wall Dimmer", driver = "keypad_dimmer.c4z", proxy = false })
+			env.ExecuteCommand("AMBIENT_LIGHT_LEVEL", { GROUP = tostring(wall), LEVEL = "200", TARGET = "1" })
+			assert.is_nil(env.Properties["Status"]:find("ambient sensor", 1, true), "unbound: says nothing")
+			-- Composer's Connections: Director binds and calls OnBindingChanged
+			-- (the fake delivers it only between two loaded drivers).
+			c4:Bind(wall, 400, BOX_DEVICE, 6000, "AMBIENT_LEVEL")
+			env.OnBindingChanged(6000, "AMBIENT_LEVEL", true, wall, 400)
+			assert.same({ device = wall, binding = 400 }, c4.persist.syncbox_ambient_source,
+				"the source's output, for the re-bind")
+			assert.truthy(env.Properties["Status"]:find("ambient sensor: no recent reading", 1, true),
+				env.Properties["Status"])
+			c4.advance(6000)
+			env.ExecuteCommand("AMBIENT_LIGHT_LEVEL", { GROUP = tostring(wall), LEVEL = "200", TARGET = "1" })
+			c4.advance(1000)
+			assert.is_nil(env.Properties["Status"]:find("ambient sensor", 1, true), env.Properties["Status"])
+			c4.sent = {}
+			env.ReceivedFromProxy(5001, "OFF", {})
+			c4.advance(1000)
+			local said = rooms(c4)
+			assert.same({ "room_off", "director", "bright" }, said[1])
 		end)
 	end)
 
@@ -2015,7 +2178,8 @@ describe("Hue Sync Box driver (#534)", function()
 			sent = to_bridge(c4)
 			assert.equal(1, #sent)
 			assert.same({ "HUE_SYNCBOX_HELLO", { device_id = tostring(BOX_DEVICE), box_id = F.BOX_ID,
-				bridge_id = F.BRIDGE_ID, area_id = F.AREA.tv, syncing = "true", keeping = "false" } }, sent[1])
+				bridge_id = F.BRIDGE_ID, area_id = F.AREA.tv, syncing = "true", keeping = "false", room = "unknown",
+				sessions = "true" } }, sent[1])
 		end)
 
 		it("keeps working when unbound from the bridge (EC C20)", function()
