@@ -2843,7 +2843,11 @@ function entertainment:plan_input(id, area, restore, s, after)
 			sync_scope[member] = true
 		end
 		local cap = self.pre[rid]
-		if cap and cap.session == id and cap.streamed and not (self:held_active(rid, id) or self:kept_elsewhere(rid, id)) then
+		-- RC104: a lamp another area's open session also holds is not returned
+		-- here; release_session hands its capture to that session, which
+		-- returns it once, when it ends.
+		if cap and cap.session == id and cap.streamed
+			and not (self:held_active(rid, id) or self:kept_elsewhere(rid, id) or self:heir(rid, id)) then
 			if self:is_streaming(rid) then
 				streaming = streaming + 1
 			else

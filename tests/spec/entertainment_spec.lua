@@ -3019,6 +3019,31 @@ describe("bridge.entertainment", function()
 				assert.is_nil(e:pre_sync(R.floor))
 			end)
 
+			it("returns a shared lamp once when the other session never streams it (RC104, idle heir)", function()
+				local OFFICE = E.area_rids.office
+				managed[OFFICE] = true
+				local function office(kind)
+					return e:session_event(OFFICE, kind, { at = at(0), via = "director", seq = 1 })
+				end
+				assert.is_true(trigger("room_on", 0, "director"))
+				assert.is_true(office("room_on"))
+				start_tv()
+				fire()
+				clock = clock + 60
+				stop_tv()
+				trigger("room_off", 0, "director")
+				fire()
+				assert.same({}, puts_of("floor"), "the Office's open session holds it: not returned here")
+				assert.equal(4, #puts)
+				local cap = e:pre_sync(R.floor)
+				assert.equal(OFFICE, cap and cap.session, "the capture passed to the Office")
+				clock = clock + 60
+				office("room_off")
+				fire()
+				assert.equal(1, #puts_of("floor"), "returned once, at the Office's return")
+				assert.is_nil(e:pre_sync(R.floor))
+			end)
+
 			it("drops nothing on a STATE: the box's room view off before or after the room_off changes nothing", function()
 				film(1)
 				rooms[TV] = "off"
