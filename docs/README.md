@@ -219,6 +219,13 @@ where the code later moved on.
   the driver sets brightness 200 and the highest intensity in video, game
   and music once, and leaves them to the Hue app, the box and Control4
   programming until the room has been off and turns on again.
+- [`syncbox-restore-design.md`](syncbox-restore-design.md) (contract, #613
+  and #609): after a sync ends, the bridge brings back the scene that was on
+  (a lamp's, a room's or a zone's, a dynamic or time-based one, and a
+  Control4 Advanced Lighting scene's Hue lamps), puts an off lamp back off
+  in a bright room or on warm white in a dim one, and fades; and the sync
+  box driver's Source Sync Modes through a source deleted, replaced,
+  renamed, moved or restored from a backup.
 - [`syncbox-probes.md`](syncbox-probes.md) (runbook, #557): the house
   probes P8 to P12 for stage 3 (room variables, Director's commands in each
   wiring, room lifecycle), with their chunks under `tools/probes/`.
