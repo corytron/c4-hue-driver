@@ -17,6 +17,61 @@ local ATTIC_ITEM = '{"id":"' .. ATTIC_RID .. '","id_v1":"/scenes/AtTiC0000000Dus
 
 local T0 = 1761000000
 
+-- #613: bridge/session.lua (docs/syncbox-restore-design.md 5.13) gives the
+-- scene trail the "#613" specs below read. While it is not in the checkout,
+-- or with SCENES_SESSION_STUB=1 in the environment, they run against this
+-- stub of trail_new, written from 5.13's interface: trail:open(rec),
+-- trail:close(scene_rid, to_s), trail:as_of(t_s) (the record with `from` at
+-- or before t and `to` nil or after it; the latest such), trail:prune(now_s)
+-- (at most TRAIL_MAX records). The real module is used when it is there.
+local SESSION_FILE = "src/hue_bridge/bridge/session.lua"
+local function session_in_checkout()
+	local f = io.open(SESSION_FILE, "r")
+	if f then
+		f:close()
+		return true
+	end
+	return false
+end
+local SESSION_STUB = os.getenv("SCENES_SESSION_STUB") == "1" or not session_in_checkout()
+
+local function session_stub()
+	local M = { TRAIL_MAX = 4 }
+	function M.trail_new()
+		local trail = { recs = {} }
+		function trail.open(self, rec)
+			local copy = {}
+			for k, v in pairs(rec) do copy[k] = v end
+			self.recs[#self.recs + 1] = copy
+		end
+		function trail.close(self, scene, to)
+			for i = #self.recs, 1, -1 do
+				local r = self.recs[i]
+				if r.scene == scene and r.to == nil then
+					r.to = to
+					return
+				end
+			end
+		end
+		function trail.as_of(self, at)
+			local best
+			for _, r in ipairs(self.recs) do
+				if r.from <= at and (r.to == nil or r.to > at) and (best == nil or r.from >= best.from) then
+					best = r
+				end
+			end
+			return best
+		end
+		function trail.prune(self)
+			while #self.recs > M.TRAIL_MAX do
+				table.remove(self.recs, 1)
+			end
+		end
+		return trail
+	end
+	return M
+end
+
 -- GET /grouped_light bodies: the default answer knows no group's on/off or
 -- level (so resyncs send no HUE_SCENE_GROUP); grouped_lights({ living_room =
 -- true }) lists the named groups' grouped_lights with on.on and
@@ -4109,6 +4164,688 @@ describe("bridge.scenes", function()
 			assert.same({}, dims)
 			assert.same({}, sets)
 			assert.same({}, offs)
+		end)
+	end)
+
+	-- #613 (docs/syncbox-restore-design.md 2.3 to 2.5, 5.4, 6.2 D): the scene
+	-- before a room's sync session, the trail it is read from, and the
+	-- restore's recall. The fixture: Nightlight static over the Downstairs
+	-- zone (Living Room Lamp, Garage White) at every resync; Relax and
+	-- Savanna sunset over the Living Room (Living Room Lamp, Hallway
+	-- Ambiance); Kitchen Strip in no group.
+	describe("#613: the scene before a sync", function()
+		local LIVING, HALLWAY, GARAGE, KITCHEN = F.rids.living, F.rids.hallway, F.rids.garage, F.rids.kitchen
+		local RELAX, SAVANNA, NIGHTLIGHT, BRIGHT = F.scene_rids.relax, F.scene_rids.savanna, F.scene_rids.nightlight,
+			F.scene_rids.bright
+		local HOME_SCENE = "5e4d3c2b-0000-4000-8000-0000000000e1"
+		local PRIVATE_SCENE = "5e4d3c2b-0000-4000-8000-0000000000e2"
+		local PART_SCENE = "5e4d3c2b-0000-4000-8000-0000000000e3"
+		local WIDE_SCENE = "5e4d3c2b-0000-4000-8000-0000000000e4"
+		local OFF_SCENE = "5e4d3c2b-0000-4000-8000-0000000000e5"
+		local PRIVATE_GROUP = "7d6c5b4a-0000-4000-8000-0000000000p1"
+		local NOT_FOUND = '{"errors":[{"description":"resource not found"}],"data":[]}'
+		local session_mod, activated, answers
+
+		before_each(function()
+			if SESSION_STUB then
+				package.preload["bridge.session"] = session_stub
+			end
+			package.loaded["bridge.session"] = nil
+			package.loaded["bridge.scenes"] = nil
+			scenes = require("bridge.scenes")
+			session_mod = require("bridge.session")
+			activated, answers = {}, {}
+			-- The rooms' lamps come through their devices (group_lamps).
+			L:absorb({ light = decode_data(F.light), device = decode_data(F.device) })
+			S = new_scenes({ scene_activated = function(rid, group_rid, smart)
+				activated[#activated + 1] = { rid = rid, group_rid = group_rid, smart = smart }
+			end })
+		end)
+
+		after_each(function()
+			package.preload["bridge.session"] = nil
+			package.loaded["bridge.session"] = nil
+			package.loaded["bridge.scenes"] = nil
+		end)
+
+		local function at(t)
+			now = t
+		end
+
+		-- An update container of one scene status item.
+		local function scene_status(rid, active)
+			return { type = "update", data = { { id = rid, type = "scene", status = { active = active } } } }
+		end
+
+		local function added(item)
+			return { type = "add", data = { item } }
+		end
+
+		-- A whole scene item of group `group_rid` (rtype) listing `lamps`, each
+		-- on at 40 % (or off with `off`), with status `active` (default static).
+		local function fake_scene(rid, name, group_rid, rtype, lamps, opts)
+			opts = opts or {}
+			local actions = {}
+			for i, lamp in ipairs(lamps) do
+				actions[i] = { target = { rid = lamp, rtype = "light" },
+					action = opts.off and { on = { on = false } } or { on = { on = true }, dimming = { brightness = 40 } } }
+			end
+			return { id = rid, type = "scene", metadata = { name = name }, group = { rid = group_rid, rtype = rtype },
+				status = { active = opts.active or "static" }, actions = actions, auto_dynamic = false }
+		end
+
+		-- The scene fixture's GET body with some items changed (rid → function).
+		local function scene_body_with(changes)
+			local doc = json.decode(F.scene)
+			for _, item in ipairs(doc.data) do
+				if changes[item.id] then
+					changes[item.id](item)
+				end
+			end
+			return json.encode(doc)
+		end
+
+		local function scenes_of(facts)
+			local out = {}
+			for lamp, fact in pairs(facts) do
+				out[lamp] = fact.scene
+			end
+			return out
+		end
+
+		-- lamp → the scene of its fact, as of `t`.
+		local function winners(lamps, t, busy, overlay, view_at)
+			return scenes_of((S:before_capture(lamps, t, busy, overlay, view_at)))
+		end
+
+		local function has(list, text)
+			for _, item in ipairs(list) do
+				if item == text then return true end
+			end
+			return false
+		end
+
+		local function answered(outcome, text)
+			answers[#answers + 1] = { outcome = outcome, text = text }
+		end
+
+		describe("the trail", function()
+			it("seeds the scenes active at a full resync from 0: a moment before the resync finds them", function()
+				resync()
+				assert.same({ [LIVING] = NIGHTLIGHT, [GARAGE] = NIGHTLIGHT },
+					winners({ LIVING, GARAGE, HALLWAY, KITCHEN }, T0 - 3600))
+				local facts = S:before_capture({ LIVING, GARAGE }, T0 - 3600)
+				assert.equal(facts[LIVING], facts[GARAGE], "one fact per scene, shared by its lamps")
+				assert.is_number(facts[LIVING].seq)
+				assert.same({ scene = NIGHTLIGHT, smart = false, name = "Nightlight", action = "static",
+					group_rid = F.group_rids.downstairs, group_type = "zone", level_design = 0,
+					targets = { LIVING, GARAGE }, seq = facts[LIVING].seq }, facts[LIVING])
+			end)
+
+			it("opens a record at a status item: not as of a moment before it, as of the moment and after", function()
+				resync()
+				at(T0 + 100)
+				S:on_container(container(F.events.scene_recalled))
+				assert.same({}, winners({ HALLWAY }, T0 + 99))
+				assert.same({ [HALLWAY] = RELAX }, winners({ HALLWAY }, T0 + 100))
+				assert.same({ [HALLWAY] = RELAX }, winners({ HALLWAY }, T0 + 500))
+			end)
+
+			it("closes the record when the scene goes inactive or is deleted", function()
+				resync()
+				at(T0 + 100)
+				S:on_container(container(F.events.scene_recalled))
+				at(T0 + 200)
+				S:on_container(container(F.events.scene_inactive))
+				assert.same({ [HALLWAY] = RELAX }, winners({ HALLWAY }, T0 + 199))
+				assert.same({}, winners({ HALLWAY }, T0 + 200))
+				at(T0 + 300)
+				S:on_container(scene_status(RELAX, "static"))
+				at(T0 + 400)
+				S:on_container(container(F.events.scene_deleted))
+				local trail = S.lanes[F.group_rids.living_room].plain.trail
+				assert.equal(RELAX, trail:as_of(T0 + 399).scene)
+				assert.is_nil(trail:as_of(T0 + 400))
+				local facts, notes = S:before_capture({ HALLWAY }, T0 + 399)
+				assert.same({}, facts, "a scene deleted since is no fact: it could not come back")
+				assert.is_true(has(notes, "skipped: a scene deleted since"))
+			end)
+
+			it("opens a record when this module sends a recall, before the catalogue hears it (2.3 step 3)", function()
+				resync()
+				at(T0 + 50)
+				assert.is_true(S:recall_by_rid(RELAX, { action = "static" }, answered))
+				assert.equal("inactive", S:scene(RELAX).active, "no answer yet")
+				assert.same({ [LIVING] = RELAX, [HALLWAY] = RELAX, [GARAGE] = NIGHTLIGHT },
+					winners({ LIVING, HALLWAY, GARAGE }, T0 + 51), "it wins over the scene active before it")
+				assert.same({ [LIVING] = NIGHTLIGHT, [GARAGE] = NIGHTLIGHT }, winners({ LIVING, HALLWAY, GARAGE }, T0 + 49))
+			end)
+
+			it("stamps a device's recall too", function()
+				add_relax()
+				at(T0 + 50)
+				assert.is_true(S:recall({ rid = RELAX }))
+				assert.same({ [HALLWAY] = RELAX }, winners({ HALLWAY }, T0 + 50))
+			end)
+
+			it("closes a failed recall's record and opens the one before it again", function()
+				resync()
+				at(T0 + 50)
+				S:recall_by_rid(BRIGHT, { action = "static" }, answered)
+				assert.same({ [GARAGE] = BRIGHT }, winners({ GARAGE }, T0 + 51))
+				at(T0 + 52)
+				c4.last_transfer():respond(404, NOT_FOUND)
+				assert.same({ outcome = "failed", text = "HTTP 404 (scene gone?)" }, answers[1])
+				assert.same({ [GARAGE] = NIGHTLIGHT }, winners({ GARAGE }, T0 + 60))
+				assert.equal("inactive", S:scene(BRIGHT).active)
+			end)
+
+			it("closes the record when Control4 turns the scene off", function()
+				add_relax()
+				at(T0 + 10)
+				S:on_container(container(F.events.scene_recalled))
+				at(T0 + 50)
+				S:off({ rid = RELAX })
+				assert.same({ [HALLWAY] = RELAX }, winners({ HALLWAY }, T0 + 49))
+				assert.same({}, winners({ HALLWAY }, T0 + 50))
+			end)
+
+			it("keeps at most TRAIL_MAX records per group", function()
+				resync()  -- Nightlight's record from 0
+				local max = session_mod.TRAIL_MAX or 4
+				local order = { BRIGHT, NIGHTLIGHT }
+				for i = 1, max + 1 do
+					at(T0 + 10 * i)
+					S:on_container(scene_status(order[(i - 1) % 2 + 1], "static"))
+				end
+				assert.same({}, winners({ GARAGE }, T0 - 1), "the seed fell out")
+				assert.same({ [GARAGE] = order[max % 2 + 1] }, winners({ GARAGE }, T0 + 10 * (max + 1)))
+				assert.same({ [GARAGE] = order[(max - 1) % 2 + 1] }, winners({ GARAGE }, T0 + 10 * max))
+			end)
+		end)
+
+		describe("before_capture", function()
+			it("gives a room scene's lamps its fact, and the later of two active scenes a shared lamp (RC1, RC3, RC4)",
+				function()
+				resync()
+				at(T0 + 10)
+				S:on_container(container(F.events.scene_recalled))
+				local facts = S:before_capture({ LIVING, HALLWAY, GARAGE }, T0 + 20)
+				assert.equal(RELAX, facts[LIVING].scene, "Relax came after Nightlight")
+				assert.equal(RELAX, facts[HALLWAY].scene)
+				assert.equal(NIGHTLIGHT, facts[GARAGE].scene)
+				assert.is_true(facts[LIVING].seq > facts[GARAGE].seq)
+				assert.same({ scene = RELAX, smart = false, name = "Relax", action = "static",
+					group_rid = F.group_rids.living_room, group_type = "room", level_design = 57,
+					targets = { LIVING, HALLWAY }, seq = facts[LIVING].seq }, facts[LIVING])
+			end)
+
+			it("keeps the status as the action: dynamic_palette for a palette that played (RC7)", function()
+				resync()
+				at(T0 + 10)
+				S:on_container(container(F.events.scene_dynamic))
+				local fact = S:before_capture({ HALLWAY }, T0 + 20)[HALLWAY]
+				assert.equal(SAVANNA, fact.scene)
+				assert.equal("dynamic_palette", fact.action)
+				assert.equal(80, fact.level_design)
+			end)
+
+			it("covers only the lamps the scene's group holds: a zone of one lamp (RC2)", function()
+				resync()
+				local zone = { type = "update", data = { { id = F.group_rids.downstairs, type = "zone",
+					children = { { rid = GARAGE, rtype = "light" } } } } }
+				L:on_container(zone)
+				S:on_container(zone)
+				assert.same({ [GARAGE] = NIGHTLIGHT }, winners({ LIVING, GARAGE }, T0 + 5))
+			end)
+
+			it("orders the scenes active at a resync by their last_recall, the later first (RC4)", function()
+				local function relax_at(last_recall)
+					return scene_body_with({ [RELAX] = function(item)
+						item.status = { active = "static", last_recall = last_recall }
+					end })
+				end
+				resync({ body = relax_at("2026-10-21T21:00:00.000Z") })  -- after Nightlight's 20:21
+				assert.same({ [LIVING] = RELAX }, winners({ LIVING }, T0))
+				S = new_scenes()
+				resync({ body = relax_at("2026-10-21T19:00:00.000Z") })
+				assert.same({ [LIVING] = NIGHTLIGHT }, winners({ LIVING }, T0))
+			end)
+
+			it("lets a time-based scene beat the slot scene it plays (RC4, RC8)", function()
+				resync({ smart = F.smart_scenes })
+				at(T0 + 10)
+				S:on_container(container(F.events.smart_activated))
+				S:on_container(container(F.events.smart_slot_scene))
+				local smart = F.smart_scene_rids.living
+				local facts = S:before_capture({ LIVING, HALLWAY }, T0 + 20)
+				assert.equal(smart, facts[HALLWAY].scene, "not Savanna sunset, the slot it plays")
+				assert.equal(smart, facts[LIVING].scene, "and over Nightlight, activated before it")
+				assert.same({ scene = smart, smart = true, name = "Golden hours", action = "activate",
+					group_rid = F.group_rids.living_room, group_type = "room", seq = facts[LIVING].seq }, facts[LIVING])
+			end)
+
+			it("counts a time-based scene active at a resync as the oldest; a tie goes to the narrower group (RC4)", function()
+				local smart_doc = json.decode(F.smart_scenes)
+				for _, item in ipairs(smart_doc.data) do
+					if item.id == F.smart_scene_rids.living or item.id == F.smart_scene_rids.golden then
+						item.state = "active"
+					elseif item.id == F.smart_scene_rids.natural then
+						item.state = "active"
+						item.group = { rid = F.group_rids.garage, rtype = "room" }  -- one lamp
+					end
+				end
+				resync({ smart = json.encode(smart_doc), body = scene_body_with({ [SAVANNA] = function(item)
+					item.status = { active = "static" }
+				end }) })
+				local facts = S:before_capture({ LIVING, HALLWAY, GARAGE }, T0)
+				assert.equal(F.smart_scene_rids.living, facts[HALLWAY].scene, "the schedule over its slot, Savanna sunset")
+				assert.equal(0, facts[HALLWAY].seq, "no order known")
+				assert.equal(NIGHTLIGHT, facts[LIVING].scene, "an ordinary scene's order beats an unknown one")
+				-- Natural light 6 plays Nightlight, which it beats; against Golden hours, both 0,
+				-- the Garage's one lamp is narrower than Downstairs' two.
+				assert.equal(F.smart_scene_rids.natural, facts[GARAGE].scene)
+			end)
+
+			it("leaves every lamp without a fact while a whole-home scene is active (RC9)", function()
+				resync()
+				at(T0 + 10)
+				S:on_container(added(fake_scene(HOME_SCENE, "Everything", F.group_rids.home, "bridge_home", { LIVING, GARAGE })))
+				local facts, notes = S:before_capture({ LIVING, GARAGE, HALLWAY }, T0 + 20)
+				assert.same({}, facts)
+				assert.same({ "skipped: whole-home scene Everything" }, notes)
+				assert.same({ [LIVING] = NIGHTLIGHT, [GARAGE] = NIGHTLIGHT }, winners({ LIVING, GARAGE, HALLWAY }, T0 + 5),
+					"before it started")
+			end)
+
+			it("leaves the lamps a scene of an uncached or other group lists without a fact (RC10)", function()
+				resync()
+				at(T0 + 10)
+				S:on_container(added(fake_scene(PRIVATE_SCENE, "Private", PRIVATE_GROUP, "private_group", { LIVING })))
+				local facts, notes = S:before_capture({ LIVING, GARAGE }, T0 + 20)
+				assert.same({ [GARAGE] = NIGHTLIGHT }, scenes_of(facts))
+				assert.same({ "skipped: Private is not a scene of a Hue room or zone" }, notes)
+			end)
+
+			it("does not cover a lamp the scene's targets leave out (RC11); a cut list is unknown (RC88)", function()
+				resync()
+				at(T0 + 10)
+				S:on_container(added(fake_scene(PART_SCENE, "Reading", F.group_rids.living_room, "room", { LIVING })))
+				assert.same({ [LIVING] = PART_SCENE }, winners({ LIVING, HALLWAY }, T0 + 20))
+				local many = { LIVING, HALLWAY }
+				for n = 3, 49 do
+					many[n] = string.format("1b000000-0000-4000-8000-%012d", n)
+				end
+				at(T0 + 30)
+				S:on_container(added(fake_scene(WIDE_SCENE, "Everyone", F.group_rids.living_room, "room", many)))
+				local facts = S:before_capture({ LIVING, HALLWAY }, T0 + 40, nil, nil, function()
+					return { on = true, brightness = 50 }
+				end)
+				assert.same({ [LIVING] = WIDE_SCENE, [HALLWAY] = WIDE_SCENE }, scenes_of(facts))
+				assert.is_nil(facts[HALLWAY].targets, "cut: unknown, so the group decides")
+				assert.is_nil(facts[HALLWAY].level_now)
+			end)
+
+			it("leaves out a recall made after t_cap: the scene before it is the fact (RC12)", function()
+				resync()
+				at(T0 + 100)
+				S:on_container(container(F.events.scene_recalled))  -- a Watch scene a second after the first signal
+				assert.same({ [LIVING] = NIGHTLIGHT }, winners({ LIVING, HALLWAY }, T0 + 97))
+			end)
+
+			it("drops a candidate with a busy lamp at a Navigator's press, never at a room_on (RC13)", function()
+				resync()
+				at(T0 + 10)
+				S:on_container(container(F.events.scene_recalled))
+				local function busy(rid)
+					return rid == HALLWAY
+				end
+				local facts, notes = S:before_capture({ LIVING, HALLWAY }, T0 + 20, busy, true)
+				assert.same({ [LIVING] = NIGHTLIGHT }, scenes_of(facts))
+				assert.same({ "dropped: a command is on its way to a lamp of Relax" }, notes)
+				assert.same({ [LIVING] = RELAX, [HALLWAY] = RELAX }, winners({ LIVING, HALLWAY }, T0 + 20, busy, false))
+				assert.same({ [LIVING] = RELAX, [HALLWAY] = RELAX }, winners({ LIVING, HALLWAY }, T0 + 20, busy))
+			end)
+
+			it("reads nothing before the catalogue's first full GET (RC14)", function()
+				local facts, notes = S:before_capture({ LIVING }, T0)
+				assert.same({}, facts)
+				assert.same({ "skipped: the scene catalogue has not synced" }, notes)
+				resync()
+				assert.same({}, (S:before_capture({}, T0)), "no lamp asked")
+			end)
+
+			it("takes no time-based scene while their states are not current (RC15)", function()
+				resync({ smart = F.smart_scenes })
+				at(T0 + 10)
+				S:on_container(container(F.events.smart_activated))
+				S:on_container(container(F.events.smart_slot_scene))
+				at(T0 + 20)
+				resync({ smart_code = 503, body = scene_body_with({ [SAVANNA] = function(item)
+					item.status = { active = "static" }
+				end }) })
+				local facts, notes = S:before_capture({ HALLWAY }, T0 + 30)
+				assert.equal(SAVANNA, facts[HALLWAY].scene, "the slot scene, an ordinary one, is left")
+				assert.is_true(has(notes, "skipped: time-based scenes, their states are not current"))
+			end)
+
+			it("takes level_now from the lamps' views as of t_cap, not the group's level nor the present view (RC6, RC16)",
+				function()
+				resync({ grouped = grouped_lights({ living_room = true }) })  -- the group at 50
+				at(T0 + 10)
+				S:on_container(container(F.events.scene_recalled))           -- the group at 56.69
+				local function view_at(rid, t)
+					if t < T0 + 50 then
+						return ({ [LIVING] = { on = true, brightness = 30 }, [HALLWAY] = { on = true, brightness = 50 } })[rid]
+					end
+					return ({ [LIVING] = { on = true, brightness = 90 }, [HALLWAY] = { on = false, brightness = 10 } })[rid]
+				end
+				local fact = S:before_capture({ LIVING }, T0 + 20, nil, nil, view_at)[LIVING]
+				assert.equal(40, fact.level_now)
+				assert.equal(57, fact.level_design)
+				assert.equal(90, S:before_capture({ LIVING }, T0 + 60, nil, nil, view_at)[LIVING].level_now,
+					"a lamp that is off does not count")
+				assert.is_nil(S:before_capture({ LIVING }, T0 + 20)[LIVING].level_now, "no view_at: unknown")
+				assert.is_nil(S:before_capture({ LIVING }, T0 + 20, nil, nil, function()
+					return { on = false, brightness = 70 }
+				end)[LIVING].level_now, "none of its lamps on")
+			end)
+
+			it("takes an all-off look like any other scene (RC17)", function()
+				resync()
+				at(T0 + 10)
+				S:on_container(added(fake_scene(OFF_SCENE, "Goodnight", F.group_rids.living_room, "room", { LIVING, HALLWAY },
+					{ off = true })))
+				local fact = S:before_capture({ HALLWAY }, T0 + 20)[HALLWAY]
+				assert.equal(OFF_SCENE, fact.scene)
+				assert.is_nil(fact.level_design)
+			end)
+
+			it("sends nothing and asks for nothing", function()
+				resync()
+				c4.sent = {}
+				local transfers = #c4.transfers
+				S:before_capture({ LIVING, HALLWAY, GARAGE }, T0, function() return true end, true)
+				assert.same({}, c4.sent)
+				assert.equal(transfers, #c4.transfers)
+			end)
+		end)
+
+		describe("scene_now", function()
+			it("describes an ordinary scene as the planner judges it", function()
+				resync()
+				local memo = {}
+				local s = S:scene_now(RELAX, memo)
+				assert.same({ exists = true, smart = false, name = "Relax", group_rid = F.group_rids.living_room,
+					group_type = "room", group_name = "Living Room",
+					scope = { set = { [LIVING] = true, [HALLWAY] = true }, n = 2, all = false,
+					complete = true }, targets = { LIVING, HALLWAY }, level_design = 57 }, s)
+				assert.equal(S:group_lamps(F.group_rids.living_room, memo), s.scope, "group_lamps' table, memoised")
+			end)
+
+			it("describes a time-based scene: no targets and no level", function()
+				resync()
+				local s = S:scene_now(F.smart_scene_rid)
+				assert.is_true(s.smart)
+				assert.equal("Golden hours", s.name)
+				assert.equal("zone", s.group_type)
+				assert.equal(2, s.scope.n)
+				assert.is_nil(s.targets)
+				assert.is_nil(s.level_design)
+			end)
+
+			it("reads a cut list as unknown and a group that is not cached as incomplete", function()
+				resync()
+				local many = {}
+				for n = 1, 49 do
+					many[n] = string.format("1b000000-0000-4000-8000-%012d", n)
+				end
+				S:on_container(added(fake_scene(WIDE_SCENE, "Everyone", F.group_rids.living_room, "room", many)))
+				assert.is_nil(S:scene_now(WIDE_SCENE).targets)
+				S:on_container(added(fake_scene(PRIVATE_SCENE, "Private", PRIVATE_GROUP, "private_group", { LIVING })))
+				local s = S:scene_now(PRIVATE_SCENE)
+				assert.is_nil(s.group_type)
+				assert.is_false(s.scope.complete)
+				assert.same({ LIVING }, s.targets)
+			end)
+
+			it("is nil for a scene in neither catalogue", function()
+				resync()
+				assert.is_nil(S:scene_now(HOME_SCENE))
+				assert.is_nil(S:scene_now(nil))
+			end)
+		end)
+
+		describe("dynamic_over", function()
+			it("is true for the lamps of a scene playing its palette, false outside its group", function()
+				resync()
+				assert.is_false(S:dynamic_over(LIVING), "Nightlight is static")
+				S:on_container(container(F.events.scene_dynamic))
+				assert.is_true(S:dynamic_over(LIVING))
+				assert.is_true(S:dynamic_over(HALLWAY))
+				assert.is_false(S:dynamic_over(GARAGE))
+				assert.is_false(S:dynamic_over(KITCHEN))
+			end)
+
+			it("is true for the lamps of a running time-based scene while its states are current", function()
+				resync({ smart = F.smart_scenes })
+				assert.is_false(S:dynamic_over(HALLWAY))
+				S:on_container(container(F.events.smart_activated))
+				assert.is_true(S:dynamic_over(HALLWAY))
+				assert.is_false(S:dynamic_over(GARAGE))
+				resync({ smart = F.smart_scenes, smart_code = 503 })
+				assert.is_false(S:dynamic_over(HALLWAY), "its state is not current")
+			end)
+
+			it("is false for no lamp", function()
+				resync()
+				S:on_container(container(F.events.scene_dynamic))
+				assert.is_false(S:dynamic_over(nil))
+				assert.is_false(S:dynamic_over(""))
+				assert.is_false(S:dynamic_over(5))
+			end)
+		end)
+
+		describe("recall_by_rid", function()
+			it("recalls an unregistered scene and answers ok", function()
+				resync()
+				c4.sent = {}
+				local n = #c4.transfers
+				assert.is_true(S:recall_by_rid(RELAX, { action = "static", duration = 10000 }, answered))
+				assert.equal(n + 1, #c4.transfers)
+				local put = c4.last_transfer()
+				assert.equal("PUT", put.method)
+				assert.equal("https://192.0.2.10/clip/v2/resource/scene/" .. RELAX, put.url)
+				assert.same({ recall = { action = "static", duration = 10000 } }, json.decode(put.data))
+				assert.same({}, answers, "nothing until the PUT answers")
+				put:respond(200, '{"data":[{"rid":"' .. RELAX .. '","rtype":"scene"}],"errors":[]}')
+				assert.same({ { outcome = "ok" } }, answers)
+				assert.equal("static", S:scene(RELAX).active)
+				assert.same({}, c4.sent, "no device to tell")
+				assert.is_true(saw_log("recall Living Room: Relax as static"))
+			end)
+
+			it("answers failed for an unregistered scene on a 404 or a transfer error, never superseded", function()
+				resync()
+				S:recall_by_rid(RELAX, { action = "static" }, answered)
+				c4.last_transfer():respond(404, NOT_FOUND)
+				S:recall_by_rid(RELAX, { action = "static" }, answered)
+				c4.last_transfer():done(7, "Couldn't connect to server")
+				assert.equal(2, #answers)
+				assert.same({ outcome = "failed", text = "HTTP 404 (scene gone?)" }, answers[1])
+				assert.equal("failed", answers[2].outcome)
+				assert.is_string(answers[2].text)
+				assert.equal("inactive", S:scene(RELAX).active)
+			end)
+
+			it("answers superseded when a later recall or off of the scene took over", function()
+				add_relax()
+				S:recall_by_rid(RELAX, { action = "static" }, answered)
+				local first = c4.last_transfer()
+				S:recall_by_rid(RELAX, { action = "static", brightness = 20 }, answered)
+				local second = c4.last_transfer()
+				first:respond(200, '{"data":[],"errors":[]}')
+				assert.same({ { outcome = "superseded" } }, answers)
+				S:off({ rid = RELAX })
+				second:respond(200, '{"data":[],"errors":[]}')
+				assert.same({ { outcome = "superseded" }, { outcome = "superseded" } }, answers)
+			end)
+
+			it("answers failed for a registered scene gone or forgotten while in flight", function()
+				add_relax()
+				c4.sent = {}
+				S:recall_by_rid(RELAX, { action = "static" }, answered)
+				S.reg:set_state(RELAX, "gone")
+				c4.last_transfer():respond(200, '{"data":[],"errors":[]}')
+				assert.equal("failed", answers[1].outcome)
+				assert.same({}, sent_to(2001, "HUE_SCENE_STATE"))
+			end)
+
+			it("tells a registered scene's device on success", function()
+				add_relax()
+				c4.sent = {}
+				S:recall_by_rid(RELAX, { action = "dynamic_palette" }, answered)
+				assert.same({ recall = { action = "dynamic_palette" } }, json.decode(c4.last_transfer().data))
+				c4.last_transfer():respond(200, '{"data":[],"errors":[]}')
+				assert.same({ { outcome = "ok" } }, answers)
+				assert.same({ { id = 2001, command = "HUE_SCENE_STATE",
+					params = { rid = RELAX, active = "dynamic_palette", reason = "recall" } } }, sent_to(2001, "HUE_SCENE_STATE"))
+				assert.is_true(saw_log("recall Living Room: Relax as dynamic_palette (device 2001)"))
+			end)
+
+			it("activates a time-based scene, its duration and brightness ignored", function()
+				resync()
+				assert.is_true(S:recall_by_rid(F.smart_scene_rid, { action = "activate", duration = 10000, brightness = 50 },
+					answered))
+				local put = c4.last_transfer()
+				assert.equal("https://192.0.2.10/clip/v2/resource/smart_scene/" .. F.smart_scene_rid, put.url)
+				assert.same({ recall = { action = "activate" } }, json.decode(put.data))
+				put:respond(200, '{"data":[],"errors":[]}')
+				assert.same({ { outcome = "ok" } }, answers)
+				assert.equal("active", S:smart_scene(F.smart_scene_rid).state)
+			end)
+
+			it("assumes the group's level at a brightness and puts it back when the recall fails", function()
+				resync({ grouped = grouped_lights({ living_room = true }) })
+				local grouped = F.grouped_light_rids.living_room
+				assert.equal(50, S.group_level[grouped])
+				S:recall_by_rid(RELAX, { action = "static", brightness = 30 }, answered)
+				assert.same({ recall = { action = "static", dimming = { brightness = 30 } } },
+					json.decode(c4.last_transfer().data))
+				assert.equal(30, S.group_level[grouped])
+				c4.last_transfer():respond(500, '{"errors":[{"description":"internal error"}],"data":[]}')
+				assert.equal(50, S.group_level[grouped])
+				assert.same({ outcome = "failed", text = "HTTP 500" }, answers[1])
+			end)
+
+			it("starts nothing for a scene in no catalogue, with the bridge away, or when the request is refused at once",
+				function()
+				resync()
+				local n = #c4.transfers
+				assert.same({ false, "the scene is not on the bridge" }, { S:recall_by_rid(HOME_SCENE, {}, answered) })
+				assert.same({ false, "the scene is not on the bridge" }, { S:recall_by_rid(nil, {}, answered) })
+				assert.equal(n, #c4.transfers)
+				S = new_scenes({ away = function() return true end })
+				resync()
+				n = #c4.transfers
+				assert.same({ false, "the bridge is away" }, { S:recall_by_rid(RELAX, {}, answered) })
+				assert.equal(n, #c4.transfers)
+				S = new_scenes({ http = function(req, cb)
+					if req.method == "PUT" then
+						return cb({ ok = false, err = "bridge identity not verified yet" })
+					end
+					return http_ctx(req, cb)
+				end })
+				resync()
+				at(T0 + 10)
+				assert.same({ false, "bridge identity not verified yet" }, { S:recall_by_rid(RELAX, {}, answered) })
+				assert.same({}, answers, "no done when nothing started")
+				assert.same({}, winners({ HALLWAY }, T0 + 20), "no record left open")
+			end)
+		end)
+
+		describe("scene_activated", function()
+			it("is told once when a status turns a scene active that this module did not recall", function()
+				resync()
+				S:on_container(container(F.events.scene_recalled))
+				assert.same({ { rid = RELAX, group_rid = F.group_rids.living_room, smart = false } }, activated)
+				S:on_container(scene_status(RELAX, "static"))
+				assert.equal(1, #activated, "still active: no new start")
+				S:on_container(container(F.events.scene_dynamic))
+				assert.same({ rid = SAVANNA, group_rid = F.group_rids.living_room, smart = false }, activated[2])
+			end)
+
+			it("is not told for this module's own recall within RECALL_ECHO_S", function()
+				resync()
+				at(T0 + 10)
+				S:recall_by_rid(RELAX, { action = "static" }, answered)
+				S:on_container(container(F.events.scene_recalled))
+				assert.same({}, activated)
+				add_relax()
+				S:recall({ rid = RELAX })
+				at(T0 + 12)
+				S:on_container(scene_status(RELAX, "inactive"))
+				S:on_container(scene_status(RELAX, "static"))
+				assert.same({}, activated, "a device's recall is a Control4 word already")
+				at(T0 + 12 + scenes.RECALL_ECHO_S + 1)
+				S:on_container(scene_status(RELAX, "inactive"))
+				S:on_container(scene_status(RELAX, "static"))
+				assert.equal(1, #activated)
+			end)
+
+			it("is told for a schedule starting, not for the slots it plays", function()
+				resync({ smart = F.smart_scenes })
+				S:on_container(container(F.events.smart_activated))
+				assert.same({ { rid = F.smart_scene_rids.living, group_rid = F.group_rids.living_room, smart = true } },
+					activated)
+				S:on_container(container(F.events.smart_slot_scene))
+				S:on_container(container(F.events.smart_next_slot))
+				assert.equal(1, #activated, "a slot transition is no word")
+			end)
+
+			it("is not told for the slot of a schedule this module just activated, its state not heard yet", function()
+				resync()  -- Golden hours, inactive, its current slot Nightlight
+				at(T0 + 10)
+				S:recall_by_rid(F.smart_scene_rid, {}, answered)
+				S:on_container(scene_status(NIGHTLIGHT, "inactive"))
+				S:on_container(scene_status(NIGHTLIGHT, "static"))
+				assert.same({}, activated)
+			end)
+
+			it("logs a scene_activated that raises and goes on", function()
+				S = new_scenes({ scene_activated = function() error("boom") end })
+				resync()
+				S:on_container(container(F.events.scene_recalled))
+				assert.equal("static", S:scene(RELAX).active)
+				assert.is_true(saw_log("scene_activated failed for " .. RELAX))
+			end)
+		end)
+
+		describe("session_lamps", function()
+			it("keeps a trail only for the groups holding a lamp it names; seed_trail brings new ones", function()
+				local lamps = { GARAGE }
+				S = new_scenes({ session_lamps = function() return lamps end })
+				resync()
+				at(T0 + 10)
+				S:on_container(container(F.events.scene_recalled))
+				assert.same({ [GARAGE] = NIGHTLIGHT, [LIVING] = NIGHTLIGHT }, winners({ GARAGE, LIVING, HALLWAY }, T0 + 20),
+					"the Living Room keeps no trail")
+				lamps = { [HALLWAY] = true }
+				assert.equal(1, S:seed_trail())
+				assert.same({ [HALLWAY] = RELAX, [LIVING] = RELAX }, winners({ GARAGE, LIVING, HALLWAY }, T0 - 5),
+					"seeded from 0; the Downstairs lane is gone")
+			end)
+
+			it("keeps none while no area's box reports sessions", function()
+				S = new_scenes({ session_lamps = function() return nil end })
+				resync()
+				assert.same({}, winners({ GARAGE, LIVING }, T0))
+				assert.same(0, S:seed_trail())
+				S = new_scenes({ session_lamps = function() error("boom") end })
+				resync()
+				assert.same({}, winners({ GARAGE, LIVING }, T0))
+				assert.is_true(saw_log("session_lamps failed"))
+			end)
 		end)
 	end)
 end)

@@ -1695,6 +1695,71 @@ function fake.move_device(id, room_id)
 	for _, p in ipairs(proxies_of(rec)) do fake.project.devices[p.id].room_id = room_id end
 end
 
+-- Rename a device in Composer (by its protocol or proxy id): the device and
+-- its main proxy share the Composer name, so both take the new one
+-- [assumed: Composer renames the device as a whole; c4:RenameDevice renames
+-- just the id named]. #609, docs/syncbox-restore-design.md 5.8.
+function fake.rename_device(id, name)
+	local protocol_id = protocol_id_of(id)
+	local rec = assert(fake.project.devices[protocol_id], "fake.rename_device: unknown device " .. tostring(id))
+	rec.name = name
+	if rec.proxy_id and fake.project.devices[rec.proxy_id] then
+		fake.project.devices[rec.proxy_id].name = name
+	end
+end
+
+-- Replace a device as a dealer does with another driver for the same
+-- hardware (#609, docs/syncbox-restore-design.md 5.8; the game console of
+-- 2026-12-04): the old device (by its protocol or proxy id) is deleted as
+-- fake.delete_device deletes it, and a new one is added as fake.add_device
+-- adds it, with new ids opts.id (required) and opts.proxy_id (default
+-- opts.id + 1), the old name unless opts.name, the old driver file unless
+-- opts.driver, the old proxy kind unless opts.proxy (false: a combo
+-- driver), in the old room unless opts.room_id. Every binding the old
+-- device or its main proxy had is given to the new one, the same ends and
+-- binding ids, silently (as a binding that exists at project load) [assumed:
+-- the dealer reconnects it in Composer]. Returns the id a room selects, as
+-- fake.add_device does.
+function fake.replace_device(id, opts)
+	opts = opts or {}
+	local protocol_id = protocol_id_of(id)
+	local rec = assert(fake.project.devices[protocol_id], "fake.replace_device: unknown device " .. tostring(id))
+	local new_id = assert(opts.id, "fake.replace_device: opts.id is required")
+	local proxy = fake.project.devices[rec.proxy_id or -1]
+	local kind = proxy and tostring(proxy.c4i):gsub("%.c4i$", "") or false
+	local map = { [protocol_id] = new_id }
+	local saved = {}
+	local seen = {}
+	for _, e in ipairs(envs) do
+		local bindings = e.C4.bindings
+		if not seen[bindings] then
+			seen[bindings] = true
+			for _, b in ipairs(bindings) do
+				saved[#saved + 1] = { bindings = bindings, b = b }
+			end
+		end
+	end
+	fake.delete_device(protocol_id)
+	local proxy_kind = opts.proxy
+	if proxy_kind == nil then
+		proxy_kind = kind
+	end
+	local selected = fake.add_device(new_id, { name = opts.name or rec.name, driver = opts.driver or rec.c4i,
+		proxy = proxy_kind, proxy_id = opts.proxy_id, room_id = opts.room_id or rec.room_id })
+	local new_rec = fake.project.devices[new_id]
+	if rec.proxy_id then
+		map[rec.proxy_id] = new_rec.proxy_id or new_id
+	end
+	for _, s in ipairs(saved) do
+		local b = s.b
+		if map[b.provider] or map[b.consumer] then
+			table.insert(s.bindings, { provider = map[b.provider] or b.provider, provider_binding = b.provider_binding,
+				consumer = map[b.consumer] or b.consumer, consumer_binding = b.consumer_binding, class = b.class })
+		end
+	end
+	return selected
+end
+
 -- Delete a device (by its protocol or proxy id) as Composer would; see the
 -- file header for the sequence. Returns the removed project entry.
 function fake.delete_device(id)

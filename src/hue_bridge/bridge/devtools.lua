@@ -11,8 +11,10 @@
 -- commands (bridge/probe12.lua: Probe Discovery, Probe Names, Probe Names
 -- Restore, Probe Picker, Probe Picker Folders), Link Offline After, the
 -- short outage time of a house check (#428 D15), and Watch Events, which
--- logs the light_v2 events a device's proxy fires (#432 D17). See
--- docs/dev-loop.md.
+-- logs the light_v2 events a device's proxy fires (#432 D17), and Run Lua,
+-- which runs a probe chunk of tools/probes/ in this driver's Lua state (#557,
+-- #613; docs/syncbox-probes.md §2.1, the Advanced Lighting probes AP1 to AP10).
+-- See docs/dev-loop.md.
 --
 -- driver.lua loads this module only when common/devloop.lua is present and
 -- hands over what the handlers need in devtools.install(ctx); nothing here
@@ -393,6 +395,42 @@ local function probe_call(params)
 	probe("C4:" .. fn .. "(" .. tostring(params.Args or "") .. ")", function()
 		return C4[fn](C4, unpack(args))
 	end)
+end
+
+-- Run Lua (signed dev loop commands only; #557, #613, docs/syncbox-probes.md
+-- §2.1): runs Code, a Lua chunk such as tools/probes/*.lua, in this driver's
+-- Lua state, with every other param in the global PROBE_PARAMS while it runs.
+-- It can do no more than a signed bundle already can: devloop.execute runs it
+-- only for a command the dev key signed, and it is in no dispatch table, so
+-- no other driver reaches it with C4:SendToDevice. The compiler is the one the
+-- loop's own reload uses (loadstring, else load); what the chunk prints and
+-- every line here pass the loop's redactor like every shipped line. A release
+-- build carries none of this module.
+local function run_lua(params)
+	params = params or {}
+	local code = params.Code
+	if type(code) ~= "string" or code == "" then
+		return log.always("Run Lua: no Code; nothing run")
+	end
+	local name = one_line(trimmed(params.Name), 64)
+	if name == "" then
+		name = "chunk"
+	end
+	local compile = rawget(_G, "loadstring") or rawget(_G, "load")
+	local chunk, err = compile(code, "=" .. name)
+	if not chunk then
+		return log.always("Run Lua: %s does not compile: %s", name, one_line(err, 400))
+	end
+	local args = {}
+	for k, v in pairs(params) do
+		if k ~= "Code" then
+			args[k] = v
+		end
+	end
+	rawset(_G, "PROBE_PARAMS", args)
+	local ok, run_err = pcall(chunk)
+	rawset(_G, "PROBE_PARAMS", nil)
+	log.always("Run Lua: %s %s (%d bytes)", name, ok and "ran" or ("failed: " .. one_line(run_err, 400)), #code)
 end
 
 -- A light or scene driver's own log line (dev builds forward info and
@@ -972,6 +1010,8 @@ function devtools.install(given)
 		Connection_Test = connection_test,
 		Reload_Credentials = reload_credentials,
 		Check_CA_Pinning = check_ca_pinning,
+		-- The probes' chunks (docs/syncbox-probes.md §2.1; #613's AP1 to AP10).
+		Run_Lua = run_lua,
 	})
 	devloop.set_redactor(redact_key)
 end

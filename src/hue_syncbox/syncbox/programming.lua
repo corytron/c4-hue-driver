@@ -11,7 +11,7 @@
 --                              last_action, on_busy, changed, log,
 --                              set_variable, fire_event, add_variable,
 --                              persist_get, persist_set, started, get_ready,
---                              fix_picture, selected, name, now }
+--                              fix_picture, selected, name, now, user }
 --   p:init()         OnDriverInit: the eleven variables (C1.9) added in
 --                    their fixed order, read-only, each at its persisted
 --                    value (the tenth, SYNC_INTERRUPTED, and the eleventh,
@@ -125,6 +125,19 @@
 --   name()       optional: the device's name for Power Save's refusal
 --                (default "the sync box")
 --   now()        optional: ms for p:ready_seen (default C4:GetTime)
+--   user(kind, via)  optional (#613, docs/syncbox-restore-design.md 5.8b, DD19):
+--                told by Start Sync and Stop Sync alone, before their write is
+--                queued (so a start or stop the box then refuses still counts),
+--                whichever entry reached them: the command itself, Toggle Sync
+--                (which picks one of the two from the effective state, so a toggle
+--                tells once, in the direction it goes: a press after the sync
+--                stopped by itself reads off and tells "enable", RC98) or the Hue
+--                Sync button. `kind` is "enable" or "disable"; `via` is
+--                "navigator" while a UI Button's press runs (p:button sets it, and
+--                p:command clears it when the handler returns), else
+--                "programming" (a command Director sent by name). The driver
+--                wires it to the triggers module's t:user; no stop the driver
+--                issues itself passes here
 --
 -- DriverWorks facts:
 --   - C4:AddVariable(identifier, strValue, strVarType, bReadOnly, bHidden)
@@ -478,6 +491,21 @@ function P:_started(command)
 		if not ok then
 			self.log.warn("programming: the start-type intent could not be told: %s", tostring(err))
 		end
+	end
+end
+
+-- A Control4 start or stop of a sync, told before its write is queued (#613,
+-- docs/syncbox-restore-design.md 5.8b): deps.user(kind, via), kind "enable" or
+-- "disable", via "navigator" while a UI Button's press runs (P:button), else
+-- "programming".
+function P:_user(kind)
+	local f = self.deps.user
+	if type(f) ~= "function" then
+		return
+	end
+	local ok, err = pcall(f, kind, self.via == "navigator" and "navigator" or "programming")
+	if not ok then
+		self.log.warn("programming: the %s could not be told: %s", kind == "enable" and "start" or "stop", tostring(err))
 	end
 end
 
@@ -1192,10 +1220,12 @@ local C = {}
 -- #603 (contract 4.2): a start is {"syncActive": true} only; the levels
 -- module writes the session's levels once the start lands.
 function C.start_sync(self, command)
+	self:_user("enable")
 	return self:_write("start", command, { syncActive = true }, programming.TEXT.start.ok)
 end
 
 function C.stop_sync(self, command)
+	self:_user("disable")
 	return self:_write("stop", command, { syncActive = false }, programming.TEXT.stop.ok)
 end
 
@@ -1504,6 +1534,7 @@ function P:command(name, params)
 	local k = key(name)
 	local handler = HANDLERS[k]
 	if not handler then
+		self.via = nil
 		self.log.debug("programming: %s is not one of the box's commands", tostring(name))
 		return false, "unknown command"
 	end
@@ -1516,6 +1547,7 @@ function P:command(name, params)
 	end
 	self.log.debug("programming: %s", label)
 	local ok, done, why = pcall(handler, self, label, params)
+	self.via = nil -- #613: a button's press lasts as long as its command (P:button)
 	if not ok then
 		self.log.error("programming: %s failed: %s", label, tostring(done))
 		return false, "failed"
@@ -1532,6 +1564,9 @@ function P:button(name)
 	for k, v in pairs(b.params or {}) do
 		params[k] = v
 	end
+	-- #613 (5.8b): the command a press runs is a Navigator's; P:command clears the flag when its
+	-- handler returns, so a command from programming (dispatch.commands) reads "programming".
+	self.via = "navigator"
 	return self:command(b.command, params)
 end
 

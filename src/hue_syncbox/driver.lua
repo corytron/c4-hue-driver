@@ -123,6 +123,10 @@ local mod = {
 	own = require("syncbox.own"),
 	-- #603 (L 3, 9.2): full sync levels once per room session.
 	levels = require("syncbox.levels"),
+	-- #613 (docs/syncbox-restore-design.md 5.8b): the room session's four
+	-- moments for the bridge, and the wall device's ambient sensor.
+	triggers = require("syncbox.triggers"),
+	ambient = require("syncbox.ambient"),
 }
 
 -- Dev builds only (#547, docs/fakebox-design.md §7): syncbox/devhooks.lua
@@ -1224,9 +1228,22 @@ function route.room_baseline(state)
 	refresh_status()
 end
 
-function route.room_change(state, prev)
+function route.room_change(state, prev, first_ms)
 	if st.destroyed then
 		return
+	end
+	-- #613 (5.8b): the followed room's power edges, told to the bridge before
+	-- anything below hears the change (follow.lua and av.lua clear the off
+	-- evidence); `first_ms` is room.lua's first signal of the change, read
+	-- before its settle cleared it.
+	local kind = type(state) == "table" and state.kind or nil
+	if m.triggers and (kind == "off" or kind == "watch" or kind == "listen") then
+		local via = route.wiring() == "second_output" and "follow" or "room"
+		if kind == "off" then
+			try(m.triggers, "room", "off", via)
+		else
+			try(m.triggers, "room", "on", via, first_ms, type(prev) == "table" and prev.kind or nil)
+		end
 	end
 	route.saw(state)
 	call(m.follow, "changed", state, prev)
@@ -1244,14 +1261,23 @@ function route.room_change(state, prev)
 	end
 	route.sources_row()
 	route.set_idle()
+	route.room_said()
 	refresh_status()
 end
+
+-- #613 (5.8b): Director's power signals to the box, told to the bridge first,
+-- before av.lua (which clears is_off) and the levels hear them.
+local ROOM_SIGNALS = { ON = "on", SET_INPUT = "on", SET_OUTPUT_INPUT = "on", OFF = "off" }
 
 -- The AV switch's proxy (5001): av.lua decides, by the wiring. A binding
 -- change may change what is upstream of the box (follow.lua caches it).
 function route.received(command, params)
 	if not m.av then
 		return
+	end
+	local signal = ROOM_SIGNALS[command]
+	if signal then
+		try(m.triggers, "room", signal, "director")
 	end
 	-- #586 (R 7.6, K50): Control4's view as it was when the command came;
 	-- the input write it queues first clears the guard's intent (R 3.1), and
@@ -1282,6 +1308,9 @@ function route.received(command, params)
 		try(m.levels, "room_off", "director") -- #603 L 3.4: an off edge where the wiring makes it one
 	end
 	route.set_idle()
+	if signal then
+		route.room_said()
+	end
 	refresh_status()
 end
 
@@ -1345,24 +1374,58 @@ end
 -- Source Sync Modes (read-only): each source's mode, as sources.lua words
 -- it, for the sources upstream of the box, those seen in the followed room
 -- and those with a mode of their own.
-function route.sources_row()
+function route.sources_row(up)
 	if not m.sources then
 		return
 	end
-	local ok, value = pcall(m.sources.summary, m.sources, route.proxy_id())
+	local box = route.proxy_id()
+	if type(up) ~= "table" then
+		-- #609 (5.8): one upstream walk for the row and the offers.
+		local ok, walked = pcall(m.sources.upstream, m.sources, box)
+		up = ok and type(walked) == "table" and walked or nil
+	end
+	local ok, value = pcall(m.sources.summary, m.sources, box, up)
 	if not ok then
 		return log.warn("Source Sync Modes could not be built: %s", tostring(value))
 	end
 	row(K.SOURCE_MODES, type(value) == "string" and value or "")
-	route.source_offers()
+	route.source_offers(box, up)
+end
+
+-- #609 (SL11, SL14, 5.9): every stored mode classified against the project
+-- (kept, renamed, held, gone; the offers cached for Status), its one log line
+-- (3.5), then the row. At start synchronously, then once at late init plus
+-- 5 s and, coalesced to one run a second, on OnPIP, OnItemAdded,
+-- OnItemRemoved and OnItemNameChanged.
+function route.reconcile()
+	if not m.sources or st.destroyed then
+		return
+	end
+	local box = route.proxy_id()
+	local ok, up = pcall(m.sources.upstream, m.sources, box)
+	up = ok and type(up) == "table" and up or nil
+	local done, r = pcall(m.sources.reconcile, m.sources, box, up)
+	if not done then
+		log.warn("Source Sync Modes could not be reconciled: %s", tostring(r))
+	elseif type(r) == "table" and r.line then
+		log.info("%s", tostring(r.line))
+	end
+	route.sources_row(up)
+	refresh_status()
+end
+
+function route.reconcile_soon()
+	if st.late and not st.destroyed and not st.timers.sources_reconcile then
+		arm("sources_reconcile", 1000, route.reconcile)
+	end
 end
 
 -- W21 (offered): a source with a mode of its own was deleted or replaced in
 -- Composer, and exactly one present source has its name. Last Action says
 -- so once per pair; the Source list of Set Source Sync Mode carries the
 -- offer, so one click moves the mode. Never applied by itself.
-function route.source_offers()
-	local ok, offers = pcall(m.sources.offers, m.sources, route.proxy_id())
+function route.source_offers(box, up)
+	local ok, offers = pcall(m.sources.offers, m.sources, box or route.proxy_id(), up)
 	st.source_offers = ok and type(offers) == "table" and offers or {}
 	for _, offer in ipairs(st.source_offers) do
 		local key = tostring(offer.from_id) .. ">" .. tostring(offer.to_id)
@@ -1406,7 +1469,10 @@ local function link_ids()
 	if route.cure_window() then
 		keeping = true
 	end
-	return st.box_id, bridge_id, model.area, model.syncing, keeping
+	-- #613 (5.7, 5.8b): the room as the box sees it, and `sessions` while the
+	-- triggers module is there (this box sends HUE_SYNCBOX_ROOM).
+	return st.box_id, bridge_id, model.area, model.syncing, keeping, m.triggers and m.triggers:view() or nil,
+		m.triggers ~= nil
 end
 
 -- HELLO at late init, on binding and after pairing (C5); after a read, only
@@ -1422,6 +1488,12 @@ local function hello(force)
 	else
 		m.link:update(link_ids())
 	end
+end
+
+-- #613 (5.7): after a room signal the room's view goes out as a STATE at once
+-- (link:update), within milliseconds of the HUE_SYNCBOX_ROOM it may follow.
+function route.room_said()
+	hello(false)
 end
 
 -- Searching ------------------------------------------------------------------------
@@ -1604,6 +1676,10 @@ function prg.build()
 		selected = function(n) route.selected(n) end,
 		name = function() return route.box_name() end,
 		now = now_ms,
+		-- #613 (5.8b): Start Sync and Stop Sync tell the bridge the user's
+		-- enable or disable before the write is queued (m.triggers is built at
+		-- late init, after this).
+		user = function(kind, via) return m.triggers ~= nil and m.triggers:user(kind, via) end,
 	})
 	m.programming:init()
 end
@@ -1861,7 +1937,11 @@ local function levels_landing(fields, tag, cb)
 			if starts then
 				try(m.levels, "started", mod.guard.origin_of(tag))
 			else
+				-- #613 (5.8b): where a Control4 stop is the room's off edge
+				-- (a second output with no room), the bridge hears it first.
+				try(m.triggers, "room", "off", "stop")
 				try(m.levels, "room_off", "stop")
+				route.room_said()
 			end
 		end
 		if type(cb) == "function" then
@@ -2225,6 +2305,15 @@ function ofr.attention_parts(short)
 	-- keep-awake's (the back-off, the sink watch).
 	for _, t in ipairs({ m.names and call(m.names, "attention") or false, route.guard_status().attention or false,
 		route.seat_status().attention or false, route.awake_status().attention or false }) do
+		if t then
+			parts[#parts + 1] = t
+		end
+	end
+	-- #609 (3.5): offers and held modes, from the last pass's cache (no
+	-- request); several connections on the second output. #613 (2.9): a bound
+	-- wall sensor that gives no verdict. Short forms in Status, long in the log.
+	for _, t in ipairs({ try(m.sources, "attention", nil, short ~= false) or false,
+		try(m.follow, "connection_hint", short) or false, try(m.ambient, "attention", short ~= false) or false }) do
 		if t then
 			parts[#parts + 1] = t
 		end
@@ -3564,13 +3653,40 @@ end
 -- and on a second output, kept by syncbox/sources.lua by device id with the
 -- name it had. In line it is kept as well and says where it applies.
 function actions.source_mode(params)
-	-- W21's offer, picked from the Source list: the mode moves to the device
-	-- that replaced the one it was set for (Mode is not used).
-	local from, to = tostring(params.Source or ""):match("^offer:(%d+):(%d+)$")
-	if from then
-		local ok, moved = pcall(m.sources.accept, m.sources, from, to)
+	local source = tostring(params.Source or "")
+	-- #609 (3.5): a held entry kept for the device now at its id, an offer
+	-- declined until the next start, the gone entries forgotten (Mode is not
+	-- used); each says what it did in Last Action.
+	local keep, decline = source:match("^keep:(%d+)$"), source:match("^decline:(%d+)$")
+	if keep or decline or source == "forget:gone" then
+		local ok, done, said
+		if keep then
+			ok, done, said = pcall(m.sources.keep, m.sources, keep)
+		elseif decline then
+			ok, done, said = pcall(m.sources.decline, m.sources, decline)
+		else
+			ok, done, said = pcall(m.sources.forget_gone, m.sources, route.proxy_id())
+		end
 		st.offers_said = {}
 		route.sources_row()
+		refresh_status()
+		if not ok then
+			log.warn("Set Source Sync Mode (%s): %s", https.peer_text(source, 40), tostring(done))
+			return last_action("Set Source Sync Mode: not done (an error, see the Lua output)")
+		end
+		if type(said) == "string" and said ~= "" then
+			return last_action(said)
+		end
+		return last_action("Set Source Sync Mode: that entry is gone; open the Source list again")
+	end
+	-- W21's offer, picked from the Source list: the mode moves to the device
+	-- that replaced the one it was set for (Mode is not used).
+	local from, to = source:match("^offer:(%d+):(%d+)$")
+	if from then
+		local ok, moved = pcall(m.sources.accept, m.sources, from, to, route.proxy_id())
+		st.offers_said = {}
+		route.sources_row()
+		refresh_status()  -- the Status tail's "offer waits" goes at once
 		if not (ok and moved) then
 			return last_action("Set Source Sync Mode: that offer is gone; open the Source list again")
 		end
@@ -3596,8 +3712,10 @@ function actions.source_mode(params)
 	local ok, done, words = pcall(m.sources.set_mode, m.sources, id, mode)
 	if not (ok and done) then
 		log.warn("Set Source Sync Mode for %d: %s", id, tostring(ok and words or done))
+		-- #609 (SC15): the refusal at the cap names the gone entries, so it
+		-- may run past 80 characters.
 		return last_action(string.format("Set Source Sync Mode: not set (%s)", https.peer_text(tostring(ok and words
-			or "an error, see the Lua output"), 80)))
+			or "an error, see the Lua output"), 160)))
 	end
 	route.sources_row()
 	local where = route.wiring() == "in_line"
@@ -3651,13 +3769,11 @@ function SourceList()
 		return { { text = "(not ready yet; open the list again)", value = "" } }
 	end
 	local list = {}
+	-- #609 (3.5): the offers each with its decline, the held entries' keep,
+	-- every source, and Forget gone sources (sources.lua's source_list).
 	local ok, err = pcall(function()
-		for _, offer in ipairs(m.sources:offers(route.proxy_id())) do
-			list[#list + 1] = { text = https.peer_text("Offer: " .. tostring(offer.text), 160),
-				value = string.format("offer:%d:%d", offer.from_id, offer.to_id) }
-		end
-		for _, item in ipairs(m.sources:candidates(route.proxy_id())) do
-			list[#list + 1] = { text = https.peer_text(m.sources:entry_text(item), 96), value = "source:" .. item.id }
+		for _, item in ipairs(m.sources:source_list(route.proxy_id())) do
+			list[#list + 1] = { text = https.peer_text(tostring(item.text), 160), value = tostring(item.value) }
 		end
 	end)
 	if not ok then
@@ -3742,6 +3858,16 @@ local function from_bridge(command)
 			hello(true)
 		end
 	end)
+end
+
+-- #613 (5.8b, DD24): the bound wall device's reading, through ExecuteCommand
+-- (open to any driver, #483: syncbox/ambient.lua checks the sender and the
+-- value). Before late init there is no module, and a reading then counts for
+-- nothing (the module keeps none across a start).
+dispatch.commands[mod.ambient.COMMAND] = function(params)
+	if st.late and not st.destroyed then
+		try(m.ambient, "command", params or {})
+	end
 end
 
 -- The bridge's messages link.lua reads (C5; stage 4 adds STOPPED, and the
@@ -4075,6 +4201,26 @@ function route.build(timer)
 			end
 		end,
 	})
+	-- #613 (5.8b, DD24): the bound wall device's ambient sensor, and the room
+	-- session's four moments told to the bridge (HUE_SYNCBOX_ROOM), after the
+	-- levels whose edges they read. Fields of `m`, not locals (5.11).
+	m.ambient = mod.ambient.new({
+		now_ms = now_ms, arm = arm, disarm = disarm, log = log,
+		notify = function(what)
+			if what == "status" and not st.destroyed then
+				refresh_status()
+			end
+		end,
+	})
+	m.triggers = mod.triggers.new({
+		send = function(event, info) return m.link ~= nil and m.link:room(event, info, link_ids()) end,
+		area = function() return (st.model or {}).area end,
+		bound = function() return st.bridge ~= nil end,
+		now_ms = now_ms,
+		ambient = function(at) return m.ambient and m.ambient:snapshot(at) end,
+		levels = m.levels,
+		log = log,
+	})
 	st.keeping, st.own_start, st.av_view, st.c4_word = false, nil, nil, nil
 	st.hurries, st.hurry_sig, st.fails, st.fail_first_at = {}, nil, 0, nil
 	st.forgetting, st.rest_awake_done = nil, nil
@@ -4094,8 +4240,10 @@ function route.start()
 		log.error("following the room at start failed: %s", tostring(err))
 	end
 	vis.update(true)
-	route.sources_row()
+	route.reconcile()
 	route.register_pip()
+	-- #609 (5.9): once more when the project has settled after the start.
+	arm("sources_start", 5000, route.reconcile)
 end
 
 -- OnPIP, Director's "Refresh Navigator" event, fires when bindings, device
@@ -4110,11 +4258,17 @@ function route.register_pip()
 	if type(C4SystemEvents) ~= "table" or type(C4.RegisterSystemEvent) ~= "function" then
 		return log.debug("system events unavailable in this runtime")
 	end
-	for _, name in ipairs({ "OnPIP", "OnItemNameChanged" }) do
+	-- #609 (5.9): OnItemAdded and OnItemRemoved, a source added or deleted in
+	-- Composer, reconcile the stored modes (API 7_event/_1: both are listed).
+	for _, name in ipairs({ "OnPIP", "OnItemNameChanged", "OnItemAdded", "OnItemRemoved" }) do
 		local id = C4SystemEvents[name]
-		local ok, err = pcall(C4.RegisterSystemEvent, C4, id, 0)
-		if not (id and ok) then
-			log.warn("RegisterSystemEvent %s: %s", name, tostring(id and err or "no such event"))
+		if id == nil then
+			log.debug("RegisterSystemEvent %s: no such event in this runtime", name)
+		else
+			local ok, err = pcall(C4.RegisterSystemEvent, C4, id, 0)
+			if not ok then
+				log.warn("RegisterSystemEvent %s: %s", name, tostring(err))
+			end
 		end
 	end
 end
@@ -4126,6 +4280,9 @@ function OnSystemEvent(data)
 	if not st.late or st.destroyed then
 		return
 	end
+	-- #609 (5.9): any project change may rename, add, replace or delete a
+	-- source; the stored modes are reconciled a second later, once a burst.
+	route.reconcile_soon()
 	if type(data) == "string" and data:find("OnItemNameChanged", 1, true) then
 		log.debug("OnSystemEvent (OnItemNameChanged): %s", https.peer_text(data, 200))
 		fr.check() -- a followed room renamed (W3, probe P12)
@@ -4174,6 +4331,8 @@ function OnDriverLateInit()
 	st.bridge = dev.bound_bridge()
 	route.start()
 	prg.start()
+	-- #613 (5.8b): Director's bound wall device, and its re-bind 30 s on.
+	try(m.ambient, "late_init")
 	dev.late_init()
 	-- EC C14: nothing is sent to the box at start but the identity check and,
 	-- once it passed, the reads.
@@ -4193,7 +4352,13 @@ end
 
 -- The bridge's connection (binding 1); the AV and proxy bindings bring no
 -- OnBindingChanged. A call before late init waits for it (common/device.lua).
-OnBindingChanged = dev.binding_changed(function(idBinding, _, bound, otherDevice)
+OnBindingChanged = dev.binding_changed(function(idBinding, class, bound, otherDevice, otherBinding)
+	-- #613 (5.8b): the ambient sensor's connection (6000), with all five
+	-- arguments: the module persists the source's output for the re-bind.
+	if tonumber(idBinding) == mod.ambient.BINDING then
+		try(m.ambient, "binding", idBinding, class, bound, otherDevice, otherBinding)
+		return refresh_status()
+	end
 	if tonumber(idBinding) ~= K.BRIDGE_BINDING then
 		return
 	end
@@ -4245,7 +4410,7 @@ function OnDriverDestroyed()
 	-- the seat's timers find st.destroyed; #603: the levels keep no timer.
 	-- The client's cancel_all spares a `final` request
 	-- (OnDriverRemovedFromProject's, A 4.9).
-	for _, module in ipairs({ m.queue, m.av, m.follow, m.room, m.preflight }) do
+	for _, module in ipairs({ m.queue, m.av, m.follow, m.room, m.preflight, m.ambient }) do
 		pcall(call, module, "stop")
 	end
 	route.guard_call("reset", "unpaired")

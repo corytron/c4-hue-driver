@@ -270,7 +270,7 @@ describe("bridge.entertainment", function()
 			assert.is_nil(entertainment.RESTORED_HOW.asked)
 			assert.equal("Put the lights back", entertainment.PUT_BACK)
 			assert.equal("As Hue decides", entertainment.AS_HUE)
-			assert.same({ "Put the lights back", "As Hue decides" }, entertainment.AFTER_SYNC)
+			assert.same({ "Put the lights back", "As Hue decides", "Put each lamp back only" }, entertainment.AFTER_SYNC)
 			assert.equal("another app", entertainment.OTHER_APP)
 			assert.equal("Entertainment Areas", entertainment.ROW)
 			assert.equal("None", entertainment.NONE)
@@ -2242,6 +2242,1599 @@ describe("bridge.entertainment", function()
 				.. "command given as it ended)", entertainment.restored_text(area, 2, "mixed"))
 			assert.equal("Lights put back after the sync: Living Room TV (1 lamp)", entertainment.restored_text(area, 1,
 				"asked"), "withdrawn 2026-12-05")
+		end)
+	end)
+
+	-- #613 (docs/syncbox-restore-design.md 2.1 to 2.9, 5.5, 6.2 E): the room
+	-- session. bridge/session.lua, bridge/restore.lua and bridge/als.lua are
+	-- stubs written from their section 5 interfaces, unless ENT_REAL_MODULES=1
+	-- loads the real ones; either way the restore module is wrapped, so a test
+	-- reads the planner's input and may hand a scripted plan instead.
+	describe("the room session (#613)", function()
+		local REAL = os.getenv("ENT_REAL_MODULES") == "1"
+		local TV = E.area_rids.tv
+		local ROOM = "8c9daeb0-0000-4000-8000-0000000rm001"
+		local SCENE = "9dae0fa1-0000-4000-8000-0000000sc001"
+		local SCENE2 = "9dae0fa1-0000-4000-8000-0000000sc002"
+		local KEY = "restore_session"
+		local R = E.rids
+		local saved, als_mod, scripted, last_input
+		local managed, rooms, facts, scenes_now, recalls, recall_starts, als_fact, als_captures, als_answer
+		local activations, activate_answer, activate_sent, verdict, brights, dynamic, settings, store, writes, deletes
+		local decided, held, queue, hue_id, befores, room_set
+
+		-- The session module's stub (5.13), by the contract's text.
+		local function stub_session()
+			local S = { LOOKBACK_S = 3, ACCEPT_PAST_S = 30, ACCEPT_FUTURE_S = 5, DEDUP_S = 5, RING_KEEP_S = 30,
+				RING_MAX = 16, RING_SPACING_S = 5, TRAIL_MAX = 4, SESSION_MAX_H = 14, PERSIST_MAX = 64,
+				RETURN_WAIT_MAX_S = 60, RETURN_RESUME_S = 120, SELF_STOP_SAY_S = 30 }
+			function S.t_cap(kind, via, at_ms)
+				local t = at_ms / 1000
+				return (kind == "user_enable" and via == "navigator") and t or t - S.LOOKBACK_S
+			end
+			function S.on_capture(has, pending, age_h, kind, via, streamed)
+				if not has then
+					return "capture"
+				elseif pending then
+					return "cancel_return"
+				elseif not streamed then
+					return (kind == "room_on" or via == "navigator") and "replace" or "ignore"
+				end
+				return (kind == "room_on" and age_h > S.SESSION_MAX_H) and "replace" or "ignore"
+			end
+			function S.ring_new()
+				local ring = { list = {} }
+				function ring.add(self, t, v, spaced)
+					local newest = self.list[#self.list]
+					if spaced and newest and t - newest.at < S.RING_SPACING_S and newest.view.on == v.on then
+						self.tail = { at = t, view = v }  -- the newest view is never lost
+						return false
+					end
+					self.tail = nil
+					local i = #self.list + 1
+					while i > 1 and self.list[i - 1].at > t do
+						i = i - 1
+					end
+					table.insert(self.list, i, { at = t, view = v })
+					while #self.list > S.RING_MAX do
+						table.remove(self.list, 1)
+					end
+				end
+				function ring.at(self, t)
+					if self.tail and self.tail.at <= t then
+						return self.tail.view
+					end
+					for i = #self.list, 1, -1 do
+						if self.list[i].at <= t then
+							return self.list[i].view
+						end
+					end
+					return self.list[1] and self.list[1].view or nil
+				end
+				function ring.prune(self, now)
+					while #self.list > 1 and self.list[2].at < now - S.RING_KEEP_S do
+						table.remove(self.list, 1)
+					end
+				end
+				return ring
+			end
+			function S.trail_new()
+				return {}
+			end
+			function S.encode(record)
+				local out = { v = record.v, hue_bridge_id = record.hue_bridge_id, saved_at = record.saved_at, areas = {} }
+				for id, a in pairs(record.areas) do
+					local area = { at = a.at, trigger = a.trigger, room_at = a.room_at, return_armed_at = a.return_armed_at,
+						return_ambient = a.return_ambient, ambient = a.ambient, als = a.als, lamps = {}, scenes = {} }
+					for rid, lamp in pairs(a.lamps) do
+						local l = {}
+						for k, v in pairs(lamp) do
+							l[k] = v
+						end
+						if type(lamp.scene) == "table" then
+							area.scenes[lamp.scene.scene] = lamp.scene
+							l.scene = lamp.scene.scene
+						end
+						area.lamps[rid] = l
+					end
+					out.areas[id] = area
+				end
+				return out
+			end
+			function S.decode(t, ok)
+				if type(t) ~= "table" or next(t) == nil then
+					return nil, "no record"
+				elseif t.hue_bridge_id ~= ok.hue_bridge_id then
+					return nil, "another bridge"
+				elseif ok.now - (t.saved_at or 0) > S.SESSION_MAX_H * 3600 then
+					return nil, "too old"
+				end
+				local out = { areas = {} }
+				for id, a in pairs(t.areas or {}) do
+					if not ok.area(id) then
+						return nil, "an area is gone"
+					end
+					local area = { at = a.at, trigger = a.trigger, room_at = a.room_at, return_armed_at = a.return_armed_at,
+						return_ambient = a.return_ambient, ambient = a.ambient, als = a.als, lamps = {} }
+					for rid, l in pairs(a.lamps) do
+						if not ok.lamp(rid) then
+							return nil, "a lamp is gone"
+						end
+						local lamp = {}
+						for k, v in pairs(l) do
+							lamp[k] = v
+						end
+						lamp.scene = l.scene and a.scenes[l.scene] or nil
+						area.lamps[rid] = lamp
+					end
+					out.areas[id] = area
+				end
+				return out
+			end
+			function S.reconcile(rec, room, now)
+				if rec.return_armed_at then
+					return now - rec.return_armed_at <= S.RETURN_RESUME_S and "run_return" or "drop"
+				end
+				return (room == "off" and (rec.room_at == "on" or rec.room_at == "unknown")) and "drop" or "keep"
+			end
+			return S
+		end
+
+		-- A planner by the contract's tree (2.2 to 2.7, 5.1), for the stub module.
+		local function simple_plan(input)
+			local s = input.settings
+			local up, away = s and s.up_ms or input.fade_ms, s and s.away_ms or input.fade_ms
+			local report = { recalled = {}, before = 0, late = 0, off = { n = 0, bright = 0, word = 0, scene = 0 },
+				warm = { n = 0 }, notes = {} }
+			local plan = { recalls = {}, activations = {}, late_scenes = {}, puts = {}, skipped = {}, report = report }
+			local lamps_only = input.after == "Put each lamp back only"
+			local function within(set)
+				for rid in pairs(set) do
+					if not input.sync_scope[rid] then
+						return false
+					end
+				end
+				return true
+			end
+			local function body(lamp)
+				return lamp.body_of(lamp.cap.on == false and away or up)
+			end
+			local als = input.als
+			local als_ok = als ~= nil and input.als_enabled and als.ok and not lamps_only and within(als.scope)
+				and not input.said(als.scope) and not input.blocked(als.scope)
+			local by_scene, order, act, rest = {}, {}, { lamps = {}, fallback = {} }, {}
+			for _, lamp in ipairs(input.lamps) do
+				local last, fact = lamp.notes[#lamp.notes], lamp.scene
+				local S = fact and input.scenes[fact.scene]
+				if lamp.reached or lamp.busy then
+					plan.skipped[#plan.skipped + 1] = { rid = lamp.rid, why = "a command came as the room went off" }
+				elseif last and last.word.scene then
+					plan.late_scenes[#plan.late_scenes + 1] = { scene = last.word.scene, lamps = { lamp.rid },
+						fallback = { { rid = lamp.rid, body = body(lamp) } } }
+				elseif lamps_only then
+					local b, _, kind = body(lamp)
+					plan.puts[#plan.puts + 1] = { rid = lamp.rid, body = b, kind = kind, why = "lamps_only" }
+					report[kind] = report[kind] + 1
+				elseif als_ok and als.fact.cover[lamp.rid] then
+					act.lamps[#act.lamps + 1] = lamp.rid
+					act.fallback[#act.fallback + 1] = { rid = lamp.rid, body = body(lamp) }
+				elseif S and S.scope.set[lamp.rid] and S.scope.complete and within(S.scope.set)
+					and not input.said(S.scope.set) and not input.blocked(S.scope.set) then
+					if not by_scene[fact.scene] then
+						by_scene[fact.scene] = { fact = fact, lamps = {}, fallback = {} }
+						order[#order + 1] = fact.scene
+					end
+					local r = by_scene[fact.scene]
+					r.lamps[#r.lamps + 1] = lamp.rid
+					r.fallback[#r.fallback + 1] = { rid = lamp.rid, body = body(lamp) }
+				else
+					rest[#rest + 1] = lamp
+				end
+			end
+			local lit = {}
+			for _, rid in ipairs(order) do
+				local r = by_scene[rid]
+				local f = r.fact
+				local level
+				if f.level_now and f.level_design and math.abs(f.level_now - f.level_design) > 5 and not f.smart then
+					level = math.floor(f.level_now + 0.5)
+				end
+				local S = input.scenes[rid]
+				plan.recalls[#plan.recalls + 1] = { scene = rid, kind = f.smart and "smart" or "scene", action = f.action,
+					duration_ms = not f.smart and up or nil, brightness = level, name = f.name, group_rid = f.group_rid,
+					group_name = S.group_name, scope_n = S.scope.n, lamps = r.lamps, fallback = r.fallback }
+				report.recalled[#report.recalled + 1] = { name = f.name, group_name = S.group_name, lamps = #r.lamps,
+					scope_n = S.scope.n, level = level }
+				lit[f.group_rid] = true
+			end
+			if #act.lamps > 0 then
+				plan.activations[1] = { id = als.fact.id, name = als.fact.name, lamps = act.lamps, fallback = act.fallback }
+				report.activated = { name = als.fact.name, lamps = #act.lamps }
+			end
+			local word = input.said(input.sync_scope)
+			for _, lamp in ipairs(rest) do
+				local v = (not word and not lit[lamp.room]) and input.bright(lamp.room, lamp.light) or nil
+				local why = word and "word" or (lit[lamp.room] and "scene") or (v and v.bright and "bright")
+					or ((not s or s.warm_level == 0) and "warm_off") or nil
+				if lamp.cap.on == nil then
+					plan.skipped[#plan.skipped + 1] = { rid = lamp.rid, why = "no state from before" }
+				elseif why then
+					plan.puts[#plan.puts + 1] = { rid = lamp.rid, body = input.state_body({ on = false }, nil, nil, away),
+						kind = "off", why = why }
+					report.off.n = report.off.n + 1
+					report.off[why] = (report.off[why] or 0) + 1
+					report.off.source = v and v.source or report.off.source
+				else
+					local m = lamp.model or {}
+					local state = { on = true, brightness = math.max(s.warm_level, m.min_dim or 0) }
+					if m.has_cct then
+						state.color_mode, state.mirek = "ct", 370
+					elseif m.has_color then
+						state.color_mode, state.x, state.y = "xy", 0.4599, 0.4106
+					end
+					plan.puts[#plan.puts + 1] = { rid = lamp.rid, body = input.state_body(state, m, nil, up), kind = "warm" }
+					report.warm.n, report.warm.source = report.warm.n + 1, v and v.source
+				end
+			end
+			return plan
+		end
+
+		local function install()
+			saved = {}
+			for _, name in ipairs({ "bridge.session", "bridge.restore", "bridge.als" }) do
+				saved[name] = package.loaded[name]
+				package.loaded[name] = nil
+			end
+			local ok_s, real_s = pcall(require, "bridge.session")
+			package.loaded["bridge.session"] = (REAL and ok_s) and real_s or stub_session()
+			local ok_r, real_r = pcall(require, "bridge.restore")
+			local base = (REAL and ok_r) and real_r or { EXACT_ON = false, plan = simple_plan }
+			package.loaded["bridge.restore"] = setmetatable({
+				plan = function(input)
+					last_input = input
+					if scripted then
+						return scripted(input)
+					end
+					return base.plan(input)
+				end,
+			}, { __index = base })
+			local ok_a, real_a = pcall(require, "bridge.als")
+			als_mod = (REAL and ok_a) and real_a or { ENABLED = false, BURST_S = 5 }
+			als_mod.ENABLED = false
+			package.loaded["bridge.als"] = als_mod
+		end
+
+		local function session_ctx(extra)
+			local ctx = {
+				session = function(id)
+					return managed[id] and { managed = true, room = rooms[id] } or nil
+				end,
+				scene_before = function(lamps, t_cap, busy, overlay)
+					befores[#befores + 1] = { lamps = lamps, t_cap = t_cap, busy = busy, overlay = overlay }
+					return facts
+				end,
+				scene_now = function(rid) return scenes_now[rid] end,
+				recall_scene = function(rid, opts, done)
+					recalls[#recalls + 1] = { rid = rid, opts = opts, done = done }
+					return recall_starts
+				end,
+				als_capture = function(area, lamps, at_ms, t_cap)
+					als_captures[#als_captures + 1] = { area = area.id, lamps = lamps, at = at_ms, t_cap = t_cap }
+					return als_fact
+				end,
+				als_check = function() return als_answer[1], als_answer[2], als_answer[3] end,
+				als_activate = function(fact, done)
+					activations[#activations + 1] = { fact = fact, done = done }
+					if activate_answer then
+						done(activate_answer)
+					end
+					return activate_sent
+				end,
+				bright = function(room, pre, ambient, phase)
+					brights[#brights + 1] = { room = room, pre = pre, ambient = ambient, phase = phase }
+					return verdict
+				end,
+				dynamic_over = function(rid) return dynamic[rid] == true end,
+				room_lamps = function() return ROOM, room_set end,
+				settings = function() return settings end,
+				queued = function(rid) return queue[rid], nil end,
+				persist_get = function(k) return store[k] end,
+				persist_set = function(k, v)
+					store[k] = v
+					writes[#writes + 1] = k
+				end,
+				persist_delete = function(k)
+					store[k] = nil
+					deletes[#deletes + 1] = k
+				end,
+				hue_bridge_id = function() return hue_id end,
+				on_restored = function(area, count, how, detail)
+					restored[#restored + 1] = { name = area.name, count = count, how = how, detail = detail }
+				end,
+				on_decided = function(area, result, detail)
+					decided[#decided + 1] = { name = area.name, result = result, detail = detail }
+				end,
+				on_held = function(area, text, note)
+					held[#held + 1] = { name = area.name, text = text, note = note }
+				end,
+			}
+			for k, v in pairs(extra or {}) do
+				ctx[k] = v
+			end
+			return new_e(ctx)
+		end
+
+		local function at(dt)
+			return (clock + (dt or 0)) * 1000
+		end
+
+		local function trigger(kind, dt, via, more)
+			local info = { at = at(dt), via = via, seq = 1 }
+			for k, v in pairs(more or {}) do
+				info[k] = v
+			end
+			return e:session_event(TV, kind, info)
+		end
+
+		local function puts_of(key)
+			local out = {}
+			for _, put in ipairs(puts) do
+				if put.rid == R[key] then
+					out[#out + 1] = put.body
+				end
+			end
+			return out
+		end
+
+		-- room_on and a film (a start, then a self-stop), the record's debounced
+		-- write fired; a room_off then arms the return.
+		local function film(minutes)
+			trigger("room_on", 0, "director")
+			clock = clock + 5
+			start_tv()
+			clock = clock + (minutes or 1) * 60
+			stop_tv()
+			fire()
+			clock = clock + 5
+		end
+
+		local SET = {}
+		for _, key in ipairs(E.tv_lamps) do
+			SET[E.rids[key]] = true
+		end
+
+		local FACT = { scene = SCENE, smart = false, name = "Evening", action = "static", group_rid = ROOM,
+			group_type = "room", level_now = 60, level_design = 60, seq = 3 }
+
+		before_each(function()
+			install()
+			scripted, last_input = nil, nil
+			managed, rooms, facts, scenes_now = { [TV] = true }, {}, {}, {}
+			recalls, recall_starts, als_fact, als_captures, als_answer = {}, true, nil, {}, { true, nil, nil }
+			activations, activate_answer, activate_sent = {}, nil, true
+			verdict, brights, dynamic, settings = { bright = false, source = "sun", sensor = false }, {}, {}, nil
+			store, writes, deletes, decided, held, queue, hue_id, befores = {}, {}, {}, {}, {}, {}, "001788fffe123abc", {}
+			room_set = {}
+			for rid in pairs(SET) do
+				room_set[rid] = true
+			end
+			room_set[R.shelf] = true
+			after = "Put the lights back"
+			e = session_ctx()
+			fetch()
+		end)
+
+		after_each(function()
+			als_mod.ENABLED = false  -- the real module's table outlives this file in one busted run
+			for name, mod in pairs(saved) do
+				package.loaded[name] = mod
+			end
+			for _, name in ipairs({ "bridge.session", "bridge.restore", "bridge.als" }) do
+				if saved[name] == nil then
+					package.loaded[name] = nil
+				end
+			end
+		end)
+
+		describe("the capture at a trigger (2.3)", function()
+			it("takes every lamp of the area at once as of at less 3 s: a change after that is not the before", function()
+				clock = clock + 100
+				event(E.events.lamp_state({ tv_left = { brightness = "20.0" } }))  -- a Watch macro's dim, at 1100
+				assert.is_true(trigger("room_on", 1, "director"))                 -- the first signal at 1101: t_cap 1098
+				for _, key in ipairs(E.tv_lamps) do
+					local cap = e:pre_sync(R[key])
+					assert.same({ "session", false, TV }, { cap.source, cap.streamed, cap.session }, key)
+				end
+				assert.equal(60, e:pre_sync(R.tv_left).brightness, "the seeded baseline: its view before the macro")
+				assert.equal(1098, befores[1].t_cap)
+				assert.is_nil(befores[1].busy, "busy counts only for a Navigator's press")
+				assert.is_false(befores[1].overlay)
+				assert.equal("Living Room TV: 5 lamps, no scene", held[#held].text)
+			end)
+
+			it("takes a programmed start the same way, as of at less 3 s", function()
+				clock = clock + 100
+				event(E.events.lamp_state({ tv_left = { brightness = "20.0" } }))
+				assert.is_true(trigger("user_enable", 1, "programming"))
+				assert.equal(60, e:pre_sync(R.tv_left).brightness)
+				assert.equal(1098, befores[1].t_cap)
+			end)
+
+			it("takes a Navigator's press as of the press, with what is on its way laid over it (PB2 (b))", function()
+				clock = clock + 100
+				event(E.events.lamp_state({ tv_left = { brightness = "20.0" } }))
+				queue[R.tv_bar] = { brightness = 10 }
+				assert.is_true(trigger("user_enable", 0, "navigator"))
+				assert.equal(20, e:pre_sync(R.tv_left).brightness, "no lookback at a press")
+				assert.equal(10, e:pre_sync(R.tv_bar).brightness, "the person's command on its way")
+				assert.equal(1100, befores[1].t_cap)
+				assert.is_true(befores[1].overlay)
+				assert.is_true(befores[1].busy(R.tv_bar))
+				assert.is_false(befores[1].busy(R.tv_left))
+			end)
+
+			it("ignores a trigger whose at lies outside the window, and a word it does not know", function()
+				assert.is_false(trigger("room_on", -31, "director"))
+				assert.is_false(trigger("room_on", 6, "director"))
+				assert.is_false(e:session_event(TV, "room_on", { via = "director" }), "no at")
+				assert.is_false(e:session_event(TV, "room_dim", { at = at(0) }))
+				assert.is_false(e:session_event("not-an-area", "room_on", { at = at(0) }))
+				assert.is_nil(e:pre_sync(R.tv_left))
+				assert.truthy(saw("late, early or undated"))
+			end)
+
+			it("takes nothing for an area no bound box manages, nor under As Hue decides", function()
+				managed[TV] = false
+				assert.is_false(trigger("room_on", 0, "director"))
+				managed[TV] = true
+				after = "As Hue decides"
+				assert.is_false(trigger("room_on", 0, "director"))
+				assert.is_nil(e:pre_sync(R.tv_left))
+			end)
+
+			it("keeps the Hue fact, the Advanced Lighting fact and the sensor's verdict in the capture", function()
+				facts = { [R.tv_left] = FACT }
+				als_mod.ENABLED = true
+				als_fact = { id = 12, name = "Evening Mix", cover = { [R.tv_left] = true }, hue_scenes = {}, members = 3 }
+				verdict = { bright = true, source = "wall sensor", sensor = true }
+				trigger("room_on", 0, "director", { ambient = "bright" })
+				local cap = e:pre_sync(R.tv_left)
+				assert.equal(FACT, cap.scene)
+				assert.equal(12, cap.als.id)
+				assert.same({ bright = true, source = "wall sensor", sensor = true }, cap.light)
+				assert.is_nil(e:pre_sync(R.tv_bar).als, "the fact covers only its lamps")
+				assert.same({ room = ROOM, ambient = "bright", phase = "capture" },
+					{ room = brights[1].room, ambient = brights[1].ambient, phase = brights[1].phase })
+				assert.equal(1, #brights, "asked once per Hue room")
+				assert.same({ area = TV, at = at(0), t_cap = clock - 3 },
+					{ area = als_captures[1].area, at = als_captures[1].at, t_cap = als_captures[1].t_cap })
+				assert.equal("Living Room TV: Advanced Lighting scene Evening Mix, 5 lamps", held[#held].text)
+			end)
+
+			it("reads nothing from the agent while als.ENABLED is false, and keeps a verdict only when a sensor gave it",
+				function()
+				als_fact = { id = 12, name = "Evening Mix", cover = { [R.tv_left] = true } }
+				trigger("room_on", 0, "director")
+				assert.same({}, als_captures)
+				assert.is_nil(e:pre_sync(R.tv_left).als)
+				assert.is_nil(e:pre_sync(R.tv_left).light, "the sun is no sensor reading")
+			end)
+
+			it("brings a lamp added since the capture into the session, captured as today", function()
+				local lamps = e.by_id[TV].lamps
+				table.remove(lamps, #lamps)  -- the floor lamp, the last by rid, joins the area later
+				trigger("room_on", 0, "director")
+				assert.is_nil(e:pre_sync(R.floor))
+				lamps[#lamps + 1] = R.floor
+				clock = clock + 5
+				start_tv()
+				assert.same({ "before", TV, true }, { e:pre_sync(R.floor).source, e:pre_sync(R.floor).session,
+					e:pre_sync(R.floor).streamed })
+				stop_tv()
+				fire()
+				trigger("room_off", 0, "director")
+				fire()
+				assert.equal(1, #puts_of("floor"))
+			end)
+
+			it("takes no Hue fact and no reading for a first-sight capture (DD18)", function()
+				for _, key in ipairs(E.tv_lamps) do
+					lights.models[R[key]].streaming = true
+				end
+				answers[CONFIG_PATH] = configuration({ tv = "active" })
+				facts = { [R.tv_left] = FACT }
+				verdict = { bright = true, source = "wall sensor", sensor = true }
+				e = session_ctx()
+				fetch()
+				trigger("room_on", 0, "director")
+				local cap = e:pre_sync(R.tv_left)
+				assert.same({ "first_sight", true, TV }, { cap.source, cap.streamed, cap.session })
+				assert.is_nil(cap.scene)
+				assert.is_nil(cap.light)
+			end)
+
+			it("takes the view as of t_cap over a capture the stream's start took after it (2.3)", function()
+				clock = clock + 100
+				event(E.events.lamp_state({ tv_left = { brightness = "20.0" } }))  -- the Watch macro's dim at 1100
+				clock = clock + 1
+				start_tv()                                                        -- the stream at 1101: #602's capture
+				assert.equal(20, e:pre_sync(R.tv_left).brightness)
+				e:asked(R.tv_left, { brightness = 35 })                           -- a command noted while it streams
+				clock = clock + 1
+				-- The followed room's first signal was at 1099.5: t_cap 1096.5, before the dim.
+				assert.is_true(e:session_event(TV, "room_on", { at = 1099500, via = "room", seq = 1 }))
+				local cap = e:pre_sync(R.tv_left)
+				assert.same({ 60, "session", TV, true }, { cap.brightness, cap.source, cap.session, cap.streamed },
+					"the view as of t_cap, not the Watch look")
+				local notes = e.pre[R.tv_left].notes
+				assert.equal(35, notes and notes[1] and notes[1].word.brightness, "its notes carried over")
+			end)
+
+			it("does not carry an earlier stream's `streamed` into the session (2.2 step 4)", function()
+				start_tv()  -- a sync with no session (the room was already on)
+				clock = clock + 60
+				stop_tv()   -- #602's put-back waits, its captures held
+				assert.is_true(e:pre_sync(R.tv_left).streamed)
+				clock = clock + 1
+				assert.is_true(trigger("room_on", 0, "director"))
+				assert.is_false(e:pre_sync(R.tv_left).streamed, "nothing streamed in this session")
+				fire()
+				assert.same({}, puts, "#602's put-back leaves the session's lamps alone")
+				assert.same({}, decided, "and decides nothing: no Lights Put Back for a decision the session holds")
+				clock = clock + 60
+				assert.is_false(trigger("room_off", 0, "director"), "a room off with nothing streamed returns nothing")
+			end)
+		end)
+
+		describe("a capture trigger while one is held (DD23)", function()
+			it("keeps the held capture for a programmed start", function()
+				trigger("room_on", 0, "director")
+				clock = clock + 10
+				event(E.events.lamp_state({ tv_left = { brightness = "20.0" } }))
+				clock = clock + 10
+				assert.is_false(trigger("user_enable", 0, "programming"))
+				assert.equal(60, e:pre_sync(R.tv_left).brightness)
+				assert.truthy(saw("keeps the held state from room_on"))
+			end)
+
+			it("replaces one nothing streamed under for a Navigator's press or a room_on", function()
+				trigger("room_on", 0, "director")
+				clock = clock + 10
+				event(E.events.lamp_state({ tv_left = { brightness = "20.0" } }))
+				clock = clock + 10
+				assert.is_true(trigger("user_enable", 0, "navigator"))
+				assert.equal(20, e:pre_sync(R.tv_left).brightness, "the scene of 21:00, not of 19:00")
+				clock = clock + 10
+				event(E.events.lamp_state({ tv_left = { brightness = "30.0" } }))
+				clock = clock + 10
+				assert.is_true(trigger("room_on", 0, "director"))
+				assert.equal(30, e:pre_sync(R.tv_left).brightness)
+			end)
+
+			it("keeps one a lamp streamed under, until the age cap lets a room_on replace it", function()
+				film(1)
+				event(E.events.lamp_state({ tv_left = { brightness = "20.0" } }))
+				clock = clock + 10
+				assert.is_false(trigger("user_enable", 0, "navigator"))
+				assert.is_false(trigger("room_on", 0, "director"))
+				assert.equal(60, e:pre_sync(R.tv_left).brightness, "not the film's frozen frame")
+				clock = clock + 15 * 3600
+				assert.is_true(trigger("room_on", 0, "director"))
+				assert.equal(20, e:pre_sync(R.tv_left).brightness)
+				assert.is_false(e:pre_sync(R.tv_left).streamed)
+			end)
+
+			it("cancels a waiting return, whatever the trigger, and keeps the capture", function()
+				film(1)
+				trigger("room_off", 0, "director")
+				assert.same({ 3000 }, armed())
+				clock = clock + 1
+				assert.is_true(trigger("user_enable", 0, "programming"))
+				assert.same({}, armed())
+				fire()
+				assert.same({}, puts)
+				assert.equal("session", e:pre_sync(R.tv_left).source)
+			end)
+		end)
+
+		describe("the self-stop (DD21)", function()
+			it("puts nothing back, recalls nothing, keeps the capture and says so once", function()
+				facts = { [R.tv_left] = FACT }
+				trigger("room_on", 0, "director")
+				clock = clock + 5
+				start_tv()
+				clock = clock + 40
+				stop_tv()
+				assert.same({ 5000 }, armed(), "the record's debounced write only")
+				fire()
+				assert.same({}, armed())
+				assert.same({}, puts)
+				assert.same({}, recalls)
+				assert.same({ "session", true }, { e:pre_sync(R.tv_left).source, e:pre_sync(R.tv_left).streamed })
+				local stop = streams[#streams]
+				assert.is_false(stop.started)
+				assert.equal(os.date("%H:%M", clock), stop.area.self_stop)
+				assert.equal("Sync stopped: Living Room TV (the sync stopped on its own at " .. os.date("%H:%M", clock)
+					.. ": the lamps stay as the TV left them)", entertainment.stopped_text(stop.area))
+				assert.same({}, decided, "no decision: nothing was triggered")
+			end)
+
+			it("says nothing of a stream shorter than SELF_STOP_SAY_S, and a stream that returns keeps the session", function()
+				trigger("room_on", 0, "director")
+				start_tv()
+				clock = clock + 10
+				stop_tv()
+				assert.is_nil(streams[#streams].area.self_stop)
+				event(E.events.lamp_state({ tv_left = { brightness = "20.0" } }))
+				start_tv()
+				assert.equal(60, e:pre_sync(R.tv_left).brightness, "the same capture")
+				fire()
+				assert.same({}, puts)
+			end)
+
+			it("puts back at every stop exactly as #602 when no bound box manages the area (DD25)", function()
+				managed[TV] = false
+				trigger("room_on", 0, "director")
+				start_tv()
+				stop_tv()
+				assert.same({ 12000 }, armed())
+				fire()
+				assert.same(rids_of(E.tv_lamps), put_rids())
+				local body = put_for("tv_left").body
+				assert.same({ BEFORE.tv_left.dimming, BEFORE.tv_left.color_temperature }, { body.dimming,
+					body.color_temperature })
+				assert.same({ duration = 10000 }, body.dynamics, "ctx.settings reads empty: the properties' defaults")
+				assert.equal("restored", decided[1].result, "the decision is told for #602's put-back too")
+			end)
+
+			it("ends a session whose box no longer manages the area at the stop, its lamps put back as #602", function()
+				trigger("room_on", 0, "director")
+				start_tv()
+				managed[TV] = false
+				stop_tv()
+				fire()
+				assert.same(rids_of(E.tv_lamps), put_rids())
+				assert.same(BEFORE.tv_left.dimming, put_for("tv_left").body.dimming)
+				assert.same({ on = { on = false }, dynamics = { duration = 5000 } }, put_for("tv_right").body)
+				assert.is_nil(e.sessions[TV])
+			end)
+		end)
+
+		describe("the return at a restore trigger (2.2)", function()
+			it("runs once at room_off after the wait, consuming the capture and deleting the record", function()
+				film(1)
+				assert.is_true(trigger("room_off", 0, "director"))
+				assert.same({ 3000 }, armed())
+				assert.same({}, puts)
+				fire()
+				assert.equal(5, #puts)
+				for _, key in ipairs(E.tv_lamps) do
+					assert.is_nil(e:pre_sync(R[key]), key)
+				end
+				assert.same({ KEY }, deletes)
+				assert.is_nil(store[KEY])
+				assert.equal("Living Room TV: nothing held", held[#held].text)
+				assert.equal(1, #decided)
+				assert.is_false(trigger("room_off", 1, "director"), "the later room_off finds nothing held")
+				fire()
+				assert.equal(5, #puts)
+			end)
+
+			it("runs at user_disable while the room may still be on", function()
+				film(1)
+				assert.is_true(trigger("user_disable", 0, "navigator"))
+				fire()
+				assert.equal(5, #puts)
+			end)
+
+			it("drops the capture silently when no lamp streamed in the session (RC94)", function()
+				trigger("room_on", 0, "director")
+				clock = clock + 600
+				assert.is_false(trigger("room_off", 0, "director"))
+				assert.same({}, armed())
+				fire()
+				assert.same({}, puts)
+				assert.same({}, decided, "no decision, no event")
+				assert.is_nil(e:pre_sync(R.tv_left))
+				assert.is_nil(held[#held].note, "silently: no Last Action")
+			end)
+
+			it("waits while the area streams, at most RETURN_WAIT_MAX_S, then leaves the lamps that still stream", function()
+				trigger("room_on", 0, "director")
+				start_tv()
+				fire()
+				clock = clock + 600
+				trigger("room_off", 0, "director")
+				assert.same({ 60000 }, armed(), "the wait's cap")
+				event(E.events.lamp_mode({ "tv_left" }, "normal"))
+				clock = clock + 61
+				fire()
+				assert.same({ 3000 }, armed())
+				fire()
+				assert.same({ R.tv_left }, put_rids())
+				local notes = decided[1].detail.notes
+				assert.equal("4 lamps still streaming: left as they are", notes[1])
+				assert.truthy(saw("4 lamps still streaming: left as they are"))
+			end)
+
+			it("arms the wait's cap with a whole number of ms, at least 1 (the box's `at` has ms)", function()
+				trigger("room_on", 0, "director")
+				start_tv()
+				fire()
+				e:session_event(TV, "room_off", { at = at(0) + 123, via = "director", seq = 2 })
+				assert.same({ 60123 }, armed())
+				local ms = armed()[1]
+				assert.equal(math.floor(ms), ms)
+			end)
+
+			it("re-arms a waiting return from a later trigger, the cap counting from the first (RC99)", function()
+				trigger("room_on", 0, "director")
+				start_tv()
+				fire()
+				local first = clock
+				trigger("user_disable", 0, "navigator")
+				assert.same({ 60000 }, armed())
+				clock = clock + 30
+				trigger("room_off", 0, "director")
+				local restore = e.restores[TV]
+				assert.same({ first, clock, clock - 10 }, { restore.first_at, restore.stopped_at, restore.since })
+				assert.same({ 60000 }, armed(), "one cap, from the first trigger")
+				stop_tv()
+				fire()
+				assert.equal(5, #puts, "one return")
+				assert.equal(1, #decided)
+			end)
+
+			it("returns a lamp two sessions share once the last session holding it ends (RC104, PB8)", function()
+				local OFFICE = E.area_rids.office
+				managed[OFFICE] = true
+				local function office(kind)
+					return e:session_event(OFFICE, kind, { at = at(0), via = "director", seq = 1 })
+				end
+				assert.is_true(trigger("room_on", 0, "director"))
+				assert.is_true(office("room_on"))
+				assert.equal(TV, e:pre_sync(R.floor).session, "one capture per lamp, from the first area")
+				start_tv()
+				event(E.events.area_status("office", "active"))
+				event(E.events.lamp_mode(E.office_lamps, "streaming"))
+				fire()
+				clock = clock + 60
+				event(E.events.area_status("tv", "inactive"))
+				event(E.events.lamp_mode({ "tv_strip", "tv_left", "tv_right", "tv_bar" }, "normal"))
+				trigger("room_off", 0, "director")
+				fire()
+				assert.same({}, puts_of("floor"), "the Office still streams it")
+				assert.equal(4, #puts)
+				local cap = e:pre_sync(R.floor)
+				assert.same({ OFFICE, true }, { cap and cap.session, cap and cap.streamed },
+					"the Office's session holds it now")
+				assert.equal(OFFICE, store[KEY] and next(store[KEY].areas), "and its record")
+				assert.truthy(store[KEY].areas[OFFICE].lamps[R.floor])
+				clock = clock + 60
+				event(E.events.area_status("office", "inactive"))
+				event(E.events.lamp_mode(E.office_lamps, "normal"))
+				office("room_off")
+				fire()
+				assert.equal(1, #puts_of("floor"), "put back at the last session's return")
+				assert.is_nil(e:pre_sync(R.floor))
+			end)
+
+			it("returns a shared lamp once when the other session never streams it (RC104, idle heir)", function()
+				local OFFICE = E.area_rids.office
+				managed[OFFICE] = true
+				local function office(kind)
+					return e:session_event(OFFICE, kind, { at = at(0), via = "director", seq = 1 })
+				end
+				assert.is_true(trigger("room_on", 0, "director"))
+				assert.is_true(office("room_on"))
+				start_tv()
+				fire()
+				clock = clock + 60
+				stop_tv()
+				trigger("room_off", 0, "director")
+				fire()
+				assert.same({}, puts_of("floor"), "the Office's open session holds it: not returned here")
+				assert.equal(4, #puts)
+				local cap = e:pre_sync(R.floor)
+				assert.equal(OFFICE, cap and cap.session, "the capture passed to the Office")
+				clock = clock + 60
+				office("room_off")
+				fire()
+				assert.equal(1, #puts_of("floor"), "returned once, at the Office's return")
+				assert.is_nil(e:pre_sync(R.floor))
+			end)
+
+			it("drops nothing on a STATE: the box's room view off before or after the room_off changes nothing", function()
+				film(1)
+				rooms[TV] = "off"
+				event(E.events.lamp_state({}))
+				trigger("room_off", 0, "director")
+				event(E.events.lamp_state({}))
+				fire()
+				assert.equal(5, #puts)
+			end)
+		end)
+
+		describe("a hello (DD23)", function()
+			it("drops a capture taken with the room on, nothing sent, and says so", function()
+				film(1)
+				e:session_hello(TV, "off")
+				fire()
+				assert.same({}, puts)
+				assert.is_nil(e:pre_sync(R.tv_left))
+				assert.equal("held room state dropped: the room went off unseen; 5 lamps stay as the TV left them",
+					held[#held].note)
+				assert.equal("Living Room TV: nothing held", held[#held].text)
+			end)
+
+			it("drops one taken with the room unknown, keeps one taken with the room off, and keeps any on a hello of on",
+				function()
+				trigger("user_enable", 0, "programming")
+				assert.equal("unknown", e.sessions[TV].room_at)
+				e:session_hello(TV, "on")
+				assert.is_not_nil(e.sessions[TV])
+				e:session_hello(TV, "off")
+				assert.is_nil(e.sessions[TV])
+				rooms[TV] = "off"
+				trigger("user_enable", 0, "navigator")
+				assert.equal("off", e.sessions[TV].room_at, "a click session (RC100)")
+				e:session_hello(TV, "off")
+				assert.is_not_nil(e.sessions[TV])
+			end)
+
+			it("never drops an armed return: it runs", function()
+				film(1)
+				trigger("room_off", 0, "director")
+				e:session_hello(TV, "off")
+				fire()
+				assert.equal(5, #puts)
+			end)
+		end)
+
+		describe("the drops (2.2 step 5)", function()
+			it("drops a session older than SESSION_MAX_H at a resync, nothing sent", function()
+				film(1)
+				clock = clock + 15 * 3600
+				fetch()
+				assert.is_nil(e.sessions[TV])
+				assert.same({}, puts)
+				assert.equal("held room state dropped: older than 14 hours; 5 lamps stay as they are", held[#held].note)
+			end)
+
+			it("drops at Forget Pairing or an area change, a waiting return included, nothing sent", function()
+				film(1)
+				trigger("room_off", 0, "director")
+				e:session_forget(TV)
+				fire()
+				assert.same({}, puts)
+				assert.equal("held room state dropped: the pairing changed", held[#held].note)
+				assert.same({ KEY }, deletes)
+			end)
+		end)
+
+		describe("persistence (2.3, DD12)", function()
+			it("writes the record at the capture, at the first lamp that streams and at the arming, debouncing the rest",
+				function()
+				trigger("room_on", 0, "director")
+				assert.equal(1, #writes)
+				assert.equal("on", store[KEY].areas[TV].room_at)
+				assert.equal("001788fffe123abc", store[KEY].hue_bridge_id)
+				start_tv()
+				assert.equal(2, #writes, "the first lamp that streams writes at once")
+				assert.same({ 5000 }, armed(), "the later flips once, debounced")
+				fire()
+				assert.equal(3, #writes)
+				stop_tv()
+				trigger("room_off", 0, "director")
+				assert.equal(4, #writes)
+				assert.equal(clock, store[KEY].areas[TV].return_armed_at)
+			end)
+
+			it("writes a tombstone at the end when the context has no persist_delete", function()
+				e = session_ctx({ persist_delete = false })
+				e.ctx.persist_delete = nil
+				fetch()
+				film(1)
+				trigger("room_off", 0, "director")
+				fire()
+				assert.same({}, store[KEY])
+				assert.same({}, deletes)
+			end)
+
+			it("applies a valid record after a restart once the box's hello does not contradict it", function()
+				facts = { [R.tv_left] = FACT }
+				film(1)
+				e:stop()
+				e = session_ctx()
+				fetch()
+				assert.is_nil(e:pre_sync(R.tv_left), "it waits for the hello")
+				e:session_hello(TV, "on")
+				local cap = e:pre_sync(R.tv_left)
+				assert.same({ "session", true, "Evening" }, { cap.source, cap.streamed, cap.scene.name })
+				trigger("room_off", 0, "director")
+				fire()
+				assert.equal(5, #puts)
+			end)
+
+			it("keeps the record through a first resync whose light read failed, and applies it at the next", function()
+				film(1)
+				e:stop()
+				local models = lights.models
+				lights.models = {}  -- the lights GET failed: no lamp is known yet
+				e = session_ctx()
+				fetch()
+				e:session_hello(TV, "on")
+				assert.same({}, deletes, "not judged against lamps nobody has read")
+				assert.truthy(store[KEY])
+				lights.models = models
+				fetch()
+				assert.equal("session", e:pre_sync(R.tv_left).source)
+			end)
+
+			it("neither overwrites the unread record nor lets it replace a session opened before it was read", function()
+				film(1)
+				e:stop()
+				local before = store[KEY]
+				local models = lights.models
+				lights.models = {}
+				e = session_ctx()
+				fetch()
+				writes = {}
+				trigger("user_enable", 0, "navigator")
+				assert.equal(before, store[KEY], "the stored record is not overwritten while it is unread")
+				assert.same({}, writes)
+				lights.models = models
+				fetch()
+				assert.equal("navigator", e.sessions[TV].via, "the session opened since the start is newer")
+				assert.equal("user_enable", store[KEY].areas[TV].trigger, "and is stored once the record was read")
+			end)
+
+			it("meets a hello heard before the first resync", function()
+				film(1)
+				e:stop()
+				e = session_ctx()
+				e:session_hello(TV, "on")
+				fetch()
+				assert.equal("session", e:pre_sync(R.tv_left).source)
+			end)
+
+			it("uses no record of another bridge, and none at all means first sight", function()
+				film(1)
+				e:stop()
+				hue_id = "001788fffe000000"
+				e = session_ctx()
+				fetch()
+				e:session_hello(TV, "on")
+				assert.is_nil(e.sessions[TV])
+				assert.truthy(saw("the room's light held before the restart is not used"))
+				assert.same({ KEY }, deletes)
+			end)
+
+			it("runs an armed return once after a restart inside its wait, and drops an older one", function()
+				trigger("room_on", 0, "director")
+				start_tv()
+				trigger("room_off", 0, "director")  -- armed while the stream still runs
+				e:stop()
+				event(E.events.lamp_mode(E.tv_lamps, "normal"))
+				clock = clock + 30
+				e = session_ctx()
+				fetch()
+				e:session_hello(TV, "off")
+				fire()
+				assert.equal(5, #puts)
+				fire()
+				assert.equal(5, #puts, "once")
+
+				puts = {}
+				trigger("room_on", 0, "director")
+				start_tv()
+				trigger("room_off", 0, "director")
+				e:stop()
+				event(E.events.lamp_mode(E.tv_lamps, "normal"))
+				clock = clock + 200
+				e = session_ctx()
+				fetch()
+				e:session_hello(TV, "off")
+				fire()
+				assert.same({}, puts)
+				assert.truthy(held[#held].note:find("held room state dropped", 1, true))
+			end)
+
+			it("keeps the room_off's wall sensor verdict for a return resumed after a restart (RC133)", function()
+				trigger("room_on", 0, "director")
+				start_tv()
+				trigger("room_off", 0, "director", { ambient = "bright" })
+				assert.equal("bright", store[KEY].areas[TV].return_ambient)
+				e:stop()
+				event(E.events.lamp_mode(E.tv_lamps, "normal"))
+				clock = clock + 30
+				e = session_ctx()
+				fetch()
+				e:session_hello(TV, "off")
+				brights = {}
+				fire()
+				assert.equal(5, #puts)
+				assert.truthy(#brights > 0)
+				for _, b in ipairs(brights) do
+					assert.same({ "bright", "return" }, { b.ambient, b.phase })
+				end
+			end)
+		end)
+
+		describe("the ring (2.3)", function()
+			it("is seeded at the first resync: a lamp that never changed has its baseline", function()
+				assert.equal(60, e:view_at(R.tv_left, 1).brightness)
+				clock = clock + 100
+				event(E.events.lamp_state({ tv_left = { brightness = "20.0" } }))
+				assert.equal(60, e:view_at(R.tv_left, clock - 1).brightness)
+				assert.equal(20, e:view_at(R.tv_left, clock).brightness)
+			end)
+
+			it("takes a change the stream missed at a full resync", function()
+				clock = clock + 100
+				lights.models[R.tv_left].brightness = 33
+				fetch()
+				assert.equal(60, e:view_at(R.tv_left, clock - 1).brightness)
+				assert.equal(33, e:view_at(R.tv_left, clock).brightness)
+			end)
+
+			it("gives the model's present view with no ring (no box manages an area)", function()
+				e = new_e()
+				fetch()
+				lights.models[R.tv_left].brightness = 33
+				assert.equal(33, e:view_at(R.tv_left, 1).brightness)
+			end)
+
+			it("keeps one view per RING_SPACING_S while a dynamic scene animates the lamp", function()
+				dynamic[R.tv_left] = true
+				clock = clock + 100
+				event(E.events.lamp_state({ tv_left = { brightness = "20.0" } }))
+				clock = clock + 2
+				event(E.events.lamp_state({ tv_left = { brightness = "25.0" } }))
+				assert.equal(20, e:view_at(R.tv_left, clock - 1).brightness, "one entry per RING_SPACING_S")
+				assert.equal(25, e:view_at(R.tv_left, clock).brightness, "the newest view held apart, never lost")
+				clock = clock + 5
+				event(E.events.lamp_state({ tv_left = { brightness = "30.0" } }))
+				assert.equal(30, e:view_at(R.tv_left, clock).brightness)
+			end)
+		end)
+
+		describe("words (2.5)", function()
+			it("are every command asked, held or not, whatever it carries", function()
+				e:asked(R.desk, nil)
+				assert.is_true(e:said({ R.desk }, clock))
+				assert.is_false(e:said({ R.desk }, clock + 1))
+				e:asked(R.shelf, { on = false }, "refused")
+				assert.is_true(e:said({ [R.shelf] = true }, clock))
+			end)
+
+			it("count a hold given to a streaming lamp", function()
+				start_tv()
+				clock = clock + 1
+				e:asked(R.tv_left, nil, "refused")
+				assert.is_true(e:said({ R.tv_left }, clock))
+			end)
+
+			it("are a Hue-side change only while an area is active, kept, held or waiting", function()
+				event(E.events.lamp_state({ desk = { brightness = "50.0" } }))
+				assert.is_false(e:said({ R.desk }, 0))
+				trigger("room_on", 0, "director")
+				event(E.events.lamp_state({ desk = { brightness = "60.0" } }))
+				assert.is_true(e:said({ R.desk }, 0))
+			end)
+
+			it("are no animation of a dynamic scene over a non-streamed lamp, but its on flip is", function()
+				trigger("room_on", 0, "director")
+				dynamic[R.desk] = true
+				event(E.events.lamp_state({ desk = { brightness = "50.0" } }))
+				assert.is_false(e:said({ R.desk }, 0))
+				event(E.events.lamp_state({ desk = { on = true } }))
+				assert.is_true(e:said({ R.desk }, 0))
+			end)
+
+			it("are not this module's own echo, nor Hue's late re-read of its fade", function()
+				trigger("room_on", 0, "director")
+				local body = { on = { on = true }, dimming = { brightness = 50 }, dynamics = { duration = 10000 } }
+				assert.is_true(e:send_back(R.desk, body))
+				e:sending(R.desk, body)
+				clock = clock + 1
+				e:sent(R.desk, body)
+				clock = clock + 20  -- the answer plus 3 plus the fade of 10 plus 10: 23 s
+				event(E.events.lamp_state({ desk = { brightness = "57.0" } }))
+				assert.is_false(e:said({ R.desk }, 0))
+				clock = clock + 5
+				event(E.events.lamp_state({ desk = { brightness = "40.0" } }))
+				assert.is_true(e:said({ R.desk }, 0))
+			end)
+
+			it("come from scene_word for each lamp, not for the lamp's own captured scene", function()
+				facts = { [R.tv_left] = FACT }
+				trigger("room_on", 0, "director")
+				assert.equal(1, e:scene_word({ R.tv_left, R.tv_bar }, SCENE))
+				assert.is_true(e:said({ R.tv_bar }, clock))
+				assert.is_false(e:said({ R.tv_left }, clock))
+				assert.equal(2, e:scene_word({ [R.tv_left] = true, [R.tv_bar] = true }, SCENE2))
+			end)
+
+			it("count a Hue-side change of a held lamp that never streamed", function()
+				trigger("room_on", 0, "director")
+				clock = clock + 1
+				event(E.events.lamp_state({ tv_left = { brightness = "20.0" } }))
+				assert.is_true(e:said({ R.tv_left }, clock))
+			end)
+
+			it("start at the area's first start in the session: a Watch macro's command before it is not one (RC37)",
+				function()
+				local t0 = clock
+				trigger("room_on", 0, "director")
+				clock = t0 + 2
+				e:asked(R.tv_left, { brightness = 20 })
+				clock = t0 + 4
+				start_tv()
+				clock = t0 + 5
+				stop_tv()
+				clock = t0 + 6
+				trigger("room_off", 0, "director")
+				fire()
+				assert.is_false(last_input.said({ R.tv_left }))
+				assert.is_false(last_input.lamps[2].reached)
+			end)
+
+			it("count a Hue dimmer's Goodnight 6 s before the trigger (RC84): no warm white", function()
+				settings = { up_ms = 10000, away_ms = 5000, warm_level = 40 }
+				film(10)
+				event(E.events.lamp_state({ shelf = { on = false } }))
+				clock = clock + 6
+				trigger("room_off", 0, "director")
+				fire()
+				assert.is_true(last_input.said(last_input.sync_scope))
+				for _, key in ipairs(E.tv_lamps) do
+					assert.same({ on = { on = false }, dynamics = { duration = 5000 } }, puts_of(key)[1], key)
+				end
+			end)
+
+			it("override a change after a self-stop and before since (RD1)", function()
+				film(1)
+				clock = clock + 20
+				event(E.events.lamp_state({ tv_left = { brightness = "20.0" } }))
+				clock = clock + 100
+				trigger("room_off", 0, "director")
+				fire()
+				assert.is_false(last_input.lamps[2].reached)
+				assert.equal(1, #puts_of("tv_left"))
+			end)
+		end)
+
+		describe("the tree through the plan (2.2 to 2.6)", function()
+			before_each(function()
+				settings = { up_ms = 10000, away_ms = 5000, warm_level = 40 }
+			end)
+
+			it("recalls a scene that covers the lamps, with the come-up time, and puts nothing to them", function()
+				facts = {}
+				for _, key in ipairs(E.tv_lamps) do
+					facts[R[key]] = FACT
+				end
+				scenes_now[SCENE] = { exists = true, smart = false, name = "Evening", group_rid = ROOM, group_type = "room",
+					group_name = "Living Room", scope = { set = room_set, n = 6, complete = true, all = false },
+					level_design = 60 }
+				film(30)
+				trigger("room_off", 0, "director")
+				fire()
+				assert.equal(1, #recalls)
+				assert.equal(SCENE, recalls[1].rid)
+				assert.same({ action = "static", duration = 10000 }, recalls[1].opts)
+				assert.same({}, puts)
+				assert.same({}, decided, "the decision completes at the answer")
+				recalls[1].done("ok")
+				assert.equal("restored", decided[1].result)
+				assert.same({ "Living Room TV", 5, "scene" }, { restored[1].name, restored[1].count, restored[1].how })
+				assert.truthy(saw("Lights put back after the sync: Living Room TV (scene Evening recalled for Living Room, "
+					.. "6 lamps, up over 10 s)"))
+			end)
+
+			it("is not cancelled by a dynamic scene animating a lamp of the scope that never streamed (RC78)", function()
+				for _, key in ipairs(E.tv_lamps) do
+					facts[R[key]] = FACT
+				end
+				scenes_now[SCENE] = { exists = true, smart = false, name = "Evening", group_rid = ROOM, group_type = "room",
+					scope = { set = room_set, n = 6, complete = true, all = false }, level_design = 60 }
+				dynamic[R.shelf] = true
+				film(30)
+				event(E.events.lamp_state({ shelf = { brightness = "70.0" } }))
+				trigger("room_off", 0, "director")
+				clock = clock + 2
+				event(E.events.lamp_state({ shelf = { brightness = "80.0" } }))
+				fire()
+				assert.equal(1, #recalls)
+				assert.is_false(e:said({ R.shelf }, 0))
+			end)
+
+			it("turns every uncovered lamp off in a bright room, on or off before (DD22)", function()
+				verdict = { bright = true, source = "sun", sensor = false }
+				film(30)
+				trigger("room_off", 0, "director")
+				fire()
+				for _, key in ipairs(E.tv_lamps) do
+					assert.same({ { on = { on = false }, dynamics = { duration = 5000 } } }, puts_of(key), key)
+				end
+				assert.equal("return", brights[#brights].phase)
+			end)
+
+			it("brings an uncovered lamp to warm white in a dim room", function()
+				film(30)
+				trigger("room_off", 0, "director", { ambient = "dim" })
+				fire()
+				assert.same({ { on = { on = true }, dimming = { brightness = 40 }, color_temperature = { mirek = 370 },
+					dynamics = { duration = 10000 } } }, puts_of("tv_right"))
+				assert.equal("dim", brights[#brights].ambient, "the box's verdict at the return")
+				assert.truthy(saw("warm white 40 %: the room is dim (sun)"))
+			end)
+
+			it("puts each lamp back to its own state with the fades under Put each lamp back only", function()
+				after = "Put each lamp back only"
+				facts = { [R.tv_left] = FACT }
+				film(30)
+				trigger("room_off", 0, "director")
+				fire()
+				assert.same({}, recalls)
+				local left = puts_of("tv_left")[1]
+				assert.same({ duration = 10000 }, left.dynamics)
+				assert.same({ brightness = 60 }, left.dimming)
+				assert.same({ on = { on = false }, dynamics = { duration = 5000 } }, puts_of("tv_right")[1])
+				assert.equal("before", restored[1].how)
+			end)
+
+			it("puts nothing to a lamp a command reached since since, and says yielded when nothing went", function()
+				for _, key in ipairs(E.tv_lamps) do
+					facts[R[key]] = nil
+				end
+				film(30)
+				for _, key in ipairs(E.tv_lamps) do
+					e:asked(R[key], { on = false })
+				end
+				trigger("room_off", 0, "director")
+				fire()
+				assert.same({}, puts)
+				assert.equal("yielded", decided[1].result)
+				assert.same({}, restored)
+			end)
+		end)
+
+		describe("executing the plan (2.4, 2.7)", function()
+			local function bodies(keys)
+				local out = {}
+				for i, key in ipairs(keys) do
+					out[i] = { rid = R[key], body = { on = { on = true }, dimming = { brightness = 10 * i } } }
+				end
+				return out
+			end
+
+			local function recall(scene, keys, extra)
+				local lamps = {}
+				for i, key in ipairs(keys) do
+					lamps[i] = R[key]
+				end
+				local r = { scene = scene, kind = "scene", action = "static", duration_ms = 10000, name = "Evening",
+					group_rid = ROOM, lamps = lamps, fallback = bodies(keys) }
+				for k, v in pairs(extra or {}) do
+					r[k] = v
+				end
+				return r
+			end
+
+			local function plan_of(p)
+				p.recalls, p.activations = p.recalls or {}, p.activations or {}
+				p.late_scenes, p.puts, p.skipped = p.late_scenes or {}, p.puts or {}, p.skipped or {}
+				p.report = p.report or {}
+				return p
+			end
+
+			it("counts the lamps a failed recall's fallback put back in Last Put-Back (2.9)", function()
+				scripted = function()
+					return plan_of({ recalls = { recall(SCENE, { "tv_left", "tv_bar" }) } })
+				end
+				film(1)
+				trigger("room_off", 0, "director")
+				fire()
+				recalls[1].done("failed", "500")
+				assert.equal(2, #puts)
+				assert.equal("restored", decided[1].result)
+				assert.equal("Living Room TV: 2 lamps as before", entertainment.short_text({ name = "Living Room TV" },
+					decided[1].detail))
+			end)
+
+			it("counts the lamps of #602's put-back (no session) in Last Put-Back (2.9)", function()
+				managed[TV] = nil
+				start_tv()
+				clock = clock + 60
+				stop_tv()
+				fire()
+				assert.equal(5, #puts)
+				assert.equal("restored", decided[1].result)
+				assert.equal("Living Room TV: 5 lamps as before", entertainment.short_text({ name = "Living Room TV" },
+					decided[1].detail))
+			end)
+
+			it("chains recalls whose scopes overlap and starts the others at once", function()
+				scripted = function()
+					return plan_of({ recalls = { recall(SCENE, { "tv_left", "tv_bar" }), recall(SCENE2, { "tv_bar" }),
+						recall("9dae0fa1-0000-4000-8000-0000000sc003", { "floor" }) } })
+				end
+				film(1)
+				trigger("room_off", 0, "director")
+				fire()
+				assert.same({ SCENE, "9dae0fa1-0000-4000-8000-0000000sc003" }, { recalls[1].rid, recalls[2].rid })
+				recalls[1].done("ok")
+				assert.equal(SCENE2, recalls[3].rid)
+				recalls[2].done("ok")
+				assert.same({}, decided)
+				recalls[3].done("superseded")
+				assert.equal(1, #decided)
+				assert.equal(3, restored[1].count, "two lamps and one; the superseded scene sent nothing")
+				assert.same({}, puts)
+			end)
+
+			it("runs the ladder's rungs on an ok: after_puts checked again, then the repeat, which completes the decision",
+				function()
+				scripted = function()
+					return plan_of({ recalls = { recall(SCENE, { "tv_left", "tv_bar" }, { repeat_after_s = 2,
+						after_puts = bodies({ "tv_left", "tv_bar" }) }) } })
+				end
+				film(1)
+				trigger("room_off", 0, "director")
+				fire()
+				recalls[1].done("ok")
+				assert.same({ R.tv_left, R.tv_bar }, put_rids())
+				assert.same({ 2000 }, armed())
+				assert.same({}, decided, "not complete before the repeat is issued")
+				fire()
+				assert.same({ SCENE, SCENE }, { recalls[1].rid, recalls[2].rid })
+				assert.equal(1, #decided)
+
+				puts, recalls = {}, {}
+				film(1)
+				trigger("room_off", 0, "director")
+				fire()
+				e:asked(R.tv_bar, { on = false })
+				recalls[1].done("ok")
+				assert.same({ R.tv_left }, put_rids(), "the lamp a command reached is skipped")
+				fire()
+				assert.equal(1, #recalls, "nor recalled again over the person's word")
+				assert.truthy(saw("is not recalled again: a command came meanwhile"))
+				assert.equal(2, #decided)
+			end)
+
+			it("recalls a person's late scene again through ctx.recall, its lamps put back when it cannot go (PB11)", function()
+				local again = {}
+				e = session_ctx({ recall = function(rid)
+					again[#again + 1] = rid
+					return rid == SCENE
+				end })
+				fetch()
+				scripted = function()
+					return plan_of({ late_scenes = { { scene = SCENE, lamps = { R.tv_left }, fallback = bodies({ "tv_left" }) },
+						{ scene = SCENE2, lamps = { R.tv_bar }, fallback = bodies({ "tv_bar" }) } } })
+				end
+				film(1)
+				trigger("room_off", 0, "director")
+				fire()
+				assert.same({ SCENE, SCENE2 }, again)
+				assert.same({ R.tv_bar }, put_rids(), "SCENE2 could not go: its lamp's own put-back")
+				assert.same({ 2, "mixed" }, { restored[1].count, restored[1].how })
+			end)
+
+			it("sends a failed recall's fallback, and one that cannot start at once", function()
+				scripted = function()
+					return plan_of({ recalls = { recall(SCENE, { "tv_left", "tv_bar" }) } })
+				end
+				film(1)
+				trigger("room_off", 0, "director")
+				fire()
+				recalls[1].done("failed", "404")
+				assert.same({ R.tv_left, R.tv_bar }, put_rids())
+				assert.truthy(saw("scene Evening not recalled: the bridge did not answer; lamps put back"))
+				puts, decided = {}, {}
+				recall_starts = false
+				film(1)
+				trigger("room_off", 0, "director")
+				fire()
+				assert.same({ R.tv_left, R.tv_bar }, put_rids())
+				assert.equal(1, #decided)
+			end)
+
+			it("checks every deferred send again: a command meanwhile keeps its lamp out of a fallback", function()
+				scripted = function()
+					return plan_of({ recalls = { recall(SCENE, { "tv_left", "tv_bar" }) } })
+				end
+				film(1)
+				trigger("room_off", 0, "director")
+				fire()
+				e:asked(R.tv_left, { on = false })
+				recalls[1].done("failed")
+				assert.same({ R.tv_bar }, put_rids())
+				assert.truthy(saw("1 lamp not put back: a command came meanwhile"))
+			end)
+
+			it("cancels a chained recall for its scope on a newer word, its lamps put back as checked", function()
+				scripted = function()
+					return plan_of({ recalls = { recall(SCENE, { "tv_left", "tv_bar" }), recall(SCENE2, { "tv_bar", "floor" }) } })
+				end
+				film(1)
+				trigger("room_off", 0, "director")
+				fire()
+				e:asked(R.floor, { on = false })
+				recalls[1].done("ok")
+				assert.equal(1, #recalls, "the second is not sent")
+				assert.same({ R.tv_bar }, put_rids(), "its lamps' fallback, the floor lamp's word kept")
+				assert.truthy(saw("scene Evening not recalled: a command came as the room went off"))
+			end)
+
+			it("activates the Advanced Lighting scene after the last recall's answer, once", function()
+				als_mod.ENABLED = true
+				als_fact = { id = 7, name = "Movie Mix", cover = { [R.floor] = true }, hue_scenes = {} }
+				als_answer = { true, nil, { [R.floor] = true } }
+				activate_answer = "ok"
+				scripted = function(input)
+					assert.is_true(input.als.ok)
+					assert.is_true(input.als_enabled)
+					return plan_of({ recalls = { recall(SCENE, { "tv_left" }) },
+						activations = { { id = 7, name = "Movie Mix", lamps = { R.floor }, fallback = bodies({ "floor" }) } } })
+				end
+				film(1)
+				trigger("room_off", 0, "director")
+				fire()
+				assert.same({}, activations, "not before the recall answers")
+				recalls[1].done("ok")
+				assert.equal(1, #activations)
+				assert.equal(7, activations[1].fact.id)
+				assert.equal(2, restored[1].count)
+				assert.equal("scene", restored[1].how)
+				e:asked(R.floor, { brightness = 70 })
+				assert.is_false(e:said({ R.floor }, clock), "its own burst")
+				clock = clock + 6
+				e:asked(R.floor, { brightness = 70 })
+				assert.is_true(e:said({ R.floor }, clock), "a person's command after it")
+			end)
+
+			it("sends the activation's fallback when it fails or is refused", function()
+				als_mod.ENABLED = true
+				als_fact = { id = 7, name = "Movie Mix", cover = { [R.floor] = true }, hue_scenes = {} }
+				als_answer = { true, nil, { [R.floor] = true } }
+				activate_answer = "failed"
+				scripted = function()
+					return plan_of({ activations = { { id = 7, name = "Movie Mix", lamps = { R.floor },
+						fallback = bodies({ "floor" }) } } })
+				end
+				film(1)
+				trigger("room_off", 0, "director")
+				fire()
+				assert.same({ R.floor }, put_rids())
+				assert.truthy(saw("Advanced Lighting scene Movie Mix not activated: the agent did not answer; 1 lamp put back"))
+				puts = {}
+				activate_answer, activate_sent = nil, false
+				film(1)
+				trigger("room_off", 0, "director")
+				fire()
+				assert.same({ R.floor }, put_rids())
+			end)
+
+			it("asks the agent nothing at the return while als.ENABLED is false", function()
+				als_fact = { id = 7, name = "Movie Mix", cover = { [R.floor] = true } }
+				als_mod.ENABLED = true
+				trigger("room_on", 0, "director")
+				als_mod.ENABLED = false
+				clock = clock + 5
+				start_tv()
+				stop_tv()
+				trigger("room_off", 0, "director")
+				scripted = function(input)
+					assert.is_nil(input.als)
+					assert.is_false(input.als_enabled)
+					return plan_of({})
+				end
+				fire()
+				assert.equal("nothing", decided[1].result)
+			end)
+		end)
+
+		describe("fades and After A Sync Ends", function()
+			it("keep #602's put-back of a lamp a running dynamic scene animates after its stream, not of one turned off",
+				function()
+				managed[TV] = false
+				dynamic[R.tv_left], dynamic[R.tv_bar] = true, true
+				start_tv()
+				stop_tv()
+				event(E.events.lamp_state({ tv_left = { brightness = "20.0" }, tv_bar = { on = false } }))
+				fire()
+				assert.equal(1, #puts_of("tv_left"), "the animation is no change that reached it (2.5)")
+				assert.same({}, puts_of("tv_bar"), "an on flip is")
+			end)
+
+			it("give #602's put-back the two properties' fades by end state", function()
+				settings = { up_ms = 10000, away_ms = 5000, warm_level = 40 }
+				managed[TV] = false
+				start_tv()
+				stop_tv()
+				fire()
+				assert.same({ duration = 10000 }, put_for("tv_left").body.dynamics)
+				assert.same({ duration = 5000 }, put_for("tv_right").body.dynamics)
+				assert.equal("restored", decided[1].result)
+			end)
+
+			it("puts back at every stop under Put each lamp back only when no session is open", function()
+				after = "Put each lamp back only"
+				assert.equal("Put each lamp back only", e:after_sync())
+				managed[TV] = false
+				start_tv()
+				stop_tv()
+				fire()
+				assert.equal(5, #puts)
+			end)
+
+			it("holds nothing under As Hue decides, and drops a held capture at the next trigger", function()
+				trigger("room_on", 0, "director")
+				after = "As Hue decides"
+				trigger("room_off", 0, "director")
+				assert.is_nil(e.sessions[TV])
+				fire()
+				assert.same({}, puts)
+				assert.same({}, decided)
+			end)
+		end)
+
+		describe("texts (2.9)", function()
+			local area = { name = "Living Room TV" }
+
+			it("restored_text gives the pieces after the lamps' clause, or alone for a scene", function()
+				local detail = { recalled = { { name = "Evening", lamps = 6 } }, up_s = 10,
+					off = { n = 2, bright = 1, scene = 1, source = "light sensor" }, warm = { n = 1, source = "sun" },
+					warm_level = 40, activated = { name = "Evening", lamps = 3, others = 2 },
+					notes = { "1 lamp not put back: it was unreachable" } }
+				assert.equal("Lights put back after the sync: Living Room TV (scene Evening recalled, 6 lamps, up over 10 s; "
+					.. "Advanced Lighting scene Evening activated: 3 lamps and 2 other loads; 1 lamp off: the room is bright "
+					.. "(light sensor); 1 lamp off: the room is back in its scene; 1 lamp warm white 40 %: the room is dim "
+					.. "(sun); 1 lamp not put back: it was unreachable)", entertainment.restored_text(area, 12, "scene", detail))
+				assert.equal("Lights put back after the sync: Living Room TV (2 lamps, their state from before the sync; "
+					.. "scene Evening recalled at 40 %: the room was dimmed)", entertainment.restored_text(area, 2, "before",
+					{ recalled = { { name = "Evening", lamps = 4, level = 40 } } }))
+				assert.equal("Lights put back after the sync: Living Room TV (1 lamp; 1 lamp warm white 40 %: the room is "
+					.. "dim (sun))", entertainment.restored_text(area, 1, nil, { warm = { n = 1 }, warm_level = 40 }))
+				assert.equal("Lights put back after the sync: Living Room TV (5 lamps, their state from before the sync)",
+					entertainment.restored_text(area, 5, "before"), "no detail: #602's text")
+			end)
+
+			it("names the room or zone a scene came back for, and counts its whole scope (2.9)", function()
+				assert.equal("Lights put back after the sync: Living Room TV (scene Evening recalled for Living Room, 6 lamps, "
+					.. "up over 10 s; scene Golden hours activated for Living Room)",
+					entertainment.restored_text(area, 5, "scene", { up_s = 10, recalled = {
+						{ name = "Evening", group_name = "Living Room", lamps = 5, scope_n = 6 },
+						{ name = "Golden hours", kind = "smart", group_name = "Living Room", lamps = 5, scope_n = 6 } } }))
+			end)
+
+			it("short_text and held_text are one line each, the scene's name capped first", function()
+				assert.equal("Living Room TV: scene Evening back, 1 lamp warm white",
+					entertainment.short_text(area, { recalled = { { name = "Evening" } }, warm = { n = 1 } }))
+				assert.equal("Living Room TV: a command came: nothing put back",
+					entertainment.short_text(area, { result = "yielded" }))
+				local long = string.rep("Evening ", 20)
+				assert.is_true(#entertainment.short_text({ name = string.rep("Room ", 30) },
+					{ recalled = { { name = long } } }) <= 75)
+				assert.equal("Living Room TV: nothing held", entertainment.held_text(area, nil))
+				assert.equal("Living Room TV: scene Evening, 6 lamps",
+					entertainment.held_text(area, { n = 6, scene_name = "Evening" }))
+				assert.equal("Living Room TV: Advanced Lighting scene Evening, 4 lamps",
+					entertainment.held_text(area, { n = 4, als = { name = "Evening" } }))
+				assert.equal("Living Room TV: 4 lamps, no scene", entertainment.held_text(area, { n = 4 }))
+				assert.is_true(#entertainment.held_text(area, { n = 4, scene_name = long }) <= 75)
+			end)
+
+			it("session_text reads the held state of an area", function()
+				facts = { [R.tv_left] = FACT, [R.tv_bar] = FACT }
+				assert.equal("Living Room TV: nothing held", e:session_text(TV))
+				trigger("room_on", 0, "director")
+				assert.equal("Living Room TV: scene Evening, 5 lamps", e:session_text(TV))
+			end)
 		end)
 	end)
 end)

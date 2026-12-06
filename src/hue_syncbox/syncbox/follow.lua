@@ -85,11 +85,21 @@
 --                       target selected, else the Composer connection from
 --                              the receiver's second output
 --                              (sources:upstream().first_input, 8.1); why
---                              "selected" | "connection" | "no connection"
+--                              "selected" | "connection" | "no connection" |
+--                              "several connections" (#609 SC20, SL9: more
+--                              than one of the box's inputs has a provider in
+--                              Composer, so none is the target)
 --                       room   "on" | "off" | "bypass" (on, a source that does
 --                              not pass the box) | "unknown"
 --   f:selected(n)     programming's Select HDMI Input or Get Ready chose input
 --                     n (the driver's deps.selected, 8.2)
+--   f:connection_hint(short)  #609 SC20 (docs/syncbox-restore-design.md 5.8):
+--                     on a receiver's second output with more than one of
+--                     the box's HDMI inputs connected in Composer
+--                     (sources:upstream().connected), "several HDMI
+--                     connections" when `short` is true, else "the box has
+--                     several connections in Composer (HDMI 1, HDMI 2)"; nil
+--                     otherwise. Reads the cached bindings only.
 --   f:stop()          a start waiting for its read is forgotten
 --                     (OnDriverDestroyed)
 --
@@ -112,7 +122,10 @@
 -- { mode, syncActive = true }, with hdmiActive = true unless the box reads
 -- on, and hdmiSource = "input<n>" when the receiver is bound to HDMI n and
 -- the box is on another (so a box asleep on that input wakes there with no
--- hdmiSource, #602 5.2); Room Off and a source that leaves the box are
+-- hdmiSource, #602 5.2); with several of the box's inputs connected in
+-- Composer there is no such n and no hdmiSource (#609 SC20: exactly one
+-- connection gives a target, never the lowest of several, SL9); Room Off
+-- and a source that leaves the box are
 -- { syncActive = false } (#602 3.1: the At Room Off and When The Source
 -- Leaves The Box properties are gone). No brightness or intensity: the
 -- room session's levels are syncbox/levels.lua's (#603 3.2). An intent
@@ -675,7 +688,8 @@ function F:wanted()
 	return "sync", string.format("room:%s:%s", tostring(st.selected), tostring(st.kind))
 end
 
--- #602 8.1, 8.2: the put-back's target. -> n, why
+-- #602 8.1, 8.2: the put-back's target. -> n, why. #609 SC20: several
+-- connections give none (sources:upstream() names no first_input then).
 function F:_target()
 	if self.chosen then
 		return self.chosen, "selected"
@@ -684,7 +698,31 @@ function F:_target()
 	if up and up.first_input then
 		return up.first_input, "connection"
 	end
+	if up and type(up.connected) == "table" and #up.connected > 1 then
+		return nil, "several connections"
+	end
 	return nil, "no connection"
+end
+
+-- #609 SC20 (5.8): the Status part (short) or the log line (long) while
+-- more than one of the box's inputs is connected on a second output.
+function F:connection_hint(short)
+	if safe(self, self.wiring) ~= "second_output" then
+		return nil
+	end
+	local up = self:upstream()
+	local list = up and up.connected
+	if type(list) ~= "table" or #list < 2 then
+		return nil
+	end
+	if short then
+		return "several HDMI connections"
+	end
+	local inputs = {}
+	for i, n in ipairs(list) do
+		inputs[i] = "HDMI " .. tostring(n)
+	end
+	return string.format("the box has several connections in Composer (%s)", table.concat(inputs, ", "))
 end
 
 function F:observe(model)

@@ -84,6 +84,11 @@
 --   m:summary()                     the Motion Sensors row: "2 sensors + 1 area on bridge, 1 imported, 2 new"
 --                                   and any missing, unbound or deleted count (owner:row_summary, #325)
 --   m:list_items()                  its drop-down: one line per sensor and area, commas made "‚"
+--   m:light_levels()                the sensors' usable light readings for the restore after a sync
+--                                   (#613, docs/syncbox-restore-design.md 2.6 and 5.3):
+--                                   { rooms = { [Hue room rid] = { lux = highest, n } },
+--                                     outdoor = { lux = highest | nil, n }, away = bool }; read only:
+--                                   no request, no timer, nothing told to any device
 --
 -- ctx fields (all but http optional; driver.lua's module_ctx gives the rest):
 --   http(req, cb)            req = { path, method = "GET" }; the driver adds address and key; cb(result)
@@ -132,6 +137,17 @@ motion.MAX_NAMED = 3
 motion.EARLY_HELLOS_MAX = 200
 motion.PATH = "/clip/v2/resource/"
 motion.CONFIG_TYPE = "motion_area_configuration"
+
+-- The outdoor sensors' models (#613, light_levels): a sensor in no Hue room
+-- counts as the outdoor reading only when its model is one of these
+-- [verified: docs/motion-hue-research.md 85, Philips' table of the outdoor
+-- models; the fixture's porch sensor is an SML002]. An indoor sensor left
+-- unplaced is never judged by an outdoor threshold (RC86).
+motion.OUTDOOR_MODELS = { SML002 = true, SML004 = true }
+
+-- The lux range a reading must lie in to count, as sensor_state takes it
+-- (security review 2026-11-13, #486).
+motion.LUX_MAX = 100000
 
 -- The resync's GETs, one at a time, in this order (docs/motion-design.md
 -- §4.2). The three area types are the Bridge Pro's; once the first answers
@@ -1020,7 +1036,7 @@ function motion:sensor_state(rid, entry)
 	-- Only finite readings in range go to the device, as the device itself
 	-- takes them: lux 0 to 100,000, -40 to 60 °C, a battery 0 to 100 %
 	-- (security review 2026-11-13 C-3, D-5, #486; common/num.lua).
-	local lux = ll and ll.enabled ~= false and ll.valid ~= false and num.within(ll.lux, 0, 100000) or nil
+	local lux = ll and ll.enabled ~= false and ll.valid ~= false and num.within(ll.lux, 0, motion.LUX_MAX) or nil
 	if lux then
 		out.lux = tostring(lux)
 	end
@@ -1059,6 +1075,52 @@ function motion:sensor_state(rid, entry)
 		return out
 	end
 	out.motion, out.motion_changed = tostring(m.motion), m.changed
+	return out
+end
+
+-- #613 (docs/syncbox-restore-design.md 2.6, 5.3): the light readings the
+-- restore after a sync may judge a room by, read from what the module holds
+-- already (the resync's light_level GET and the stream; no request, no
+-- timer). Only sensors count (a record in sensor_records: a device that owns
+-- a `motion` service); a light_level elsewhere stays invisible, as it is to
+-- the devices. A reading counts when its service is not switched off
+-- (`enabled ~= false`), not flagged invalid (`valid ~= false`: a missing flag
+-- counts as valid, the deprecated light_level_valid is still sent,
+-- motion_model.lua), its lux is a finite number within 0 to LUX_MAX (the
+-- filter of sensor_state), and the sensor's Zigbee reading, when it has a
+-- status, says connected (none: usable, S13). A sensor in a Hue room counts
+-- for that room (the highest lux of its sensors and how many); one in no
+-- room counts as `outdoor` only when its model is in OUTDOOR_MODELS (RC86),
+-- and a sensor in another room is never borrowed (RC56). While the bridge is
+-- away (away_since) the answer holds nothing and says `away = true`. The
+-- verdict that reads it ships off (daylight.USE_HUE_SENSORS, DD2, OQ21); a
+-- bridge with no light sensor gets empty `rooms` and `outdoor`.
+function motion:light_levels()
+	local out = { rooms = {}, outdoor = { lux = nil, n = 0 }, away = false }
+	if self.away_since then
+		out.away = true
+		return out
+	end
+	for _, record in pairs(self.sensor_records) do
+		local ll, z = self:service_reading(record, "light_level"), self:service_reading(record, "zigbee")
+		local lux = ll and ll.enabled ~= false and ll.valid ~= false and num.within(ll.lux, 0, motion.LUX_MAX) or nil
+		local connected = not (z and z.status ~= nil and z.status ~= "connected")
+		local into
+		if lux and connected then
+			if record.room ~= nil then
+				into = out.rooms[record.room] or { lux = nil, n = 0 }
+				out.rooms[record.room] = into
+			elseif motion.OUTDOOR_MODELS[record.model_id or ""] then
+				into = out.outdoor
+			end
+		end
+		if into then
+			into.n = into.n + 1
+			if into.lux == nil or lux > into.lux then
+				into.lux = lux
+			end
+		end
+	end
 	return out
 end
 

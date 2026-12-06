@@ -390,6 +390,17 @@ amended from their results before beta stage 3.
 
 ## C5. Bridge ↔ box messages (binding `HUE_SYNCBOX`)
 
+**Amended 2026-12-05 (#613,
+[`syncbox-restore-design.md`](syncbox-restore-design.md) 5.7, DD19, DD23):**
+the box tells the bridge about the room's power and Control4's sync clicks,
+so that the bridge captures the room's light when the room powers on or a
+sync is started from Control4 and returns it when the room powers off or the
+sync is stopped from Control4. Every addition is additive: an older peer
+ignores what it does not know (an older bridge's dispatcher logs one debug
+line for `HUE_SYNCBOX_ROOM`; an older box never says `sessions`, so its area
+keeps #602's per-stop put-back). The rows they change carry a "(#613)" mark;
+the names they add become fixed at release like the rest.
+
 All values are strings, as the existing messages are. `device_id` (stage 2,
 #534): Control4 gives a receiver no sender identity (#483), so the bridge
 answers only a device it sees bound on its connection 2. The stream label
@@ -402,15 +413,30 @@ names a box only when exactly one bound box of this bridge has the area.
 | `HUE_SYNCBOX_AREA` | bridge → box | `id`, `status` (`active`/`inactive`), `streamer` (`this_box`/`other`/`none`) | A stream starts or stops on any area. The box reads its own state at once; nothing else changes |
 | `HUE_SYNCBOX_STOP_AREA` | box → bridge | `area_id` | When the box reports the bridge busy as it starts syncing (O12, automatic): the bridge PUTs `action: stop` on the area with its own key (check T6), then the box starts its sync and fires Sync Taken Over |
 | `HUE_SYNCBOX_GOODBYE` | box → bridge | `device_id`, `box_id` | Unbind or removal |
-| `HUE_SYNCBOX_STATE` | box → bridge | `device_id`, `box_id`, `bridge_id`, `area_id`, `syncing` | Stage 4 (#568): the box's sync state changed, or it got an AREA; the stream label and W10's guard read it. HELLO carries `syncing` too. Since #586 both carry `keeping` (`"true"` while the Resume Guard holds through a resync): the bridge defers the put-back and holds the label and the lamps' streaming state for at most `KEEP_CAP_S`. Since #602 ([`syncbox-awake-design.md`](syncbox-awake-design.md) 7.6) `keeping` is also `"true"` while a cure's window runs, so its few seconds of stop put no lamp back |
+| `HUE_SYNCBOX_STATE` | box → bridge | `device_id`, `box_id`, `bridge_id`, `area_id`, `syncing` | Stage 4 (#568): the box's sync state changed, or it got an AREA; the stream label and W10's guard read it. HELLO carries `syncing` too. Since #586 both carry `keeping` (`"true"` while the Resume Guard holds through a resync): the bridge defers the put-back and holds the label and the lamps' streaming state for at most `KEEP_CAP_S`. Since #602 ([`syncbox-awake-design.md`](syncbox-awake-design.md) 7.6) `keeping` is also `"true"` while a cure's window runs, so its few seconds of stop put no lamp back. (#613) Both also carry `sessions` (`"true"`: this box sends `HUE_SYNCBOX_ROOM`) and `room` (`on`, `off` or `unknown`: the box's current view of the room); `link:update` sends a STATE when only `room` or `sessions` changed, so a room change follows its ROOM event within milliseconds. **A STATE's `room` is the box's view and nothing more**: the bridge reads it for `session_of` and never drops a capture or cancels a return on it. Only a HELLO reconciles: one that says `off` drops a capture taken with the room `on` or `unknown` when no return is armed (a `room_off` was missed), keeps a capture taken with the room `off`, and runs an armed return (`session.reconcile`). A HELLO resets the box's ROOM `seq` state on the bridge. An area is session-managed only while a bound box that names it said `sessions` in its last HELLO or STATE |
 | `HUE_SYNCBOX_STOPPED` | bridge → box | `area_id`, `ok`, `reason` (`stopped`, `another_box`, `no_area`, `not_linked`, `failed`, `busy`), `by`, `detail` | Stage 4: the answer to a `STOP_AREA` |
 | `HUE_SYNCBOX_ASK_HELLO` | bridge → box | none | Stage 4: to a device bound on connection 2 the bridge has no hello from (each resync, at most once per device per run, and on binding); the box answers with HELLO, `syncing` included. Only a hint |
+| `HUE_SYNCBOX_ROOM` (#613) | box → bridge | `device_id`, `box_id`, `bridge_id`, `area_id`, `event` (`room_on`, `room_off`, `user_enable`, `user_disable`), `at` (decimal epoch milliseconds, `C4:GetTime` at the first signal, written with `%.0f`), `seq` (a decimal counter, increasing for the whole run of the box driver), `via` (`director`, `room`, `stop`, `navigator`, `programming` or `follow`: for logs only), `ambient` (optional, `bright` or `dim`: the box's verdict on its bound wall sensor's last usable reading, left out when it has none) | The room powered on or off by the wiring's own edge (#603's edge table), or a Control4 start or stop of the sync (the Navigator's Hue Sync button, programming's Start, Stop or Toggle Sync), sent when the write is queued. `room_on` and `user_enable` capture, `room_off` and `user_disable` return ([`syncbox-restore-design.md`](syncbox-restore-design.md) 2.2). Sent only when the box knows its area and a bridge is bound; nothing without one of the four events or a time. No `mode` field is sent |
 
 The trust rules of #483 apply on both sides:
 - A box acts on bridge messages only as hints.
 - The bridge acts on `STOP_AREA` only for an area that exists, and logs the
   sender.
 - The bridge's key never travels.
+- (#613) The bridge acts on `HUE_SYNCBOX_ROOM` under rules no weaker than
+  `STOP_AREA`'s, because a forged `room_off` would recall a scene: only from
+  a device Director shows bound on connection 2; a known box that sent a
+  hello, with an equal `box_id`; this bridge's id when the message gives
+  one; the `area_id` that box reported; one of the four events; `at` and
+  `seq` digits only; at most four per ten seconds per box; and
+  `session.accept`'s timing rules (an `at` no more than 30 s behind or 5 s
+  ahead of the bridge's clock, a `seq` newer than the box's last since its
+  HELLO, the same event for the same area within 5 s taken once). Anything
+  else is dropped with a debug line. Unknown values of `sessions`, `room`,
+  `via` and `ambient` are read as left out, so a newer box's word never
+  unlinks it. Residual risk: a forged message with the box's device id and a
+  very large `seq` would hold the box's real events back until its next
+  HELLO, since the bridge cannot tell who sent it (#483).
 
 ## C6. The bridge's changes (`src/hue_bridge/`)
 

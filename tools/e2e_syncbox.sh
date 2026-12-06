@@ -15,7 +15,9 @@
 #            name; levels (#603); resync (#586), which is resync-inline,
 #            resync-stops, resync-av, resync-receiver, resync-second and
 #            resync-bridge; awake (#602), which is awake-inline,
-#            awake-second and awake-bridge (default all)
+#            awake-second and awake-bridge; restore (#613), which is
+#            restore-scenes, restore-default, restore-sessions,
+#            restore-restarts, restore-als and restore-sources (default all)
 #   --trace  print every HTTPS exchange of the transport
 #   --keep   keep the temporary directory (the fakes' logs, the drivers')
 #
@@ -45,8 +47,15 @@
 #      Hue Bridge driver and a Hue Light run in the same process); and the
 #      rest-awake suites (#602): awake-inline HSB2 0A1B2C3D4E76,
 #      awake-second HSB2_second_output 0A1B2C3D4E77, awake-bridge HSB2
-#      0A1B2C3D4E78 (with the bridge, as resync-bridge). The resync, awake
-#      and levels fakes run at --time-scale RESYNC_FAKE_TIME_SCALE (0.001):
+#      0A1B2C3D4E78 (with the bridge, as resync-bridge); and the room
+#      session's suites (#613, docs/syncbox-restore-design.md 6.3), each with
+#      the bridge as awake-bridge but restore-sources: restore-scenes HSB2
+#      0A1B2C3D4E79, restore-default HSB2 0A1B2C3D4E7A, restore-sessions HSB2
+#      0A1B2C3D4E7B, restore-restarts HSB2 0A1B2C3D4E7E, restore-als HSB2
+#      0A1B2C3D4E7C, restore-sources HSB2_behind_receiver 0A1B2C3D4E7D
+#      (#609, the box alone). The resync,
+#      awake, restore and levels fakes run at --time-scale
+#      RESYNC_FAKE_TIME_SCALE (0.001):
 #      the box's clock moves only by the harness's "advance" events, in step
 #      with the driver's. One fake per group keeps a busy
 #      group from slowing another's answers past the scaled timeouts;
@@ -68,8 +77,8 @@
 #                    takes 3 s; the pairing window is held open longer, see
 #                    the Lua script)
 #   RESYNC_FAKE_TIME_SCALE  the fake's --time-scale for the resync-*,
-#                    awake-* and levels groups (default 0.001: the box's
-#                    clock only moves when the harness advances it)
+#                    awake-*, restore-* and levels groups (default 0.001: the
+#                    box's clock only moves when the harness advances it)
 #   JOBS             how many groups run at once (default: nproc; 1 runs
 #                    them one after the other)
 set -euo pipefail
@@ -162,7 +171,8 @@ cp src/hue_syncbox/certs/decoy.pem "$WORK/archive/certs/decoy.pem"
 # system's pick), so that no fake serves two groups at once.
 SUITE_GROUPS=("pinning,flows,faults,devhooks,models" routing-inline routing-onein routing-receiver routing-second
 	routing-faults programming buttons levels offers area-name takeover resync-inline resync-stops resync-av
-	resync-receiver resync-second resync-bridge awake-inline awake-second awake-bridge)
+	resync-receiver resync-second resync-bridge awake-inline awake-second awake-bridge restore-scenes restore-default
+	restore-sessions restore-restarts restore-als restore-sources)
 GROUP_BOXES=(
 	"HSB2:0A1B2C3D4E5F HSB2:0A1B2C3D4E60 HSB1:0A1B2C3D4E61 HSB3:0A1B2C3D4E62 HSB3_standalone:0A1B2C3D4E63"
 	"HSB2:0A1B2C3D4E64"
@@ -185,11 +195,17 @@ GROUP_BOXES=(
 	"HSB2:0A1B2C3D4E76"
 	"HSB2_second_output:0A1B2C3D4E77"
 	"HSB2:0A1B2C3D4E78"
+	"HSB2:0A1B2C3D4E79"
+	"HSB2:0A1B2C3D4E7A"
+	"HSB2:0A1B2C3D4E7B"
+	"HSB2:0A1B2C3D4E7E"
+	"HSB2:0A1B2C3D4E7C"
+	"HSB2_behind_receiver:0A1B2C3D4E7D"
 )
 # The name each group's own box goes by in E2E_ROUTING (none for the first).
 ROUTING_NAMES=("" inline onein receiver second faults programming buttons levels offers area takeover
 	resync_inline resync_stops resync_av resync_receiver resync_second resync_bridge awake_inline awake_second
-	awake_bridge)
+	awake_bridge restore_scenes restore_default restore_sessions restore_restarts restore_als restore_sources)
 # The fake's --time-scale of a group (scale_of: FAKE_TIME_SCALE). The Resume
 # Guard's groups (#586), the rest-awake ones (#602) and the levels (#603, a
 # resync within a session) run the box's clock at 0.001: it moves only by the
@@ -201,7 +217,7 @@ RESYNC_FAKE_TIME_SCALE="${RESYNC_FAKE_TIME_SCALE:-0.001}"
 STAGE4_SUITES=" programming buttons offers area-name takeover "
 
 # The suites of a group that --only names ("routing" names every routing-*,
-# "resync" every resync-*, "awake" every awake-*).
+# "resync" every resync-*, "awake" every awake-*, "restore" every restore-*).
 wanted_in() {
 	local group="$1" out="" suite item
 	local -a names items
@@ -215,7 +231,8 @@ wanted_in() {
 		for item in "${items[@]}"; do
 			if [[ "$item" == "$suite" || ("$item" == routing && "$suite" == routing-*) ||
 				("$item" == stage4 && "$STAGE4_SUITES" == *" $suite "*) ||
-				("$item" == resync && "$suite" == resync-*) || ("$item" == awake && "$suite" == awake-*) ]]; then
+				("$item" == resync && "$suite" == resync-*) || ("$item" == awake && "$suite" == awake-*) ||
+				("$item" == restore && "$suite" == restore-*) ]]; then
 				out+="${out:+,}$suite"
 				break
 			fi
@@ -268,7 +285,7 @@ fi
 
 scale_of() {
 	case "${SUITE_GROUPS[$1]}" in
-	resync-* | awake-* | levels) printf '%s' "$RESYNC_FAKE_TIME_SCALE" ;;
+	resync-* | awake-* | restore-* | levels) printf '%s' "$RESYNC_FAKE_TIME_SCALE" ;;
 	*) printf '%s' "$FAKE_TIME_SCALE" ;;
 	esac
 }

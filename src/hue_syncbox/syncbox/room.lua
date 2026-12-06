@@ -27,8 +27,8 @@
 --                     value was one of ours. After the baseline every
 --                     change re-arms a SETTLE_MS settle (never longer than
 --                     SETTLE_MAX_MS from the first change), then
---                     on_change(state, prev) if the state differs from the
---                     last one reported (W11, W12, W19)
+--                     on_change(state, prev, first_ms) if the state differs
+--                     from the last one reported (W11, W12, W19)
 --   r:state()         the last state reported (baseline or change), a copy,
 --                     or nil
 --   r:following()     the room id and its name, or nil
@@ -56,7 +56,12 @@
 --                             values after start or after a new room is
 --                             followed. Never a command (W15; contracts C1.9,
 --                             edge case C14).
---   on_change(state, prev)    a settled change
+--   on_change(state, prev, first_ms)  a settled change; `first_ms` (#613,
+--                             docs/syncbox-restore-design.md 5.8b) is the
+--                             clock's time (now(), epoch ms) of the first
+--                             variable change of this settle, the room's first
+--                             signal, which the settle reports about a second
+--                             later
 --   on_trouble(text, room_id, reason)  the room cannot be followed (W16):
 --                             reason "register" (the listener raised: the
 --                             variable does not exist) or "no answer" (no
@@ -571,6 +576,9 @@ function R:retry()
 end
 
 local function settled(self)
+	-- #613 (docs/syncbox-restore-design.md 5.8b): the time of the first change of this settle, read
+	-- before it is cleared, goes to on_change as its third argument (the room's first signal).
+	local since = self.pending_since
 	self.settle_timer, self.pending_since = nil, nil
 	local s = self:build()
 	if same_state(s, self.last) then
@@ -579,7 +587,7 @@ local function settled(self)
 	local prev = self.last
 	self.last = s
 	self.log.debug("Sync box: %s now %s (selected %s)", room_label(self), s.kind, tostring(s.selected))
-	call(self, "change", copy_state(s), copy_state(prev))
+	call(self, "change", copy_state(s), copy_state(prev), since)
 end
 
 function R:on_variable(device, variable, value)

@@ -2593,6 +2593,257 @@ programming on the box device.
      stays until the room next turns off. Paste **Status**.
      - **Done:** open.
 
+## X. 2.0 beta 9: the room comes back after the film, and the sources' lifecycle (#613, #609)
+
+Written on 2026-12-06 from the contract
+([`syncbox-restore-design.md`](syncbox-restore-design.md) §2.2 to §2.9,
+§3.3, §3.5, §5.6 to §5.9 and RM1 to RM18 of §7), before the build; check
+every quoted text against the first build that brings it and paste what
+differs. The owner's manuals say the same in prose: the Hue Bridge device's
+Documentation tab, chapter 17 ("When the room goes off after a sync") and
+16.4, and the Hue Sync Box device's sections 4, 5 ("When a source is
+deleted, replaced, renamed or restored") and 13 ("A wall sensor for bright
+or dim"). With the box device connected to the bridge, the bridge now
+remembers the room's lights when the room powers on or a sync is started
+from Control4, and brings them back when the room powers off or the sync is
+stopped from Control4: the Hue scene that was on, recalled for its whole
+room or zone, or, where none was on, the lamps that synced off in daylight
+and a warm white when it is dim; a sync that stops by itself changes nothing
+until then. The Advanced Lighting return ships switched off (`als.ENABLED`
+false) until its probes pass (step 217). New on the bridge: three
+properties, a third value of **After A Sync Ends**, two read-only rows, the
+event **Lights Put Back** and two variables; on the box device: the
+connection **Ambient Light Level (Follower)** and the property **Ambient
+Bright From**. No `<capabilities>` change, so no controller reboot
+[assumed, RM16: step 202 settles it]. The Windows session reads Composer and
+the Lua output and makes the one connection of step 205 (standing approval:
+no need to ask); the owner turns the room on and off, presses the Hue Sync
+button, covers a sensor and watches the lamps. None of these steps blocks
+the beta, and none of the measurements of §7 that run on the VM (RM1, RM2,
+RM4 to RM7, RM12) is a step here. Each step takes under a minute; do them
+one at a time, and the owner's steps only when he is free (no film on).
+
+Setup: the bedroom's Hue Sync Box device, connected to the Hue Bridge
+(**Hue Sync Boxes**), as for sections V and W. `Debug Mode` On on the Hue
+Bridge and on the box device **before** the install, so that step 202 sees
+the lines of the drivers' start, and Off at the end (step 218). The Hue
+Bridge's **After A Sync Ends** reads `Put the lights back` (the default),
+except in step 215. "The scene" below is a Hue scene of the bedroom's Hue
+room, for example the one its Hue Scene device plays; "the lamp" is the
+lamp of the bedroom's entertainment area. The house has no programming on
+the box device and none on the bridge's events.
+
+201. **Before the install: the box's HDMI connections** (§3.3 SC20; RM15).
+     Read only, from the Windows session, before the build goes on. In
+     Composer's **Connections** view, select the bedroom's Hue Sync Box
+     device and list every HDMI input (**HDMI 1** to **HDMI 4**, video and
+     audio) that has a connection, with what it connects to. Expected for
+     the house (a receiver's second output): none, or exactly one. With
+     two or more, this beta takes none: the start names no input and the
+     input is not put back during a film, and **Status** ends `Attention:
+     several HDMI connections`; say so before the install, so the developer
+     can decide which connection goes. Paste the list.
+     - **Done:** open.
+202. **Install: the new rows, no reboot** (§2.8, §2.9, §5.6; RM16). Install
+     the build in place (step 1, or the deploy brief). Paste what Composer
+     asks, if anything (expected: nothing, no "Restart Director?"). On the
+     Hue Bridge: **Driver Version** is the new build; beside **After A Sync
+     Ends** the rows **Lights Come Up Over (s)** (`10`), **Lights Fade Away
+     Over (s)** (`5`) and **Warm White Level (%)** (`40`), each with a
+     tooltip; **After A Sync Ends** still reads `Put the lights back` and its
+     list holds `Put the lights back`, `As Hue decides` and `Put each lamp
+     back only`; the read-only rows **Last Put-Back** (empty) and **Held
+     Room State**. On the box device: **Ambient Bright From** (`50`). The
+     two devices' Lua output holds no error at the start. Paste both
+     Properties pages and the list's items. **If a row or the list's third
+     item is missing:** select another device, come back once and read
+     again; if it is still missing, the install needs the controller's
+     reboot after all: say so, and the owner reboots the controller from
+     System Manager (step 1's note), then File » Refresh Navigators.
+     - **Done:** open.
+203. **Programming and Connections: the event, the variables, the
+     connection** (§2.9, §5.8b; RM16). Read only. In **Programming**, select
+     the Hue Bridge: its events are **Sync Started**, **Sync Stopped** and
+     **Lights Put Back** (`When <bridge name> has finished putting the
+     lights back after a sync`), in that order; among its variables,
+     `Lights Put Back Area` and `Lights Put Back Result` (both empty). The
+     box device's commands, events and variables are as in section W. In
+     **Connections**, the box device lists the input **Ambient Light Level
+     (Follower)**, unbound. If one is missing, the same as step 202. Paste
+     what Programming and Connections show.
+     - **Done:** open.
+204. **The bedroom's wall devices with an ambient sensor** (§2.6, DD24;
+     RM18). Read only, from the Windows session. In **Connections**, for each
+     wall dimmer, keypad dimmer and switch in the bedroom, whether it has an
+     output **Ambient Light Level (Source)**, and where each sits in the room
+     (the owner says, if the session cannot tell: by the door, beside a
+     lamp). Paste the list. Nothing is connected in this step.
+     - **Done:** open.
+205. **Connect one wall sensor to the box** (§6.5 step 7, DD24; RM18). The
+     Windows session connects the **Ambient Light Level (Source)** output of
+     the bedroom wall device the owner picks from step 204 (one away from
+     the lamps; the keypad dimmer if in doubt) to the box device's
+     **Ambient Light Level (Follower)**: in **Connections**, the box
+     device's row in the top pane, dragged to the wall device in the lower
+     list (`docs/composer-remote.md`). Then the box device's Lua output (its
+     `Debug Mode` On) shows the bind with the wall device's id and the
+     output's binding number, and the wall device's Sensing reads Source.
+     The owner covers the sensor with a hand for 20 seconds, then uncovers
+     it: the Lua output shows readings (`LEVEL`) that fall and rise again
+     (the first one after the bind reads 0 and is ignored). Paste the bind
+     line with its binding number (400 is expected for a keypad dimmer; a
+     switch's is RM18's question), the readings with their times, and what
+     **Status** reads (expected: no `ambient sensor` part once a reading
+     came). The calibration of **Ambient Bright From** (readings at night
+     with the lamps off, in the evening with them on, at an overcast and a
+     sunny noon, with the TV on) is parked: paste a reading whenever one of
+     those moments comes, never wait for one.
+     - **Done:** open.
+206. **The sensor after an update** (§5.8b; RM18, RC125). At the next
+     install of the box driver after step 205 (this beta's, a later one or
+     a reinstall of the same file), 30 seconds after the driver's start the
+     box device's Lua output shows the connection made again (`ambient
+     sensor: the connection to device <id> was made again after the driver
+     started (output <n>, …`), and a cover of the sensor brings a reading.
+     Paste the line and the reading. If no reading comes, the re-bind did
+     not work: paste the warning line instead.
+     - **Done:** open.
+207. **Source Sync Modes after the update** (§3.4, §3.5, SL11; RM13). Read
+     only. On the box device: the whole text of **Source Sync Modes** as it
+     stands (the Game Console line of 2026-12-04 included), and the Lua
+     output's line from the driver's start `source modes: <n> kept, <n>
+     renamed, <n> held, <n> gone; connected: <inputs>`. Then open the action
+     **Set Source Sync Mode** and paste every entry of its **Source** list
+     (expected: no `Offer:`, `Held:` or `Forget gone sources` entry unless a
+     row reads `(device gone)`); close it with Cancel. **Status** ends with
+     no `sources:` part unless one waits. Paste all of it.
+     - **Done:** open.
+208. **The id kinds** (SL1, SC9; RM13). Only while a `--dev` build is
+     installed for the probes of step 217, never on the release: the
+     developer runs the reads of RM13 through the dev loop's `Run Lua`
+     (the kind of id the followed room's variable 1000 and
+     `GetBoundProviderDevice` give for the bedroom's sources, and what
+     `C4:GetDeviceData(<id>, "manufacturer")` and `"model"` answer for a
+     protocol id). The Windows session pastes nothing here unless asked.
+     - **Done:** open.
+209. **Room On: the room remembered** (§2.3, DD17, DD20; RM8). Owner step.
+     The bedroom off, the lamp off, the scene on in the bedroom (from its
+     Hue Scene device or the Hue app) and left a minute. The owner turns the
+     bedroom on to the Apple TV through the box (as he usually starts a
+     film, Watch programming included) and says when. Within a few seconds
+     the bridge's **Held Room State** reads `<area>: scene <the scene>, <n>
+     lamps` (or `<area>: <n> lamps, no scene`, if the scene was not active
+     in Hue any more), and the lamp syncs. Paste **Held Room State**, and
+     from the Lua output with their times: the box device's first-signal
+     line for the room's change and its `HUE_SYNCBOX_ROOM` line (`room_on`,
+     via `follow`), and the bridge's lines for the message and the capture.
+     The seconds between the first signal and the bridge's capture, and
+     anything the Watch programming did to the lights in them, are RM8's
+     answer.
+     - **Done:** open.
+210. **Room Off: the scene comes back** (§2.2, §2.4, §2.9; RM3). Owner
+     step, after the film of step 209 has synced for at least a minute. The
+     owner turns the bedroom off and watches the lamp and the room. About 4
+     seconds after the sync stops (the wait, then 3 seconds) the scene is
+     recalled for the bedroom's Hue room and fades up over about 10 seconds:
+     the lamp from the TV's last colours to the scene, and the room's other
+     lamps to the scene too, whatever was done to them during the film
+     (owner: did the lamp fade from the TV's last frame, or jump, or stay?
+     That is RM3). The bridge's **Last Action** reads `Lights put back after
+     the sync: <area> (scene <the scene> recalled for <room>, <n> lamps, up
+     over 10 s)`, **Last Put-Back** `<area>: scene <the scene> back`,
+     **Held Room State** `<area>: nothing held`; the variables
+     `Lights Put Back Area` and `Lights Put Back Result` read `<area>` and
+     `restored`. Paste the rows, the variables and what the owner saw.
+     - **Done:** open.
+211. **No scene: off or a warm white** (§2.6, DD22; RM11). Owner step,
+     whenever he is free (after dark it shows the warm white, in daylight
+     the off; either passes, and nobody waits for the other). The bedroom
+     off, no Hue scene active in its room (the lamps set by hand, or all
+     off), the room turned on to the Apple TV and synced for a minute, then
+     turned off. After dark (by the sun: from 30 minutes before sunset) the
+     lamp fades up to a warm white at 40 % over about 10 seconds; in
+     daylight it fades out over about 5 seconds and stays off. With the wall
+     sensor of step 205 connected, a covered sensor before the film counts
+     as dim whatever the sun says. **Last Action** reads `Lights put back
+     after the sync: <area> (… 1 lamp warm white 40 %: the room is dim
+     (sun))`, or `(… 1 lamp off: the room is bright (sun))`, with `wall
+     sensor` in the bracket when the sensor decided. Paste **Last Action**,
+     **Last Put-Back**, and whether the warm white faded up from the TV's
+     last colours or from dark (owner: RM11). The developer may send the
+     lamp one warm-white body from the VM instead, for the owner's eyes
+     only.
+     - **Done:** open.
+212. **A sync that stops by itself: nothing moves** (§2.2 step 2, DD21;
+     OQ14). Owner step. The bedroom on and syncing with the scene
+     remembered (step 209's start). The owner stops the sync in the Hue Sync
+     app (a stop that is not Control4's) after at least 30 seconds. The lamp
+     keeps the TV's last colours and nothing comes back; the box device
+     does not resume it (`Sync ended with no sign of an HDMI change; not
+     resumed. …`); the bridge's **Last Action** reads `Sync stopped: <area>
+     (the sync stopped on its own at <hh:mm>: the lamps stay as the TV left
+     them)` and **Held Room State** still names the scene. Then the owner
+     presses the **Hue Sync** button in Navigator once: the sync starts
+     again and **Held Room State** is unchanged (the first remembered room
+     stays once a lamp has synced). Paste both **Last Action** rows and
+     **Held Room State** twice.
+     - **Done:** open.
+213. **A Navigator stop with the room on** (§2.2, DD19, OQ19; RM17). Owner
+     step, from step 212's sync. The owner presses the **Hue Sync** button
+     once to stop the sync and keeps the TV on: about 4 seconds later the
+     room comes back to the scene, as in step 210, with the room still on.
+     The box device's Lua output (its `Debug Mode` On) has the press's
+     `SELECT` line with its parameter names (RM17) and the
+     `HUE_SYNCBOX_ROOM` line (`user_disable`, via `navigator`). Then the
+     owner turns the room off: nothing more happens (**Held Room State**
+     already reads `nothing held`). Paste the two box lines, the bridge's
+     **Last Action** and what the owner saw.
+     - **Done:** open.
+214. **Goodnight wins** (§2.5, DD3; OQ2). Owner step. The room on and
+     syncing with the scene remembered. The owner turns the bedroom's Hue
+     lights off (the Hue Scene device's off, or a keypad) and the room off
+     within a few seconds of each other. The scene does **not** come back:
+     the lamp fades out and stays off, and the room's other lamps stay off.
+     **Last Action** reads `Lights put back after the sync: <area> (…)`
+     naming `scene <the scene> not recalled: a command came as the room went
+     off` or `1 lamp off: a command came as the room went off`;
+     `Lights Put Back Result` reads `yielded` or `restored` (the lamp's off
+     was sent). Paste **Last Action**, **Last Put-Back** and the variables.
+     - **Done:** open.
+215. **Put each lamp back only** (§2.2, DD10). Set the bridge's **After A
+     Sync Ends** to `Put each lamp back only` and click **Set**. Owner step:
+     the scene on, the room on and synced for a minute, the room off. The
+     lamp alone fades back to its own state from before the film (about 10
+     seconds; 5 to off); the room's other lamps are not touched; no scene is
+     recalled. **Last Action** reads `Lights put back after the sync: <area>
+     (1 lamp, their state from before the sync)`. Set **After A Sync Ends**
+     back to `Put the lights back`. Paste that **Last Action** and what the
+     owner saw.
+     - **Done:** open.
+216. **An update in the middle of a film** (§2.3, DD12, RC105). Only if an
+     install falls during a film by itself; never started for this step.
+     After it, **Held Room State** names the remembered room again once the
+     box device has greeted the bridge, and the room's off brings it back
+     as in step 210. Paste **Held Room State** after the install and
+     **Last Action** after the room's off.
+     - **Done:** open.
+217. **The Advanced Lighting probes** (§2.7; RM14,
+     [`advanced-lighting-agent-research.md`](advanced-lighting-agent-research.md)
+     section 9). Only with a `--dev` build installed and the owner free, one
+     probe at a time in the order of that section, AP1 to AP8 read-only,
+     then AP9 and last AP10 alone (the two writes, each on a throwaway
+     scene the Windows session makes and removes). The probes run from the
+     dev loop's `Run Lua` or the bridge's Lua command window; their findings
+     go to #613 as comments with placeholders, and decide `als.ENABLED` and
+     `daylight.USE_AGENT`. A release goes back on afterwards. Paste what
+     each probe's chunk prints, names and ids replaced.
+     - **Done:** open.
+218. **Clean up.** Set `Debug Mode` Off on the Hue Bridge and the box
+     device. **After A Sync Ends** reads `Put the lights back`; the wall
+     sensor of step 205 stays connected. Paste the bridge's **Held Room
+     State** and **Last Put-Back**, and the box device's **Status**.
+     - **Done:** open.
+
 ## What to paste back
 
 For each step: the property texts as shown, what the Navigator, keypad or

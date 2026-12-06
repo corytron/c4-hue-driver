@@ -666,6 +666,8 @@ describe("bridge.hue_model", function()
 				last_recall = F.scene_last_recall,
 				auto_dynamic = false,
 				speed = 0.603,
+				targets = { F.rids.living, F.rids.garage },  -- #613: its actions' lights, in order
+				level = 0,                                    -- both on at brightness 0.0
 			}, s)
 		end)
 
@@ -691,8 +693,9 @@ describe("bridge.hue_model", function()
 		end)
 
 		it("has exactly the fields of the contract and drops actions, palette and image", function()
+			-- targets, targets_cut and level are what #613 keeps of the actions.
 			local expected = { rid = 1, name = 1, group_rid = 1, group_type = 1, id_v1 = 1, active = 1,
-				last_recall = 1, auto_dynamic = 1, speed = 1 }
+				last_recall = 1, auto_dynamic = 1, speed = 1, targets = 1, targets_cut = 1, level = 1 }
 			for _, rid in pairs(F.scene_rids) do
 				local raw = scene_items[rid]
 				assert.is_table(raw.actions, "the fixture does carry actions")
@@ -876,6 +879,10 @@ describe("bridge.hue_model", function()
 				palette = { color = {} },
 				last_actions_update = { source = "autogrow" },
 			}))
+			-- #613: the edit's actions replace the targets and the level, unreported.
+			assert.same({ F.rids.living }, relax.targets)
+			assert.is_nil(relax.level, "the one action carries no level")
+			before.targets, before.level = relax.targets, relax.level
 			assert.same({}, hue_model.update_scene(relax, { metadata = { image = { rid = "i", rtype = "public_image" } } }))
 			assert.same({}, hue_model.update_scene(relax, { status = { last_recall = "2026-10-21T18:21:00Z" } }),
 				"last_recall alone is not a status change")
@@ -907,6 +914,131 @@ describe("bridge.hue_model", function()
 			assert.equal("delete", deleted.type)
 			assert.same({ id = F.scene_rids.relax, type = "scene" }, deleted.data[1])
 			assert.same({}, hue_model.update_scene(relax, deleted.data[1]))
+		end)
+	end)
+
+	-- #613 (docs/syncbox-restore-design.md 5.4): what a scene's actions leave
+	-- on the record for the restore after a sync.
+	describe("scene targets, targets_cut and level (#613)", function()
+		local function rid_n(n)
+			return string.format("1b000000-0000-4000-8000-%012d", n)
+		end
+
+		local function action(rid, body)
+			return { target = { rid = rid, rtype = "light" }, action = body or { on = { on = true } } }
+		end
+
+		local function scene_with(actions)
+			return hue_model.scene({ id = "5e4d3c2b-0000-4000-8000-0000000000aa", type = "scene",
+				metadata = { name = "Evening" }, group = { rid = F.group_rids.living_room, rtype = "room" },
+				status = { active = "inactive" }, actions = actions })
+		end
+
+		it("caps the list at 48", function()
+			assert.equal(48, hue_model.SCENE_TARGETS_MAX)
+		end)
+
+		it("decodes the fixture's scenes: their lights in order and their mean level, rounded", function()
+			local expected = {
+				nightlight = { { F.rids.living, F.rids.garage }, 0 },
+				relax = { { F.rids.living, F.rids.hallway }, 57 },   -- 56.69
+				concentrate = { { F.rids.garage }, 100 },
+				savanna = { { F.rids.living, F.rids.hallway }, 80 },
+				bright = { { F.rids.living, F.rids.garage }, 100 },
+			}
+			local scene_items = by_rid(items(F.scene))
+			for key, want in pairs(expected) do
+				local s = hue_model.scene(scene_items[F.scene_rids[key]])
+				assert.same(want[1], s.targets, key)
+				assert.equal(want[2], s.level, key)
+				assert.is_nil(s.targets_cut, key)
+			end
+		end)
+
+		it("averages only the actions that are on and carry a level; an all-off scene has none", function()
+			local s = scene_with({
+				action(rid_n(1), { on = { on = true }, dimming = { brightness = 40 } }),
+				action(rid_n(2), { on = { on = true } }),                              -- on, no level
+				action(rid_n(3), { on = { on = false }, dimming = { brightness = 90 } }), -- off
+				action(rid_n(4), { dimming = { brightness = 60 } }),                   -- no on block: counts as on
+			})
+			assert.same({ rid_n(1), rid_n(2), rid_n(3), rid_n(4) }, s.targets)
+			assert.equal(50, s.level)
+			local off = scene_with({
+				action(rid_n(1), { on = { on = false } }),
+				action(rid_n(2), { on = { on = false }, dimming = { brightness = 30 } }),
+			})
+			assert.same({ rid_n(1), rid_n(2) }, off.targets, "an all-off look still lists its lights (RC17)")
+			assert.is_nil(off.level)
+			assert.equal(33, scene_with({ action(rid_n(1), { dimming = { brightness = 33.333 } }) }).level)
+			assert.equal(57, scene_with({ action(rid_n(1), { dimming = { brightness = 56.5 } }) }).level)
+		end)
+
+		it("keeps the first 48 of 49 lights and marks the list cut; 48 and duplicates are not cut", function()
+			local actions = {}
+			for n = 1, 49 do
+				actions[n] = action(rid_n(n), { on = { on = true }, dimming = { brightness = n } })
+			end
+			local s = scene_with(actions)
+			assert.equal(48, #s.targets)
+			assert.equal(rid_n(1), s.targets[1])
+			assert.equal(rid_n(48), s.targets[48])
+			assert.is_true(s.targets_cut)
+			assert.equal(25, s.level, "the level is the mean of every action that is on, cut or not")
+			actions[49] = nil
+			local exact = scene_with(actions)
+			assert.equal(48, #exact.targets)
+			assert.is_nil(exact.targets_cut)
+			actions[49] = action(rid_n(7))
+			local dup = scene_with(actions)
+			assert.equal(48, #dup.targets, "a light listed twice is one target")
+			assert.is_nil(dup.targets_cut)
+		end)
+
+		it("leaves out targets that are no lights or no resource ids; an empty or missing list is unknown", function()
+			local s = scene_with({
+				{ target = { rid = rid_n(1), rtype = "grouped_light" }, action = { on = { on = true } } },
+				{ target = { rid = "bad rid/../x", rtype = "light" }, action = { on = { on = true } } },
+				{ target = { rtype = "light" }, action = { on = { on = true } } },
+				"junk",
+				{ action = { on = { on = true }, dimming = { brightness = 20 } } },
+				action(rid_n(2), { on = { on = true }, dimming = { brightness = 70 } }),
+			})
+			assert.same({ rid_n(2) }, s.targets)
+			assert.equal(45, s.level, "an action without a light target still counts for the level")
+			local empty = scene_with({})
+			assert.is_nil(empty.targets, "no light listed: unknown, never an empty list")
+			assert.is_nil(empty.level)
+			local none = hue_model.scene({ id = "s", type = "scene" })
+			assert.is_nil(none.targets)
+			assert.is_nil(none.targets_cut)
+			assert.is_nil(none.level)
+		end)
+
+		it("is replaced by an update item that carries actions and left alone by any other, never reported", function()
+			local scene_items = by_rid(items(F.scene))
+			local relax = hue_model.scene(scene_items[F.scene_rids.relax])
+			local targets = relax.targets
+			assert.same({ "active" }, hue_model.update_scene(relax, { status = { active = "static" } }))
+			assert.same({ "name" }, hue_model.update_scene(relax, { metadata = { name = "Chill" } }))
+			assert.equal(targets, relax.targets, "a status or a rename keeps the very list")
+			assert.equal(57, relax.level)
+			assert.same({ "active" }, hue_model.update_scene(relax, { status = { active = "inactive" },
+				actions = { action(F.rids.garage, { on = { on = true }, dimming = { brightness = 12 } }) } }))
+			assert.same({ F.rids.garage }, relax.targets)
+			assert.equal(12, relax.level)
+			local actions = {}
+			for n = 1, 49 do
+				actions[n] = action(rid_n(n))
+			end
+			assert.same({}, hue_model.update_scene(relax, { actions = actions }))
+			assert.is_true(relax.targets_cut)
+			assert.same({}, hue_model.update_scene(relax, { actions = { action(F.rids.living) } }))
+			assert.is_nil(relax.targets_cut, "a list back under the cap is known again")
+			assert.same({ F.rids.living }, relax.targets)
+			assert.same({}, hue_model.update_scene(relax, { actions = {} }), "a null decoded as an empty table")
+			assert.is_nil(relax.targets)
+			assert.is_nil(relax.level)
 		end)
 	end)
 

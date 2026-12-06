@@ -2971,7 +2971,9 @@ describe("Hue Bridge driver", function()
 	-- under both After A Sync Ends values (D21 as before #602); a HUE_SET, a load
 	-- group's request for a streaming member and a Hue Scene's off or recall are
 	-- noted (entertainment:asked) for R8's late window; a put-back leaves the
-	-- light queue with dynamics.duration 3000 (the fade) and a gradient's points;
+	-- light queue with dynamics.duration by its end state (#613, 2.8: Lights
+	-- Come Up Over, 10 s, for an on body, Lights Fade Away Over, 5 s, for an
+	-- off one; #602 had 3000 for both) and a gradient's points;
 	-- a scene that is a lamp's latest late command is recalled again after the
 	-- stream; After A Sync Ends tells the devices nothing.
 	describe("the put-back's hooks (#602)", function()
@@ -3146,13 +3148,13 @@ describe("Hue Bridge driver", function()
 			run(13000)  -- RESTORE_UNBOUND_S: no sync box names the area here
 			local puts = puts_to(LIGHT_URL, n + 1)
 			assert.equal(5, #puts)
-			assert.same({ on = { on = false }, dynamics = { duration = 3000 } }, body_for(puts, "tv_left"),
+			assert.same({ on = { on = false }, dynamics = { duration = 5000 } }, body_for(puts, "tv_left"),
 				"the off given as the sync ended, faded")
 			local strip = body_for(puts, "tv_strip")
 			assert.same({ on = { on = true }, dimming = { brightness = 80 }, color = { xy = { x = 0.3127, y = 0.329 } },
 				gradient = { mode = "interpolated_palette", points = { { color = { xy = { x = 0.2, y = 0.3 } } },
-					{ color = { xy = { x = 0.6, y = 0.35 } } } } }, dynamics = { duration = 3000 } }, strip)
-			assert.same({ on = { on = false }, dynamics = { duration = 3000 } }, body_for(puts, "tv_right"))
+					{ color = { xy = { x = 0.6, y = 0.35 } } } } }, dynamics = { duration = 10000 } }, strip)
+			assert.same({ on = { on = false }, dynamics = { duration = 5000 } }, body_for(puts, "tv_right"))
 			assert.truthy(env.Properties["Last Action"]:find("^Lights put back after the sync: Living Room TV"),
 				env.Properties["Last Action"])
 		end)
@@ -3165,7 +3167,7 @@ describe("Hue Bridge driver", function()
 			stop_tv()
 			run(13000)
 			assert.same({ on = { on = true }, dimming = { brightness = 60 }, color_temperature = { mirek = 370 },
-				dynamics = { duration = 3000 } }, body_for(puts_to(LIGHT_URL, n + 1), "tv_left"))
+				dynamics = { duration = 10000 } }, body_for(puts_to(LIGHT_URL, n + 1), "tv_left"))
 		end)
 
 		it("notes a Hue Scene's off for its lamps, which still goes to Hue, and it ends the film faded out", function()
@@ -3180,10 +3182,10 @@ describe("Hue Bridge driver", function()
 			push(E.events.lamp_state({ tv_left = { on = false } }))
 			run(13000)
 			local puts = puts_to(LIGHT_URL, n + 1)
-			assert.same({ on = { on = false }, dynamics = { duration = 3000 } }, body_for(puts, "tv_left"))
-			assert.same({ on = { on = false }, dynamics = { duration = 3000 } }, body_for(puts, "tv_bar"))
+			assert.same({ on = { on = false }, dynamics = { duration = 5000 } }, body_for(puts, "tv_left"))
+			assert.same({ on = { on = false }, dynamics = { duration = 5000 } }, body_for(puts, "tv_bar"))
 			assert.same({ on = { on = true }, dimming = { brightness = 45.5 }, color_temperature = { mirek = 300 },
-				dynamics = { duration = 3000 } }, body_for(puts, "floor"), "not in the scene's zone")
+				dynamics = { duration = 10000 } }, body_for(puts, "floor"), "not in the scene's zone")
 		end)
 
 		it("lets a Hue change after the lamp's normal report stand, a HUE_SET refused a moment before it no echo (PB13)",
@@ -3206,7 +3208,7 @@ describe("Hue Bridge driver", function()
 			local GRADIENT = { mode = "interpolated_palette", points = { { color = { xy = { x = 0.2, y = 0.3 } } },
 				{ color = { xy = { x = 0.6, y = 0.35 } } } } }
 			local STRIP = { on = { on = true }, dimming = { brightness = 80 }, color = { xy = { x = 0.3127, y = 0.329 } },
-				gradient = GRADIENT, dynamics = { duration = 3000 } }
+				gradient = GRADIENT, dynamics = { duration = 10000 } }
 
 			-- During the film the Hue app sets the strip to one colour: its view.
 			local function sync_with_app_change()
@@ -3257,6 +3259,419 @@ describe("Hue Bridge driver", function()
 			assert.is_nil(body_for(puts, "tv_bar"))
 			assert.equal(3, #puts)
 			assert.equal(1, #puts_to(SCENE_URL, n + 1), "recalled again after the stream")
+		end)
+	end)
+
+	-- #613 (docs/syncbox-restore-design.md 5.6, 6.2 "Coordinator"): the bridge
+	-- driver's wiring of the room session. A bound box that says `sessions`
+	-- manages the TV area; its HUE_SYNCBOX_ROOM events capture the room's light
+	-- at room_on and return it at room_off: a Hue scene active at the trigger is
+	-- recalled with the come-up time of Lights Come Up Over and no PUT to its
+	-- lamps, an Advanced Lighting scene is activated through the fake agent
+	-- (only while als.ENABLED is true), the other lamps take the default by the
+	-- box's ambient verdict; a stop of the stream inside the session puts
+	-- nothing back. The new properties, the list's third item, the event
+	-- Lights Put Back with its two variables, Last Put-Back and Held Room State.
+	describe("the room session's wiring (#613)", function()
+		local E = require("fixtures.hue_entertainment")
+		local json = require("dkjson")
+		local fake_als = require("helpers.fake_als")
+		local BASE = "https://192.0.2.10/clip/v2/resource/"
+		local LIGHT_URL = BASE .. "light/"
+		local SCENE_URL = BASE .. "scene/"
+		local CAPS = { has_color = true, has_cct = true, mirek_min = 153, mirek_max = 500, min_dim = 0.2 }
+		local EMPTY = '{"errors":[],"data":[]}'
+		local ZONE_RID = "7d6c5b4a-0000-4000-8000-0000000zn613"
+		local SCENE_RID = "5c3d2e1f-0000-4000-8000-0000000sc613"
+		local BOX, BOX_ID, BRIDGE_ID = 2301, "0A1B2C3D4E5F", "001788fffe25b8f8"
+		local ZONE = json.encode({ errors = {}, data = { { id = ZONE_RID, type = "zone",
+			metadata = { name = "TV Zone", archetype = "tv" },
+			children = { { rid = E.rids.tv_left, rtype = "light" }, { rid = E.rids.tv_bar, rtype = "light" } },
+			services = { { rid = "8e7d6c5b-0000-4000-8000-0000000gl613", rtype = "grouped_light" } } } } })
+		-- The zone's scene: both lamps on at 20 %.
+		local function scene_body(status)
+			return json.encode({ errors = {}, data = { { id = SCENE_RID, type = "scene", metadata = { name = "Movie" },
+				group = { rid = ZONE_RID, rtype = "zone" },
+				actions = { { target = { rid = E.rids.tv_left, rtype = "light" }, action = { on = { on = true },
+					dimming = { brightness = 20 } } }, { target = { rid = E.rids.tv_bar, rtype = "light" },
+					action = { on = { on = true }, dimming = { brightness = 20 } } } },
+				status = { active = status } } } })
+		end
+		local env, c4, stream_t, n_event, real_time, scene_status, seq, als_mod
+
+		local function serve()
+			local bodies = { light = E.light, device = E.device, entertainment = E.entertainment,
+				entertainment_configuration = E.configuration, zone = ZONE, scene = scene_body(scene_status),
+				bridge = '{"errors":[],"data":[{"id":"x","type":"bridge","bridge_id":"' .. BRIDGE_ID .. '"}]}' }
+			local progress = true
+			while progress do
+				progress = false
+				for _, t in ipairs(c4.transfers) do
+					local kind = t.method == "GET" and #t.responses == 0 and t.url:match("/clip/v2/resource/([%w_]+)$")
+					if kind and not t.served then
+						t.served, progress = true, true
+						t:respond(200, bodies[kind] or EMPTY)
+					end
+				end
+			end
+		end
+
+		local function push(text)
+			n_event = n_event + 1
+			stream_t:chunk("id: " .. n_event .. ":0\ndata: " .. text .. "\n\n")
+		end
+
+		-- The PUTs to `url` from transfer `from` on, as { rid, body }; each answered 200.
+		local function puts_to(url, from)
+			local out = {}
+			for i = from or 1, #c4.transfers do
+				local t = c4.transfers[i]
+				if t.method == "PUT" and t.url:find(url, 1, true) == 1 then
+					out[#out + 1] = { rid = t.url:sub(#url + 1), body = json.decode(t.data) }
+					if not t.answered200 then
+						t.answered200 = true
+						t:respond(200, EMPTY)
+					end
+				end
+			end
+			return out
+		end
+
+		local function run(ms)
+			for _ = 1, math.ceil(ms / 200) do
+				c4.advance(200)
+				puts_to(BASE, 1)
+			end
+		end
+
+		local function body_for(list, key)
+			for _, p in ipairs(list) do
+				if p.rid == E.rids[key] then
+					return p.body
+				end
+			end
+		end
+
+		-- The box's message, as syncbox/link.lua builds it.
+		local function from_box(command, extra)
+			local p = { device_id = tostring(BOX), box_id = BOX_ID, bridge_id = BRIDGE_ID, area_id = E.area_rids.tv }
+			for k, v in pairs(extra or {}) do p[k] = v end
+			env.ExecuteCommand(command, p)
+		end
+
+		local function room(event, extra)
+			seq = seq + 1
+			local p = { event = event, at = string.format("%.0f", c4.now_ms), seq = tostring(seq), via = "director" }
+			for k, v in pairs(extra or {}) do p[k] = v end
+			from_box("HUE_SYNCBOX_ROOM", p)
+		end
+
+		local function start_tv()
+			push(E.events.area_status("tv", "active"))
+			push(E.events.lamp_mode(E.tv_lamps, "streaming"))
+		end
+
+		local function stop_tv()
+			push(E.events.area_status("tv", "inactive"))
+			push(E.events.lamp_mode(E.tv_lamps, "normal"))
+		end
+
+		-- A paired bridge whose TV area a bound box manages (HELLO with sessions,
+		-- the room off), the scene `status` ("static" or "inactive").
+		local function setup(status, opts)
+			opts = opts or {}
+			scene_status = status
+			seq = 0
+			env, c4 = paired_driver(opts.props)
+			c4.now_ms = 1765000000000
+			c4.persist.hue_lights = { [E.rids.tv_left] = { device_id = 2004, name = "TV Left", model = "Hue color lamp",
+				caps = CAPS } }
+			c4:Bind(2004, 5001, 2005, 5001, "LIGHT_V2")
+			c4:Bind(15, 1, 2004, 1, "HUE_BRIDGE")
+			c4:Bind(15, 2, BOX, 1, "HUE_SYNCBOX")
+			env.OnDriverInit("DIT_STARTUP")
+			env.OnDriverLateInit("DIT_STARTUP")
+			answer_check(c4)
+			stream_t = c4.last_transfer()
+			stream_t:respond_headers(200, {})
+			c4.advance(2500)
+			serve()
+			n_event = 100
+			als_mod = require("bridge.als")
+			if opts.agent then
+				als_mod.ENABLED = true
+				opts.agent:install(c4, fake)
+			end
+			from_box("HUE_SYNCBOX_HELLO", { syncing = "false", keeping = "false", sessions = "true", room = "off" })
+			-- The two lamps of the zone at the scene's level, long before the trigger.
+			push(E.events.lamp_state({ tv_left = { on = true, brightness = "20" }, tv_bar = { on = true, brightness = "20" } }))
+			run(10000)
+		end
+
+		before_each(function()
+			quiet()
+			real_time = os.time
+			rawset(os, "time", function(t)
+				if t ~= nil then
+					return real_time(t)
+				end
+				return math.floor((c4 and c4.now_ms or 1765000000000) / 1000)
+			end)
+		end)
+
+		after_each(function()
+			rawset(os, "time", real_time)
+			if als_mod then
+				als_mod.ENABLED = false
+			end
+		end)
+
+		it("declares the three settings, the list's third item, two rows and the event Lights Put Back (2.8, 2.9)",
+			function()
+			local file = assert(io.open("src/hue_bridge/driver.xml"))
+			local xml = file:read("*a")
+			file:close()
+			local function prop_of(name)
+				local quoted = name:gsub("[%(%)%%%-]", "%%%0")
+				return xml:match("<property>%s*<name>" .. quoted .. "</name>(.-)</property>")
+			end
+			for name, want in pairs({ ["Lights Come Up Over (s)"] = { "1", "60", "10" },
+				["Lights Fade Away Over (s)"] = { "1", "60", "5" }, ["Warm White Level (%)"] = { "0", "100", "40" } }) do
+				local body = assert(prop_of(name), name)
+				assert.same({ "RANGED_INTEGER", want[1], want[2], want[3], "false" }, { body:match("<type>(.-)</type>"),
+					body:match("<minimum>(.-)</minimum>"), body:match("<maximum>(.-)</maximum>"),
+					body:match("<default>(.-)</default>"), body:match("<readonly>(.-)</readonly>") }, name)
+				assert.truthy(body:find("<tooltip>", 1, true), name)
+			end
+			local after = assert(prop_of("After A Sync Ends"))
+			local items = {}
+			for item in after:gmatch("<item>(.-)</item>") do items[#items + 1] = item end
+			assert.same({ "Put the lights back", "As Hue decides", "Put each lamp back only" }, items)
+			assert.equal("Put the lights back", after:match("<default>(.-)</default>"))
+			for _, name in ipairs({ "Last Put-Back", "Held Room State" }) do
+				assert.equal("true", assert(prop_of(name), name):match("<readonly>(.-)</readonly>"))
+			end
+			local event = xml:match("<event>%s*<id>3</id>(.-)</event>")
+			assert.truthy(event)
+			assert.equal("Lights Put Back", event:match("<name>(.-)</name>"))
+			assert.equal("3", event:match("<sort_order>(.-)</sort_order>"))
+			assert.equal("When NAME has finished putting the lights back after a sync",
+				event:match("<description>(.-)</description>"))
+			assert.is_nil(xml:find("<capabilities>.-advanced_scene_support"), "no full ALS capability")
+		end)
+
+		it("adds the two read-only variables in OnDriverInit, in every build", function()
+			local e, c = paired_driver()
+			e.OnDriverInit("DIT_STARTUP")
+			assert.same({ "Lights Put Back Area", "Lights Put Back Result" }, c.variable_names)
+			for _, name in ipairs(c.variable_names) do
+				assert.same({ "STRING", true }, { c.variables[name].type, c.variables[name].read_only })
+			end
+			e.OnDriverInit("DIT_UPDATING")
+			assert.equal(2, #c.variable_names, "an update in place keeps them")
+		end)
+
+		it("captures a Hue scene at room_on, puts nothing back at the stream's stop, and recalls it at room_off", function()
+			setup("static")
+			room("room_on")
+			assert.truthy(env.Properties["Held Room State"]:find("^Living Room TV: scene Movie, %d lamps$"),
+				env.Properties["Held Room State"])
+			start_tv()
+			run(2000)
+			local n = #c4.transfers
+			stop_tv()
+			run(15000)
+			assert.same({}, puts_to(BASE, n + 1), "a stop inside the session is a self-stop: nothing sent")
+			local fired = #c4.events_fired
+			n = #c4.transfers
+			room("room_off", { ambient = "dim" })
+			run(5000)
+			local scenes = puts_to(SCENE_URL, n + 1)
+			assert.equal(1, #scenes, "one recall")
+			assert.same({ recall = { action = "static", duration = 10000 } }, scenes[1].body,
+				"the come-up of Lights Come Up Over, no dimming: the level matches")
+			local lights = puts_to(LIGHT_URL, n + 1)
+			assert.is_nil(body_for(lights, "tv_left"), "no PUT to the scene's lamps")
+			assert.is_nil(body_for(lights, "tv_bar"))
+			assert.equal(3, #lights, "the other three: the default")
+			local right = body_for(lights, "tv_right")
+			assert.same({ true, 40, 10000 }, { right.on.on, right.dimming.brightness, right.dynamics.duration },
+				"warm white at Warm White Level: the room is dim (the box's wall sensor)")
+			assert.same({ 3 }, { c4.events_fired[#c4.events_fired] })
+			assert.equal(fired + 1, #c4.events_fired, "Lights Put Back once")
+			assert.equal("Living Room TV", c4.variables["Lights Put Back Area"].value)
+			assert.equal("restored", c4.variables["Lights Put Back Result"].value)
+			assert.truthy(env.Properties["Last Put-Back"]:find("^Living Room TV: scene Movie back"),
+				env.Properties["Last Put-Back"])
+			assert.truthy(#env.Properties["Last Put-Back"] <= 75)
+			assert.truthy(env.Properties["Last Action"]:find("^Lights put back after the sync: Living Room TV"),
+				env.Properties["Last Action"])
+			assert.equal("Living Room TV: nothing held", env.Properties["Held Room State"])
+		end)
+
+		it("keeps the held capture across a box driver restart: its late-init hello names no area yet (DD23)", function()
+			setup("static")
+			room("room_on")
+			start_tv()
+			run(2000)
+			local held = env.Properties["Held Room State"]
+			assert.truthy(held:find("scene Movie", 1, true), held)
+			-- Update Driver of the box: its late-init hello carries neither its bridge nor its area
+			-- (no read yet), and is no area change.
+			env.ExecuteCommand("HUE_SYNCBOX_HELLO", { device_id = tostring(BOX), box_id = BOX_ID, keeping = "false",
+				sessions = "true", room = "unknown" })
+			assert.equal(held, env.Properties["Held Room State"], "the capture survives the late-init hello")
+			assert.is_falsy((env.Properties["Last Action"] or ""):find("dropped", 1, true), env.Properties["Last Action"])
+			-- A stop inside that window is still a self-stop of a managed area: nothing is sent.
+			local n = #c4.transfers
+			stop_tv()
+			run(15000)
+			assert.same({}, puts_to(BASE, n + 1), "a self-stop: nothing sent")
+			-- Its first read: the full hello.
+			from_box("HUE_SYNCBOX_HELLO", { syncing = "false", keeping = "false", sessions = "true", room = "on" })
+			assert.equal(held, env.Properties["Held Room State"], "and the full hello after its first read")
+			n = #c4.transfers
+			room("room_off", { ambient = "dim" })
+			run(5000)
+			assert.equal(1, #puts_to(SCENE_URL, n + 1), "the return still runs")
+		end)
+
+		it("drops the held capture when the box names another area, and says so (2.2 step 5)", function()
+			setup("static")
+			room("room_on")
+			start_tv()
+			run(2000)
+			from_box("HUE_SYNCBOX_HELLO", { area_id = E.area_rids.office,
+				syncing = "false", keeping = "false", sessions = "true", room = "on" })
+			assert.equal("Living Room TV: nothing held", env.Properties["Held Room State"])
+			assert.truthy(env.Properties["Last Action"]:find("the pairing changed", 1, true), env.Properties["Last Action"])
+		end)
+
+		it("takes the fades and the warm white's level from the properties when the return runs (2.8)", function()
+			setup("inactive", { props = { ["Lights Come Up Over (s)"] = "20", ["Lights Fade Away Over (s)"] = "7",
+				["Warm White Level (%)"] = "0" } })
+			room("room_on")
+			start_tv()
+			run(2000)
+			stop_tv()
+			run(5000)
+			local n = #c4.transfers
+			room("room_off", { ambient = "dim" })
+			run(5000)
+			local lights = puts_to(LIGHT_URL, n + 1)
+			assert.equal(5, #lights)
+			for _, p in ipairs(lights) do
+				assert.same({ on = { on = false }, dynamics = { duration = 7000 } }, p.body,
+					"Warm White Level 0: a bare off over Lights Fade Away Over")
+			end
+			assert.same({}, puts_to(SCENE_URL, n + 1))
+		end)
+
+		it("fades the lamps off in a bright room, and Put each lamp back only gives each its own state", function()
+			setup("inactive")
+			-- The wall sensor read bright before the film; a bright reading at the
+			-- return counts only with that one (DD1).
+			room("room_on", { ambient = "bright" })
+			start_tv()
+			run(2000)
+			stop_tv()
+			run(5000)
+			local n = #c4.transfers
+			room("room_off", { ambient = "bright" })
+			run(5000)
+			local lights = puts_to(LIGHT_URL, n + 1)
+			assert.equal(5, #lights)
+			assert.same({ on = { on = false }, dynamics = { duration = 5000 } }, body_for(lights, "floor"))
+			assert.truthy(fake.last_action(env):find("off: the room is bright (wall sensor)", 1, true),
+				fake.last_action(env))
+			-- Put each lamp back only: the lamps' own states, with the come-up fade.
+			env.Properties["After A Sync Ends"] = "Put each lamp back only"
+			env.OnPropertyChanged("After A Sync Ends")
+			room("room_on")
+			start_tv()
+			run(2000)
+			stop_tv()
+			run(5000)
+			n = #c4.transfers
+			room("room_off", { ambient = "dim" })
+			run(5000)
+			lights = puts_to(LIGHT_URL, n + 1)
+			assert.same({ on = { on = true }, dimming = { brightness = 45.5 }, color_temperature = { mirek = 300 },
+				dynamics = { duration = 10000 } }, body_for(lights, "floor"), "its own state, no warm white")
+		end)
+
+		it("takes a hold given to a streaming lamp as the room goes off as a word: the scene is not recalled", function()
+			setup("static")
+			room("room_on")
+			start_tv()
+			run(2000)
+			-- Room Off programming dims the TV lamp while it still streams: refused, yet a word (2.1).
+			env.ExecuteCommand("HUE_DIM", { rid = E.rids.tv_left, direction = "down", duration = "3000" })
+			local n = #c4.transfers
+			room("room_off", { ambient = "dim" })
+			run(1000)
+			stop_tv()
+			run(8000)
+			assert.same({}, puts_to(SCENE_URL, n + 1), "a word in the scene's scope cancels its return")
+			assert.same({ on = { on = false }, dynamics = { duration = 5000 } },
+				body_for(puts_to(LIGHT_URL, n + 1), "tv_left"), "the scene's lamps: a bare off")
+		end)
+
+		it("drops a ROOM from a device not bound on connection 2, and one before late init", function()
+			setup("static")
+			local held = env.Properties["Held Room State"]
+			seq = seq + 1
+			env.ExecuteCommand("HUE_SYNCBOX_ROOM", { device_id = "2999", box_id = BOX_ID, bridge_id = BRIDGE_ID,
+				area_id = E.area_rids.tv, event = "room_on", at = string.format("%.0f", c4.now_ms), seq = tostring(seq) })
+			assert.equal(held, env.Properties["Held Room State"], "nothing captured")
+			local e = paired_driver()
+			assert.has_no.errors(function()
+				e.ExecuteCommand("HUE_SYNCBOX_ROOM", { device_id = tostring(BOX), event = "room_on" })
+			end)
+		end)
+
+		it("activates a captured Advanced Lighting scene once at room_off through the agent, its lamp given no PUT",
+			function()
+			local agent = fake_als.new({ scenes = { { id = 7, name = "Evening", active = true,
+				members = { { device_id = 2005, level = 60 }, { device_id = 9001, level = 50 } } } } })
+			setup("inactive", { agent = agent })
+			-- tv_left back at its fixture level, which the scene's member agrees with.
+			push(E.events.lamp_state({ tv_left = { on = true, brightness = "60" } }))
+			run(5000)
+			room("room_on")
+			assert.equal(1, agent:count("GET_SCENE_LIST"), "read at the capture")
+			assert.truthy(env.Properties["Held Room State"]:find("Advanced Lighting scene Evening", 1, true),
+				env.Properties["Held Room State"])
+			start_tv()
+			run(2000)
+			stop_tv()
+			run(5000)
+			local n = #c4.transfers
+			room("room_off", { ambient = "dim" })
+			run(5000)
+			assert.same({ 7 }, agent.activations, "one ACTIVATE_SCENE, with its id")
+			local lights = puts_to(LIGHT_URL, n + 1)
+			assert.is_nil(body_for(lights, "tv_left"), "the activation's lamp gets no PUT")
+			assert.equal(4, #lights)
+			for _, m in ipairs(c4.sent) do
+				assert.is_not.equal(9001, m.id, "nothing to a non-Hue member")
+			end
+		end)
+
+		it("reads nothing from the agent and activates nothing while als.ENABLED is false", function()
+			local agent = fake_als.new({ scenes = { { id = 7, name = "Evening", active = true,
+				members = { { device_id = 2005, level = 60 } } } } })
+			setup("inactive")
+			agent:install(c4, fake)
+			room("room_on")
+			start_tv()
+			run(2000)
+			stop_tv()
+			run(5000)
+			room("room_off", { ambient = "dim" })
+			run(5000)
+			assert.equal(0, #agent.calls, "no call at all")
+			assert.same({}, agent.activations)
 		end)
 	end)
 

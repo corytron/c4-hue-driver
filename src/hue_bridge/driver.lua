@@ -1801,20 +1801,64 @@ dispatch.commands["HUE_MOTION_GOODBYE"] = function(params)
 	refresh_lights_props()
 end
 
+-- #613 (2.2 step 5, DD28): a box's call that moved it off an area (its
+-- Forget Pairing's goodbye, a hello or STATE naming another area, an unbind)
+-- drops the room state held for the area it left, nothing sent; the area no
+-- other box names any more. A message that names no area is a move only when
+-- it names a bridge (a read that found no area): a box driver's late-init
+-- hello, before its first read, names neither, and is no area change.
+-- A function, so the main chunk keeps its locals.
+local function syncbox_call(method, ...)
+	local sb = state.syncboxes
+	if not sb then
+		return nil
+	end
+	local before = {}
+	for id, box in pairs(sb.by_device or {}) do
+		before[id] = box.area_id
+	end
+	local result = sb[method](sb, ...)
+	local ent = state.entertainment
+	if ent then
+		local named = {}
+		for _, box in pairs(sb.by_device or {}) do
+			if box.area_id then named[box.area_id] = true end
+		end
+		for id, area_id in pairs(before) do
+			local box = sb.by_device[id]
+			local left = not box or (box.area_id ~= area_id and (box.area_id ~= nil or box.bridge_id ~= nil))
+			if not named[area_id] and left then
+				local ok, err = pcall(ent.session_forget, ent, area_id)
+				if not ok then log.warn("entertainment: session_forget failed: %s", tostring(err)) end
+			end
+		end
+	end
+	return result
+end
+
 -- Hue Sync Boxes (contracts C5): a box's hello and goodbye, answered only for a
 -- device bound on connection 2 (bridge/syncboxes.lua).
 dispatch.commands["HUE_SYNCBOX_HELLO"] = function(params)
-	if state.syncboxes then state.syncboxes:hello(params) end
+	syncbox_call("hello", params)
 end
 
 dispatch.commands["HUE_SYNCBOX_GOODBYE"] = function(params)
-	if state.syncboxes then state.syncboxes:goodbye(params) end
+	syncbox_call("goodbye", params)
 end
 
 -- A box's sync state (stage 4, #568): which bound box streams, for the stream
 -- label (contracts C7) and research W10's guard.
 dispatch.commands["HUE_SYNCBOX_STATE"] = function(params)
-	if state.syncboxes then state.syncboxes:state(params) end
+	syncbox_call("state", params)
+end
+
+-- #613 (5.6, 5.7): the box's room or click event. bridge/syncboxes.lua checks
+-- it (STOP_AREA's identity rules and session.accept's timing) and hands an
+-- accepted one to the entertainment module's session_event (deps.on_room); its
+-- answer is not acted on again. Not queued before late init (EARLY_QUEUED):
+-- a capture needs live state, and a return that early has nothing to return.
+dispatch.commands["HUE_SYNCBOX_ROOM"] = function(params)
+	if state.syncboxes then state.syncboxes:room_event(params) end
 end
 
 -- The take-over (O12, contracts C5): the bridge stops an area's stream with its
@@ -2025,8 +2069,10 @@ dispatch.commands["HUE_DIM"] = function(params)
 	end
 	-- A lamp that syncs with the TV keeps following it (O9): the bridge sends
 	-- nothing and answers with the state it knows (D21), under both After A
-	-- Sync Ends values (#514; #602 PB12, as before #602).
+	-- Sync Ends values (#514; #602 PB12, as before #602). #613 (2.1, 5.6): a
+	-- hold refused here is still a word, as HUE_SET's is: noted first.
 	if state.lights:is_streaming(rid) then
+		note_asked(rid, nil, nil, "refused")
 		log.info("HUE_DIM for %s: the lamp syncs with the TV; not sent", rid:sub(1, 8))
 		return state.lights:send_state(rid, "streaming")
 	end
@@ -2169,9 +2215,7 @@ function OnBindingChanged(idBinding, strClass, bIsBound, otherDeviceID, otherBin
 	end
 	-- Connection 2, Hue Sync Boxes (#534): the boxes' own; the light registries never see it.
 	if tonumber(idBinding) == 2 then
-		if state.syncboxes then
-			state.syncboxes:binding_changed(idBinding, strClass, bIsBound, otherDeviceID)
-		end
+		syncbox_call("binding_changed", idBinding, strClass, bIsBound, otherDeviceID)
 		return
 	end
 	-- A device bound during an outage hears the link before the state its
@@ -2641,7 +2685,17 @@ end
 -- C4:AllowExecute(true), tools/build.sh --dev). Then a release build warns
 -- of any piece of the development surface it finds loaded (I-6): Director
 -- kept the Lua state of an earlier, dev, install. This code uses none of it.
+-- #613 (2.9, 5.6): the two read-only variables of the event Lights Put Back,
+-- in every build, added here as the SDK asks [verified: API
+-- 36_variable/_1-AddVariable.md]; a variable that already exists (an update
+-- in place) keeps its value and AddVariable answers false.
 function OnDriverInit()
+	for _, name in ipairs({ "Lights Put Back Area", "Lights Put Back Result" }) do
+		local ok, err = pcall(C4.AddVariable, C4, name, "", "STRING", true, false)
+		if not ok then
+			log.warn("variable %s could not be added: %s", name, tostring(err))
+		end
+	end
 	if build.kind ~= "release" then
 		return
 	end
@@ -2715,8 +2769,218 @@ local function new_syncboxes()
 				state.entertainment:keeping_changed()
 			end
 		end,
+		-- #613 (5.6, 5.7): an accepted room or click event, and a HELLO (never a
+		-- STATE) of a box that says sessions, go to the entertainment module.
+		on_room = function(area_id, event, info)
+			if state.entertainment then
+				state.entertainment:session_event(area_id, event, info)
+			end
+		end,
+		on_session_hello = function(area_id, room)
+			if state.entertainment then
+				state.entertainment:session_hello(area_id, room)
+			end
+		end,
+		now_ms = now_ms,
 		log = log,
 	})
+end
+
+-- The room session's context for the entertainment module (#613,
+-- docs/syncbox-restore-design.md 5.5, 5.6): the scenes before a capture and at
+-- the return, the Advanced Lighting agent (bridge/als.lua, created at its first
+-- use, which nothing reaches while als.ENABLED is false), "bright" (the box's
+-- wall sensor, the Hue light sensors and bridge/daylight.lua's sun), the three
+-- dealer properties, the session record's delete, and what the owner sees
+-- (Last Put-Back, Held Room State, the variables and the event Lights Put
+-- Back). The scenes module's ctx gains scene_activated and away here, as the
+-- names loop of late init gives every module last_action. Called by
+-- new_entertainment; a function of its own, so neither it nor late init
+-- grows past Lua 5.1's limits (docs/driver-locals-design.md).
+local function restore_ctx(entertainment_mod)
+	local client, day
+	-- The proxy of a child device bound on 5001, as the names module reads it,
+	-- cached per protocol id (the registry fills proxy_id lazily, 5.6).
+	local proxies = {}
+	local function proxy_of(device_id)
+		local id = tonumber(device_id)
+		if not id then
+			return nil
+		end
+		if proxies[id] == nil then
+			local ok, consumers = pcall(C4.GetBoundConsumerDevices, C4, id, 5001)
+			local proxy = ok and type(consumers) == "table" and next(consumers) or nil
+			proxies[id] = tonumber(proxy) or false
+		end
+		return proxies[id] or nil
+	end
+	-- An entry of `registry` whose device or proxy id is `id`: its rid, else nil.
+	local function entry_for(registry, id)
+		for rid, entry in pairs(type(registry) == "table" and registry or {}) do
+			if type(entry) == "table" and entry.device_id ~= nil and (tonumber(entry.device_id) == id
+				or tonumber(entry.proxy_id) == id or proxy_of(entry.device_id) == id) then
+				return rid, entry
+			end
+		end
+		return nil
+	end
+	-- What a group reaches, as a list of lamps.
+	local function lamps_of(group_rid)
+		local out = {}
+		local g = state.scenes and group_rid and state.scenes:group_lamps(group_rid, {}) or nil
+		local set = g and (g.all and (state.lights and state.lights.models) or g.set) or {}
+		for rid in pairs(set) do
+			out[#out + 1] = rid
+		end
+		table.sort(out)
+		return out
+	end
+	-- 5.12's member_of: one of this bridge's child devices (a Hue Light, a zone
+	-- or room light, a Hue Scene device) by its proxy or protocol id; nil for
+	-- any other device (RC145).
+	local function member_of(device_id)
+		local id = tonumber(device_id)
+		if not id then
+			return nil
+		end
+		local rid = entry_for(state.lights and state.lights.registry, id)
+		if rid then
+			return { lamps = { rid }, kind = "light" }
+		end
+		rid = entry_for(state.zone_lights and state.zone_lights.registry, id)
+		if rid then
+			return { lamps = lamps_of(rid), group = rid, kind = "group" }
+		end
+		local entry
+		rid, entry = entry_for(state.scenes and state.scenes.registry, id)
+		if rid then
+			return { lamps = lamps_of(entry.group_rid), scene = rid, group = entry.group_rid, kind = "scene" }
+		end
+		return nil
+	end
+	local function als_client()
+		if not client then
+			client = require("bridge.als").new({ member_of = member_of, log = log })
+		end
+		return client
+	end
+	-- bridge/daylight.lua, created at its first verdict; the Scheduler agent's
+	-- GET_SUNRISE_SUNSET is asked only once daylight.USE_AGENT is true (AP6).
+	local function daylight()
+		if not day then
+			day = require("bridge.daylight").new({
+				ask_agent = function(d, m, y)
+					local agents = C4:GetDevicesByC4iName("control4_agent_scheduler.c4i")
+					local agent = type(agents) == "table" and next(agents) or nil
+					if not agent then
+						return nil
+					end
+					return C4:SendUIRequest(agent, "GET_SUNRISE_SUNSET", { day = d, month = m, year = y })
+				end,
+				log = log,
+			})
+		end
+		return day
+	end
+	-- A whole number of a property within lo..hi, else nil (the module's default).
+	local function setting(name, lo, hi)
+		local n = tonumber(Properties[name])
+		if not n or n ~= n or n < lo or n > hi then
+			return nil
+		end
+		return math.floor(n + 0.5)
+	end
+	local function seconds_ms(name)
+		local s = setting(name, 1, 60)
+		return s and s * 1000 or nil
+	end
+	-- The scenes module tells a scene that started without a Control4 recall,
+	-- which is a word for its lamps (2.5); a recall is refused while the bridge
+	-- is offline (5.4).
+	if state.scenes then
+		state.scenes.ctx.scene_activated = function(rid, group_rid)
+			local ent = state.entertainment
+			if not ent then
+				return
+			end
+			local g = state.scenes:group_lamps(group_rid, {})
+			ent:scene_word(g.all and (state.lights and state.lights.models or {}) or g.set or {}, rid)
+		end
+		state.scenes.ctx.away = function()
+			return state.link ~= nil and state.link:offline() == true
+		end
+	end
+	-- Empty until the first restore and the first capture after a start (2.9).
+	prop("Last Put-Back", "")
+	prop("Held Room State", "")
+	return {
+		session = function(area_id)
+			return state.syncboxes and state.syncboxes:session_of(area_id) or nil
+		end,
+		scene_before = function(lamps, t_cap, busy, overlay)
+			local facts, notes = state.scenes:before_capture(lamps, t_cap, busy, overlay, function(rid, t)
+				return state.entertainment and state.entertainment:view_at(rid, t) or nil
+			end)
+			for _, note in ipairs(type(notes) == "table" and notes or {}) do
+				log.debug("scenes before the capture: %s", tostring(note))
+			end
+			return facts
+		end,
+		scene_now = function(rid) return state.scenes:scene_now(rid, {}) end,
+		dynamic_over = function(rid) return state.scenes ~= nil and state.scenes:dynamic_over(rid, {}) == true end,
+		recall_scene = function(rid, opts, done) return state.scenes:recall_by_rid(rid, opts, done) end,
+		als_capture = function(_, lamps, at_ms, t_cap)
+			return als_client():capture(lamps, { at = at_ms, t_cap = t_cap,
+				view_at = function(rid) return state.entertainment and state.entertainment:view_at(rid, t_cap) or nil end,
+				ready = state.lights ~= nil and state.lights:fetched() == true })
+		end,
+		als_check = function(fact) return als_client():check(fact, nil) end,
+		-- The module marks its own burst; this only sends (5.12).
+		als_activate = function(fact, done)
+			local ok, why = als_client():activate(fact)
+			done(ok and "ok" or "failed", why)
+			return ok == true
+		end,
+		-- 2.6, 5.2: the box's verdict, the room's and the outdoor Hue sensors
+		-- (ignored while daylight.USE_HUE_SENSORS is false), then the sun.
+		bright = function(room, pre, ambient, phase)
+			local levels = state.motion and state.motion:light_levels() or {}
+			local r = room and type(levels.rooms) == "table" and levels.rooms[room] or nil
+			local out = type(levels.outdoor) == "table" and levels.outdoor or {}
+			return daylight():verdict({ phase = phase, ambient = ambient, room_lux = r and r.lux or nil,
+				out_lux = out.lux, pre = pre })
+		end,
+		settings = function()
+			return { up_ms = seconds_ms("Lights Come Up Over (s)"), away_ms = seconds_ms("Lights Fade Away Over (s)"),
+				warm_level = setting("Warm White Level (%)", 0, 100) }
+		end,
+		room_lamps = function(rid)
+			local model = state.lights and state.lights.models[rid]
+			local room = model and state.lights:hue_room_of(model)
+			if not room then
+				return nil
+			end
+			return room, state.scenes:group_lamps(room, {}).set
+		end,
+		persist_delete = function(key) C4:PersistDeleteValue(key) end, -- [verified: API 26.5/_2]
+		hue_bridge_id = function() return state.creds and state.creds.bridge_id or nil end,
+		-- 2.9: Last Put-Back, the two variables, then the event, once per decision.
+		on_decided = function(area, result, detail)
+			prop("Last Put-Back", entertainment_mod.short_text(area, detail))
+			for name, value in pairs({ ["Lights Put Back Area"] = tostring(area and area.name or ""),
+				["Lights Put Back Result"] = tostring(result or "") }) do
+				local ok, err = pcall(C4.SetVariable, C4, name, value) -- [verified: API 36/_7]
+				if not ok then log.warn("variable %s: %s", name, tostring(err)) end
+			end
+			C4:FireEventByID(3) -- Lights Put Back [verified: API 7/_4]
+		end,
+		on_held = function(_, text, note)
+			prop("Held Room State", text)
+			if note then
+				last_action(note)
+			end
+		end,
+	}
 end
 
 -- Entertainment areas (docs/hdmi-sync-stage1-design.md §4, #514): the areas
@@ -2725,7 +2989,7 @@ end
 -- in a function so the main chunk keeps its locals.
 local function new_entertainment()
 	local entertainment_mod = require("bridge.entertainment")
-	return entertainment_mod.new(module_ctx({
+	local ctx = module_ctx({
 		lights = function() return state.lights end,
 		on_stream = function(area, started)
 			last_action(started and entertainment_mod.started_text(area) or entertainment_mod.stopped_text(area))
@@ -2755,8 +3019,13 @@ local function new_entertainment()
 			end
 			refresh_lights_props()
 		end,
+		-- #613 (DD10): the third value, Put each lamp back only.
 		after_sync = function()
-			return Properties["After A Sync Ends"] == "As Hue decides" and "As Hue decides" or "Put the lights back"
+			local value = Properties["After A Sync Ends"]
+			if value == entertainment_mod.AS_HUE or value == entertainment_mod.LAMPS_ONLY then
+				return value
+			end
+			return entertainment_mod.PUT_BACK
 		end,
 		-- Through the light queue, as HUE_SET's fields; false when there is none.
 		put_back = function(rid, body)
@@ -2806,10 +3075,15 @@ local function new_entertainment()
 			end
 			return false
 		end,
-		on_restored = function(area, count, how)
-			last_action(entertainment_mod.restored_text(area, count, how))
+		-- #613 (2.9): the decision's pieces after the lamps' clause.
+		on_restored = function(area, count, how, detail)
+			last_action(entertainment_mod.restored_text(area, count, how, detail))
 		end,
-	}))
+	})
+	for k, v in pairs(restore_ctx(entertainment_mod)) do
+		ctx[k] = v
+	end
+	return entertainment_mod.new(ctx)
 end
 
 function OnDriverLateInit(dit)

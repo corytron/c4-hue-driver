@@ -10,11 +10,17 @@
 --
 --   box → bridge   HUE_SYNCBOX_HELLO     { device_id, box_id, bridge_id, area_id,
 --                                          syncing ("true"/"false"), keeping
---                                          ("true"/"false") }
+--                                          ("true"/"false"), sessions ("true"),
+--                                          room ("on"/"off"/"unknown") }
 --                  HUE_SYNCBOX_STATE     { device_id, box_id, bridge_id, area_id,
---                                          syncing, keeping }: the sync state or
---                                          the keeping flag changed, or the bridge
---                                          said a stream started or stopped (AREA)
+--                                          syncing, keeping, sessions, room }: the
+--                                          sync state, the keeping flag or the room
+--                                          changed, or the bridge said a stream
+--                                          started or stopped (AREA)
+--                  HUE_SYNCBOX_ROOM      { device_id, box_id, bridge_id, area_id,
+--                                          event, at, seq, via, ambient }: the room
+--                                          powered on or off, or a Control4 start or
+--                                          stop of a sync (#613, below)
 --                  HUE_SYNCBOX_STOP_AREA { device_id, box_id, bridge_id, area_id }:
 --                                          the box was refused with code 16, stop
 --                                          the stream on area_id (O12)
@@ -44,6 +50,25 @@
 -- and their "Syncing with the TV" state while a bound box says it. It rides on
 -- the hello and on STATE next to `syncing`, and is left out while the driver
 -- does not pass it (an older box); an older bridge ignores it.
+--
+-- The room session (#613, docs/syncbox-restore-design.md 5.7, DD19): the box
+-- tells the bridge the four moments that take and return the room's light,
+-- in HUE_SYNCBOX_ROOM: `event` "room_on", "room_off", "user_enable" or
+-- "user_disable"; `at` the controller's clock at the first signal, decimal
+-- epoch milliseconds; `seq` a decimal counter of this link, increasing for the
+-- whole run of the driver (a hello resets the bridge's view of it); `via`
+-- "director", "room", "stop", "navigator", "programming" or "follow"
+-- (informational); `ambient` "bright" or "dim", the box's wall sensor's
+-- verdict, left out when it has none. It is sent only with an area id (the
+-- driver's send gives false while no bridge is bound). HELLO and STATE carry
+-- `sessions` "true" (this box sends those events; left out by a driver without
+-- them) and `room`, the box's view of the room's power ("on", "off",
+-- "unknown"; left out while the driver passes none); l:update sends a STATE
+-- when only the room (or the sessions flag) changed. The bridge reads a
+-- STATE's room as the box's view and nothing more; only a HELLO reconciles
+-- what it holds (DD23). An older bridge ignores the new message and fields
+-- (one debug line from its dispatcher per message); the first draft's `mode`
+-- field is not sent.
 --
 -- Every parameter is a string, as in every message between these drivers
 -- (contracts C5). `device_id` is not in C5's table: Control4 tells a driver
@@ -76,21 +101,36 @@
 --     decode(text)                       optional: JSON text → value, or nil and an
 --                                        error (default common.https.decode, which
 --                                        runs C4:JsonDecode under pcall)
---   l:hello(box_id, bridge_id, area_id, syncing, keeping)
+--   l:hello(box_id, bridge_id, area_id, syncing, keeping, room, sessions)
 --                                        HUE_SYNCBOX_HELLO on binding 1; true when sent.
 --                                        `syncing` is the model's (true or false; nil
 --                                        while unknown, then left out); `keeping` the
---                                        guard's (true or false; nil, then left out)
---   l:update(box_id, bridge_id, area_id, syncing, keeping)
+--                                        guard's (true or false; nil, then left out);
+--                                        `room` the triggers' view ("on", "off" or
+--                                        "unknown"; anything else left out) and
+--                                        `sessions` true while the driver has them
+--                                        (#613; else left out)
+--   l:update(box_id, bridge_id, area_id, syncing, keeping, room, sessions)
 --                                        after each read, and at once when the guard's
---                                        word changes: the hello again when the box,
---                                        its bridge or its area changed since the last
---                                        one sent; else HUE_SYNCBOX_STATE when `syncing`
---                                        or `keeping` changed (and the sync state is
---                                        known: the bridge reads no STATE without it),
---                                        or once after an AREA (the bridge waits for
---                                        every box's word after a stream starts); true
---                                        when either went out
+--                                        word or the room changes: the hello again when
+--                                        the box, its bridge or its area changed since
+--                                        the last one sent; else HUE_SYNCBOX_STATE when
+--                                        `syncing`, `keeping`, `room` or `sessions`
+--                                        changed (and the sync state is known: the
+--                                        bridge reads no STATE without it), or once
+--                                        after an AREA (the bridge waits for every
+--                                        box's word after a stream starts); true when
+--                                        either went out
+--   l:room(event, info, box_id, bridge_id, area_id)
+--                                        HUE_SYNCBOX_ROOM on binding 1 (#613): `event`
+--                                        one of link.ROOM_EVENTS; info = { at (epoch
+--                                        ms, a number), via (one of link.VIAS, else
+--                                        left out), ambient ("bright" | "dim", else
+--                                        left out) }; `seq` is the link's own. False,
+--                                        sending nothing, without a known event, an
+--                                        area id or a time; true when sent. The ids
+--                                        come last so that the driver can pass the
+--                                        hello's own (link_ids())
 --   l:stop_area(area_id, box_id, bridge_id)
 --                                        HUE_SYNCBOX_STOP_AREA on binding 1 (O12); false,
 --                                        sending nothing, when area_id is no area id;
@@ -132,6 +172,13 @@ link.CONFIGURE = "HUE_SYNCBOX_CONFIGURE"
 link.AREA = "HUE_SYNCBOX_AREA"
 link.STOPPED = "HUE_SYNCBOX_STOPPED"
 link.ASK_HELLO = "HUE_SYNCBOX_ASK_HELLO"
+link.ROOM = "HUE_SYNCBOX_ROOM"
+
+-- The room session's words (#613, docs/syncbox-restore-design.md 5.7).
+link.ROOM_EVENTS = { room_on = true, room_off = true, user_enable = true, user_disable = true }
+link.VIAS = { director = true, room = true, stop = true, navigator = true, programming = true, follow = true }
+link.ROOM_VIEWS = { on = true, off = true, unknown = true }
+link.AMBIENTS = { bright = true, dim = true }
 
 -- Bounds (research §3.2): ids at most 64 characters, at most 64 areas kept,
 -- the rooms of an area at most 32 (a Control4 project with more rooms under
@@ -211,6 +258,18 @@ local function syncing_text(v)
 	return nil
 end
 
+-- The room's view as the messages carry it (#613): "on", "off" or "unknown";
+-- nil (left out) for anything else.
+local function room_text(v)
+	return link.ROOM_VIEWS[v] and v or nil
+end
+
+-- The sessions flag (#613): "true" while the driver has the room session's
+-- events, else nil (left out: an older box says nothing).
+local function sessions_text(v)
+	return (v == true or v == "true") and "true" or nil
+end
+
 local function default_device_id()
 	if C4 ~= nil and type(C4.GetDeviceID) == "function" then
 		return C4:GetDeviceID()
@@ -226,9 +285,11 @@ function link.new(deps)
 		log = deps.log or log,
 		device_id_fn = deps.device_id or default_device_id,
 		decode = deps.decode or https.decode,
-		last = nil,       -- { box_id, bridge_id, area_id, syncing } of the last hello or state sent
+		last = nil,       -- { box_id, bridge_id, area_id, syncing, keeping, room, sessions } of the last
+		                  -- hello or state sent
 		recheck = false,  -- an AREA came: the next update() sends STATE even when nothing changed
 		asked = {},       -- the area ids of the stops asked for and not answered, oldest first
+		seq = 0,          -- the last ROOM's seq (#613): increasing for the whole run, never reset
 	}, link)
 end
 
@@ -281,43 +342,85 @@ function link:params(command, box_id, bridge_id, area_id)
 	}
 end
 
-function link:hello(box_id, bridge_id, area_id, syncing, keeping)
+function link:hello(box_id, bridge_id, area_id, syncing, keeping, room, sessions)
 	local params = self:params(link.HELLO, box_id, bridge_id, area_id)
 	params.syncing = syncing_text(syncing)
 	params.keeping = syncing_text(keeping)
+	params.sessions = sessions_text(sessions)
+	params.room = room_text(room)
 	if not self:send(link.HELLO, params) then
 		return false
 	end
 	self.last = { box_id = params.box_id, bridge_id = params.bridge_id, area_id = params.area_id,
-		syncing = params.syncing, keeping = params.keeping }
+		syncing = params.syncing, keeping = params.keeping, room = params.room, sessions = params.sessions }
 	self.recheck = false
 	return true
 end
 
--- After each read (and at once when the guard's keeping flag changes): the
--- hello again when the box's id, its bridge or its area changed since the
--- last one sent (or none was sent); else STATE when the sync state is known
--- and it or the keeping flag changed, or an AREA asked for it. A flag the
--- caller does not pass (nil) is compared as it is: nil after a "true" tells
--- the bridge, which then reads the box as not keeping. True when either went
--- out.
-function link:update(box_id, bridge_id, area_id, syncing, keeping)
+-- After each read (and at once when the guard's keeping flag or the room
+-- changes): the hello again when the box's id, its bridge or its area changed
+-- since the last one sent (or none was sent); else STATE when the sync state
+-- is known and it, the keeping flag, the room or the sessions flag changed,
+-- or an AREA asked for it. A flag the caller does not pass (nil) is compared
+-- as it is: nil after a "true" tells the bridge, which then reads the box as
+-- not keeping. True when either went out.
+function link:update(box_id, bridge_id, area_id, syncing, keeping, room, sessions)
 	local last = self.last
 	if not (last and last.box_id == link.box_id(box_id) and last.bridge_id == link.bridge_id(bridge_id)
 		and last.area_id == link.area_id(area_id)) then
-		return self:hello(box_id, bridge_id, area_id, syncing, keeping)
+		return self:hello(box_id, bridge_id, area_id, syncing, keeping, room, sessions)
 	end
 	local text, kept = syncing_text(syncing), syncing_text(keeping)
-	if text == nil or (text == last.syncing and kept == last.keeping and not self.recheck) then
+	local view, says = room_text(room), sessions_text(sessions)
+	if text == nil or (text == last.syncing and kept == last.keeping and view == last.room
+		and says == last.sessions and not self.recheck) then
 		return false
 	end
 	local params = self:params(link.STATE, box_id, bridge_id, area_id)
 	params.syncing = text
 	params.keeping = kept
+	params.sessions = says
+	params.room = view
 	if not self:send(link.STATE, params) then
 		return false
 	end
-	last.syncing, last.keeping, self.recheck = text, kept, false
+	last.syncing, last.keeping, last.room, last.sessions, self.recheck = text, kept, view, says, false
+	return true
+end
+
+-- The room session's moment (#613, contract 5.7): HUE_SYNCBOX_ROOM, every value
+-- a string. `at` is written as a whole number of milliseconds with "%.0f", not
+-- "%d" (an epoch in ms is beyond a 32-bit integer). The seq counts every
+-- message built, sent or not, so the next one is newer whatever happened.
+function link:room(event, info, box_id, bridge_id, area_id)
+	info = type(info) == "table" and info or {}
+	if not link.ROOM_EVENTS[event] then
+		self.log.debug("Hue Bridge link: %s not sent: %s is no room event", link.ROOM, https.peer_text(event, 40))
+		return false
+	end
+	local area = link.area_id(area_id)
+	if not area then
+		self.log.debug("Hue Bridge link: %s %s not sent: no area", link.ROOM, event)
+		return false
+	end
+	local at = num.within(info.at, 0, num.TIME_MAX * 1000)
+	if at == nil then
+		self.log.debug("Hue Bridge link: %s %s not sent: no time", link.ROOM, event)
+		return false
+	end
+	self.seq = self.seq + 1
+	local params = self:params(link.ROOM, box_id, bridge_id, nil)
+	params.area_id = area
+	params.event = event
+	params.at = string.format("%.0f", math.floor(at))
+	params.seq = string.format("%d", self.seq)
+	params.via = link.VIAS[info.via] and info.via or nil
+	params.ambient = link.AMBIENTS[info.ambient] and info.ambient or nil
+	if not self:send(link.ROOM, params) then
+		return false
+	end
+	self.log.debug("Hue Bridge link: %s %s (seq %s, via %s%s)", link.ROOM, event, params.seq, tostring(params.via),
+		params.ambient and (", " .. params.ambient) or "")
 	return true
 end
 

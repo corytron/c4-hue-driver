@@ -22,9 +22,10 @@
 -- in Hue keeps its device as "gone"; Re-link Scene and Forget Scene are the
 -- exits, exactly as for lights.
 --
--- The catalogue is compact: hue_model.scene() drops `actions` and `palette`
--- at decode time, so 125 scenes are 125 small tables [assumed: the 351 KB
--- decode is fine on the controller; docs/design.md measured about a second].
+-- The catalogue is compact: hue_model.scene() drops `palette` at decode time
+-- and keeps of `actions` only the light targets and a level (#613), so 125
+-- scenes are 125 small tables [assumed: the 351 KB decode is fine on the
+-- controller; docs/design.md measured about a second].
 --
 -- Time-based ("smart") scenes (docs/smart-scenes-design.md): Hue's
 -- `smart_scene` resources ("Golden hours", "Natural light") are scene devices
@@ -72,6 +73,32 @@
 -- (zone_lights.grouped_rule), a grouped_light event tells them with the
 -- count, and a slider move is measured from that level.
 -- streaming_changed(rids) re-sends HUE_SCENE_GROUP when lamps start or stop.
+--
+-- 2.0 (#613, docs/syncbox-restore-design.md 2.3 to 2.5 and 5.4): the scene
+-- before a room's sync session, and its return. What the restore asks of
+-- this module, read only unless it says otherwise:
+--   s:before_capture(lamps, t_cap, busy, overlay, view_at) -> facts, notes
+--                            the Hue scene that was active over each of `lamps` (a list or a set of light
+--                            rids) as of `t_cap` (epoch seconds), from the trail: { [rid] = fact } (one fact
+--                            table per scene, shared by its lamps) and a list of texts for the log. `busy`
+--                            (function(rid) -> bool) drops a candidate only when `overlay` is true (a
+--                            Navigator's press); `view_at(rid, t)` (the entertainment module's ring) gives
+--                            `level_now`, nil without it. Nothing before the catalogue's first full GET
+--   s:scene_now(rid, memo)   the scene as the planner judges it at the return (restore.lua's S), or nil when it
+--                            is in neither catalogue
+--   s:dynamic_over(lamp_rid, memo)   true when a dynamic palette, or a running time-based scene while its
+--                            states are current, plays over a group holding the lamp
+--   s:slot_scene(record)     the scene a time-based record's (or rid's) current slot plays, or nil
+--   s:recall_by_rid(rid, opts, done) -> started, why
+--                            a recall (opts { action, duration, brightness }) or a time-based scene's activate
+--                            of any scene in a catalogue, registered or not; done("ok"), done("failed", text)
+--                            or done("superseded") once when it started; false, why (and no done) when no PUT
+--                            started: not in a catalogue, the bridge away (ctx.away), or ctx.http refused at once
+--   s:seed_trail()           the trail's resync (as at every full GET): when a sync box first reports sessions
+-- and keeps, beside the catalogues, the order in which scenes became active
+-- (seq, active_seq), the recalls it sent (recalled) and the scene trail
+-- (lanes; "The scene trail" below), and tells ctx.scene_activated when a
+-- scene starts that nobody recalled through Control4.
 
 local num = require("common.num")
 local hue_model = require("bridge.hue_model")
@@ -81,6 +108,20 @@ local util = require("bridge.util")
 local project = require("bridge.project")
 local owner = require("bridge.owner")
 local zone_lights = require("bridge.zone_lights")  -- its grouped_rule and lamp_set (#514)
+
+-- bridge/session.lua (#613, docs/syncbox-restore-design.md 5.13) gives the
+-- scene trail (session.trail_new). A checkout without it keeps every other
+-- feature of this module (no trail is kept, so before_capture finds no
+-- scene); any other error while loading it is raised.
+local session
+do
+	local ok, mod = pcall(require, "bridge.session")
+	if ok then
+		session = mod
+	elseif not tostring(mod):find("module 'bridge.session' not found", 1, true) then
+		error(mod, 0)
+	end
+end
 
 local scenes = {}
 scenes.__index = scenes
@@ -129,6 +170,13 @@ scenes.SMART_STATES = { active = true, inactive = true }
 -- [verified: hardware 2026-10-24, V4 and V7].
 scenes.SMART_ACTIVATE = "activate"
 scenes.SMART_DEACTIVATE = "deactivate"
+
+-- #613 (docs/syncbox-restore-design.md 5.0, 5.4): a recall stamp
+-- (`recalled`) is dropped after SEQ_KEEP_S seconds; a status that turns a
+-- scene active within RECALL_ECHO_S seconds of this module's own recall or
+-- activate of it is that recall's echo, not another scene starting.
+scenes.SEQ_KEEP_S = 60
+scenes.RECALL_ECHO_S = 5
 
 -- What bridge/owner.lua reads for this module: the log tag and the words its
 -- shared texts take here.
@@ -196,6 +244,13 @@ scenes.REFRESH_CLEARS = { "id_v1" }
 --   group_set(grouped_light_rid, fields)  the coalesced absolute grouped_light PUT of driver.lua,
 --                            fields { brightness, rate } (docs/scene-dimmer-design.md); true when queued
 --   set_timer(delay_ms, fn)  C4:SetTimer(delay_ms, fn), an object with Cancel() [verified: API 34/_1]
+--   session_lamps()          (#613, optional) the light rids of the areas whose sync box reports sessions, a list
+--                            or a set: only a group holding one keeps a scene trail (nil or empty: none);
+--                            absent, every group keeps one
+--   scene_activated(rid, group_rid, smart)   (#613, optional) a status or state item turned a scene active that
+--                            this module did not recall or activate within RECALL_ECHO_S and that is not the slot
+--                            a running time-based scene plays (a slot transition is no word, 2.1); pcall-wrapped
+--   away()                   (#613, optional) true while the bridge does not answer: recall_by_rid starts nothing
 function scenes.new(ctx)
 	ctx = ctx or {}
 	assert(type(ctx.http) == "function", "scenes.new: ctx.http is required")
@@ -255,6 +310,13 @@ function scenes.new(ctx)
 		resyncing = false,
 		resync_pending = nil,      -- the done callbacks waiting for the next resync, each called once by it
 		device_info_logged = false,
+		-- #613 (docs/syncbox-restore-design.md 2.3, 5.4), memory only:
+		seq = 0,                   -- the activation counter
+		active_seq = {},           -- rid → seq of the scene's latest activation, while it is active
+		recalled = {},             -- rid → { at, action }: the recalls and activates this module sent (SEQ_KEEP_S)
+		recall_prev = {},          -- rid → the record its recall's lane had open before it (a failed recall reopens it)
+		lanes = {},                -- group rid → { plain = lane, smart = lane }: the scene trail ("The scene trail")
+		lane_of = {},              -- rid → the lane holding the scene's open record
 	}, scenes)
 end
 
@@ -278,6 +340,16 @@ end
 -- the kind: entries in the registry, records tagged when cached).
 local function is_smart(x)
 	return type(x) == "table" and x.kind == scenes.SMART_KIND
+end
+
+-- Whether status `status` of a scene of that kind is an active one: a
+-- time-based scene's state "active", an ordinary scene's "static" or
+-- "dynamic_palette" (#613).
+local function status_on(smart, status)
+	if smart then
+		return status == "active"
+	end
+	return status == "static" or status == "dynamic_palette"
 end
 
 -- The owner-facing Hue name of an entry or a record: a time-based scene's
@@ -700,6 +772,7 @@ function scenes:absorb(res)
 	self.level_before = {}
 	self.ctx.log.debug("scenes: %d scenes and %d time-based scenes cached%s", self:bridge_count(), self:smart_count(),
 		self.smart_fresh and "" or " (time-based ones from before)")
+	self:trail_resync()  -- #613: the activation order and the trail follow the GET
 	self:refresh_registry()
 end
 
@@ -1225,6 +1298,641 @@ function scenes:scene_running_on(grouped_light_rid)
 		end
 	end
 	return false
+end
+
+-- The scene trail and the order of activation (#613) ------------------------------
+-- docs/syncbox-restore-design.md 2.3 and 5.4. To say which scene was active
+-- over a group as of a moment (before_capture), every group that keeps a
+-- trail (trail_wanted) has two lanes, one for its ordinary scenes and one
+-- for its time-based ones: a schedule and the slot scene it plays are active
+-- over the same group at once, and the schedule wins (2.3 step 5). A lane is
+-- one session.trail_new() (5.13) and the module's own note of the record
+-- open in it, and its records never overlap: opening one closes the lane's
+-- open record at that moment, so the trail's as_of has one answer. A record
+-- `{ scene, smart, action, from, to, seq }` (action "static",
+-- "dynamic_palette", or "activate" for a time-based scene) opens when a
+-- status or state item makes a scene active that was not, when this module
+-- sends a recall or an activate (any scene, registered or not: 2.3 step 3's
+-- stamp), and at a full resync for an active scene with no open record:
+-- from 0 on a lane that never held one, so a capture as of a moment before a
+-- restart still finds the scene that was on, else from the end of the lane's
+-- last record; the lane's most recently activated scene wins should two be
+-- active. It closes when the scene goes inactive or is deleted; an active
+-- scene whose action changes gets a new record with the same seq; a recall
+-- that fails closes the record it opened and reopens the one before it.
+--
+-- `seq` orders activations (2.3 step 5): `active_seq[rid]` is stamped when a
+-- status or state item makes a scene active, when a recall or activate is
+-- sent, and at a full resync for an active scene without one (ordinary
+-- scenes in the order of their last_recall, the later stamped higher; a
+-- time-based scene, whose order is not known, 0), and cleared when the
+-- scene goes inactive or is deleted. `recalled[rid]` keeps the recalls this
+-- module sent for SEQ_KEEP_S: a status that turns the scene active within
+-- RECALL_ECHO_S of one is its echo, and ctx.scene_activated is not told.
+
+-- The lamps whose groups keep a trail: true for every group (no
+-- ctx.session_lamps), else a set, empty when no area's box reports sessions.
+function scenes:trail_lamps()
+	local f = self.ctx.session_lamps
+	if f == nil then
+		return true
+	end
+	local ok, lamps = pcall(f)
+	if not ok then
+		self.ctx.log.warn("scenes: session_lamps failed: %s; no scene trail kept", tostring(lamps))
+		return {}
+	end
+	return zone_lights.lamp_set(lamps)
+end
+
+-- Whether group `group_rid` keeps a trail: never without bridge.session;
+-- every group when `lamps` (trail_lamps(), read when not given) is true,
+-- else a group holding one of its lamps (the bridge_home holds them all).
+function scenes:trail_wanted(group_rid, lamps, memo)
+	if session == nil or group_rid == nil then
+		return false
+	end
+	if lamps == nil then
+		lamps = self:trail_lamps()
+	end
+	if lamps == true then
+		return true
+	end
+	return next(lamps) ~= nil and self:group_holds(group_rid, lamps, memo or {})
+end
+
+-- The lane of group `group_rid` for ordinary scenes, or with `smart` for
+-- time-based ones; with `create`, made when the group keeps a trail. nil
+-- otherwise.
+function scenes:lane(group_rid, smart, create, lamps, memo)
+	if group_rid == nil then
+		return nil
+	end
+	local kind = smart and "smart" or "plain"
+	local lanes = self.lanes[group_rid]
+	if lanes and lanes[kind] then
+		return lanes[kind]
+	end
+	if not create or not self:trail_wanted(group_rid, lamps, memo) then
+		return nil
+	end
+	if not lanes then
+		lanes = {}
+		self.lanes[group_rid] = lanes
+	end
+	local lane = { trail = session.trail_new(), open = nil, used = false, last_to = nil }
+	lanes[kind] = lane
+	return lane
+end
+
+-- Close the record open in `lane` at `to`, if any.
+function scenes:lane_close(lane, to)
+	local open = lane.open
+	if not open then
+		return
+	end
+	lane.trail:close(open.scene, to)
+	lane.open, lane.last_to = nil, to
+	if self.lane_of[open.scene] == lane then
+		self.lane_of[open.scene] = nil
+	end
+end
+
+-- Open a record for scene `rid` in `lane` from `from`, closing at that
+-- moment the lane's open record (a resync's seed from 0 or from the lane's
+-- last end opens only a lane with none), and now the scene's record in
+-- another lane (its group changed). The open record stays when it is the
+-- same scene with the same action: nil then, else the module's note of the
+-- new record.
+function scenes:lane_open(lane, rid, smart, action, seq, from)
+	local open = lane.open
+	if open and open.scene == rid and open.action == action then
+		return nil
+	end
+	local held = self.lane_of[rid]
+	if held and held ~= lane then
+		self:lane_close(held, self.ctx.now())
+	end
+	self:lane_close(lane, from)
+	local rec = { scene = rid, smart = smart == true, action = action, from = from, seq = seq or 0 }
+	lane.trail:open({ scene = rec.scene, smart = rec.smart, action = rec.action, from = rec.from, seq = rec.seq })
+	lane.trail:prune(self.ctx.now())
+	lane.open, lane.used = rec, true
+	self.lane_of[rid] = lane
+	return rec
+end
+
+-- A new activation of scene `rid`: the next seq.
+function scenes:stamp_seq(rid)
+	self.seq = self.seq + 1
+	self.active_seq[rid] = self.seq
+	return self.seq
+end
+
+-- Scene `rid` is no longer active (a status, an off, a delete): its order
+-- goes and its record closes now.
+function scenes:went_inactive(rid)
+	self.active_seq[rid] = nil
+	self.recall_prev[rid] = nil
+	local lane = self.lane_of[rid]
+	if lane then
+		self:lane_close(lane, self.ctx.now())
+	end
+end
+
+-- Whether scene `rid`'s recall stamp is younger than RECALL_ECHO_S.
+function scenes:own_echo(rid, now)
+	local stamp = self.recalled[rid]
+	return stamp ~= nil and now - stamp.at <= scenes.RECALL_ECHO_S
+end
+
+-- Whether ordinary scene `rid` is the slot a time-based scene plays that is
+-- running, or that this module activated within RECALL_ECHO_S (its slot's
+-- status may come before the schedule's own state).
+function scenes:playing_slot(rid, now)
+	for srid, record in pairs(self.smart_catalogue) do
+		if (record.state == "active" or self:own_echo(srid, now)) and self:slot_scene(record) == rid then
+			return true
+		end
+	end
+	return false
+end
+
+-- ctx.scene_activated for scene `rid` that just became active, unless it is
+-- this module's own recall (RECALL_ECHO_S) or a slot a schedule plays.
+-- True when told.
+function scenes:tell_activated(rid, record, smart)
+	local now = self.ctx.now()
+	if self:own_echo(rid, now) or (not smart and self:playing_slot(rid, now)) then
+		return false
+	end
+	local f = self.ctx.scene_activated
+	if type(f) ~= "function" then
+		return false
+	end
+	local ok, err = pcall(f, rid, record.group_rid, smart == true)
+	if not ok then
+		self.ctx.log.warn("scenes: scene_activated failed for %s: %s", rid, tostring(err))
+	end
+	return ok
+end
+
+-- A status or state change of catalogue `record` (scene `rid`), whose status
+-- was `was` before it (nil for a new record): the order, the trail and
+-- ctx.scene_activated follow it. Called for stream items, an add and a
+-- recall's or activate's answer.
+function scenes:track_status(rid, record, was)
+	local smart = is_smart(record)
+	local status = smart and record.state or record.active
+	if not status_on(smart, status) then
+		if self.active_seq[rid] or self.lane_of[rid] then
+			self:went_inactive(rid)
+		end
+		return
+	end
+	local became = not status_on(smart, was)
+	if became or self.active_seq[rid] == nil then
+		self:stamp_seq(rid)
+	end
+	local lane = self:lane(record.group_rid, smart, true)
+	if lane then
+		self:lane_open(lane, rid, smart, smart and scenes.SMART_ACTIVATE or status, self.active_seq[rid], self.ctx.now())
+	end
+	if became then
+		self:tell_activated(rid, record, smart)
+	end
+end
+
+-- A recall or activate of scene `rid` is being sent, to end as `action` (the
+-- status the ordinary scene takes, or "activate"): the recall stamp, a new
+-- seq and a record in the trail from now. Returns what a failure undoes
+-- (unstamp_failed).
+function scenes:stamp_sent(rid, smart, action)
+	local now = self.ctx.now()
+	for other, stamp in pairs(self.recalled) do
+		if now - stamp.at > scenes.SEQ_KEEP_S then
+			self.recalled[other] = nil
+		end
+	end
+	self.recalled[rid] = { at = now, action = action }
+	local seq = self:stamp_seq(rid)
+	local record = self:record_of(rid)
+	local lane = record and self:lane(record.group_rid, smart, true) or nil
+	if not lane then
+		return nil
+	end
+	local open = lane.open
+	if not (open and open.scene == rid) then
+		self.recall_prev[rid] = open
+	end
+	self:lane_open(lane, rid, smart, action, seq, now)
+	return { lane = lane, prev = self.recall_prev[rid] }
+end
+
+-- A recall or activate of scene `rid` (generation `gen`) did not land: while
+-- no later one of the scene is in flight and the catalogue does not say it
+-- is active, its record closes now and the record it replaced opens again
+-- (its scene still active and open nowhere else).
+function scenes:unstamp_failed(rid, stamp, gen)
+	if self.recall_gen[rid] ~= gen then
+		return  -- a later recall or off of the scene decides
+	end
+	local prev = self.recall_prev[rid]
+	self.recall_prev[rid] = nil
+	if self:is_active(rid) then
+		return
+	end
+	self.active_seq[rid] = nil
+	local lane = stamp and stamp.lane
+	if not lane or self.lane_of[rid] ~= lane then
+		return
+	end
+	local now = self.ctx.now()
+	self:lane_close(lane, now)
+	if prev and prev.scene ~= rid and self:is_active(prev.scene) and self.lane_of[prev.scene] == nil then
+		self:lane_open(lane, prev.scene, prev.smart, prev.action, self.active_seq[prev.scene] or prev.seq, now)
+	end
+end
+
+-- The order and the trail after a full GET (absorb) or when a sync box
+-- first reports sessions (seed_trail): the scenes active without a seq are
+-- stamped (ordinary ones by last_recall, the later higher; time-based ones
+-- 0), the seq of a scene no longer active goes; the lanes of groups that no
+-- longer keep a trail are dropped; in every lane the most recently
+-- activated active scene is the open record (opened from 0 on a lane that
+-- never held one, else from the end of its last record, or now when the
+-- action changed or another scene was open), and a lane with none active
+-- closes its record now. Time-based scenes are left as they are while their
+-- states are not current (smart_fresh).
+function scenes:trail_resync()
+	local now = self.ctx.now()
+	local fresh = {}
+	for rid, record in pairs(self.catalogue) do
+		if status_on(false, record.active) and self.active_seq[rid] == nil then
+			fresh[#fresh + 1] = record
+		end
+	end
+	table.sort(fresh, function(a, b)
+		local la, lb = a.last_recall or "", b.last_recall or ""
+		if la ~= lb then
+			return la < lb
+		end
+		return a.rid < b.rid
+	end)
+	for _, record in ipairs(fresh) do
+		self:stamp_seq(record.rid)
+	end
+	for rid in pairs(self.active_seq) do
+		local plain, smart = self.catalogue[rid], self.smart_catalogue[rid]
+		if smart and self.smart_fresh then
+			if smart.state ~= "active" then
+				self.active_seq[rid] = nil
+			end
+		elseif not smart and not (plain and status_on(false, plain.active)) then
+			self.active_seq[rid] = nil
+		end
+	end
+	if self.smart_fresh then
+		for rid, record in pairs(self.smart_catalogue) do
+			if record.state == "active" and self.active_seq[rid] == nil then
+				self.active_seq[rid] = 0
+			end
+		end
+	end
+	local lamps, memo = self:trail_lamps(), {}
+	for group_rid, lanes in pairs(self.lanes) do
+		if not self:trail_wanted(group_rid, lamps, memo) then
+			for _, lane in pairs(lanes) do
+				if lane.open and self.lane_of[lane.open.scene] == lane then
+					self.lane_of[lane.open.scene] = nil
+				end
+			end
+			self.lanes[group_rid] = nil
+		end
+	end
+	local best = {}
+	for _, a in ipairs(self:active_scenes()) do
+		local lane = self:lane(a.group_rid, a.smart, true, lamps, memo)
+		if lane then
+			local seq = self.active_seq[a.rid] or 0
+			local cur = best[lane]
+			if not cur or seq > cur.seq then  -- rid order: a tie keeps the lower rid
+				local record = self:record_of(a.rid)
+				best[lane] = { rid = a.rid, smart = a.smart, seq = seq,
+					action = a.smart and scenes.SMART_ACTIVATE or record.active }
+			end
+		end
+	end
+	for _, lanes in pairs(self.lanes) do
+		for kind, lane in pairs(lanes) do
+			if kind == "plain" or self.smart_fresh then
+				local b, open = best[lane], lane.open
+				if not b then
+					self:lane_close(lane, now)
+				elseif not (open and open.scene == b.rid and open.action == b.action) then
+					local from
+					if open then
+						from = now
+					elseif not lane.used then
+						from = 0
+					else
+						from = lane.last_to or now
+					end
+					self:lane_open(lane, b.rid, b.smart, b.action, b.seq, from)
+				end
+			end
+		end
+	end
+end
+
+-- The trail's resync outside a full GET: when a sync box first reports
+-- sessions, so the groups it brings keep a trail from then, their active
+-- scenes from 0. Nothing before the first full GET. Returns the number of
+-- lanes with an open record.
+function scenes:seed_trail()
+	if not self.synced then
+		return 0
+	end
+	self:trail_resync()
+	local n = 0
+	for _, lanes in pairs(self.lanes) do
+		for _, lane in pairs(lanes) do
+			if lane.open then
+				n = n + 1
+			end
+		end
+	end
+	return n
+end
+
+-- The scene a time-based record's current slot plays (a rid, or the record
+-- itself), or nil. Unlike slot_targets, no registry entry is needed.
+function scenes:slot_scene(record)
+	if type(record) == "string" then
+		record = self.smart_catalogue[record]
+	end
+	if type(record) ~= "table" then
+		return nil
+	end
+	local slot = hue_model.current_slot(record)
+	return type(slot) == "table" and slot.target_rid or nil
+end
+
+-- Whether group `group_rid` (memoised group_lamps) holds lamp `lamp_rid`.
+function scenes:lamp_in_group(group_rid, lamp_rid, memo)
+	if group_rid == nil then
+		return false
+	end
+	local lamps = self:group_lamps(group_rid, memo)
+	return lamps.all or lamps.set[lamp_rid] == true
+end
+
+-- 2.5: whether a scene animates lamp `lamp_rid`: an ordinary scene playing
+-- its dynamic palette, or a time-based scene running while its states are
+-- current, over a group whose lamps include it (the lamp-level counterpart
+-- of scene_running_on). Its light events are then no person's word.
+function scenes:dynamic_over(lamp_rid, memo)
+	if type(lamp_rid) ~= "string" or lamp_rid == "" then
+		return false
+	end
+	memo = memo or {}
+	for _, record in pairs(self.catalogue) do
+		if record.active == "dynamic_palette" and self:lamp_in_group(record.group_rid, lamp_rid, memo) then
+			return true
+		end
+	end
+	if self.smart_fresh then
+		for _, record in pairs(self.smart_catalogue) do
+			if record.state == "active" and self:lamp_in_group(record.group_rid, lamp_rid, memo) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- A scene's light targets as a capture or the planner reads them: a copy of
+-- an ordinary scene's list, or nil when it is unknown (none listed, cut at
+-- SCENE_TARGETS_MAX: RC11, RC88) or the scene is a time-based one.
+local function known_targets(record)
+	if is_smart(record) or record.targets_cut or type(record.targets) ~= "table" then
+		return nil
+	end
+	local out = {}
+	for i, rid in ipairs(record.targets) do
+		out[i] = rid
+	end
+	return out
+end
+
+-- 2.4 (restore.lua's S): scene `rid` as it is now, or nil when it is in
+-- neither catalogue. `scope` is group_lamps' (memoised in `memo`, read only),
+-- `group_type` the cached group's type, else the type the scene names.
+function scenes:scene_now(rid, memo)
+	local record = self:record_of(rid)
+	if not record then
+		return nil
+	end
+	memo = memo or {}
+	local smart = is_smart(record)
+	local gname, gtype = self:group_info(record.group_rid, record)
+	local scope = record.group_rid and self:group_lamps(record.group_rid, memo)
+		or { set = {}, n = 0, all = false, complete = false }
+	return {
+		exists = true,
+		smart = smart,
+		name = util.display_name(name_of(record)),
+		group_rid = record.group_rid,
+		group_type = gtype,
+		group_name = type(gname) == "string" and util.display_name(gname) or nil,  -- 2.9's "for <room>"
+		scope = scope,
+		targets = known_targets(record),
+		level_design = not smart and record.level or nil,
+	}
+end
+
+-- The mean brightness of `targets` whose view as of `t` (view_at) is on;
+-- nil without view_at, without targets, or with none of them on (RC16).
+local function level_as_of(targets, t, view_at)
+	if type(view_at) ~= "function" or targets == nil then
+		return nil
+	end
+	local sum, lit = 0, 0
+	for _, rid in ipairs(targets) do
+		local view = view_at(rid, t)
+		local brightness = type(view) == "table" and view.on == true and num.finite(view.brightness) or nil
+		if brightness then
+			sum, lit = sum + brightness, lit + 1
+		end
+	end
+	return lit > 0 and sum / lit or nil
+end
+
+-- Which of two candidates for a lamp wins (2.3 step 5, after the schedule
+-- rule): the later activation, then the narrower group, then rid order.
+local function wins(a, b)
+	if a.seq ~= b.seq then
+		return a.seq > b.seq
+	end
+	if a.scope.n ~= b.scope.n then
+		return a.scope.n < b.scope.n
+	end
+	return a.rid < b.rid
+end
+
+-- The scenes the trail says were active as of `t_cap`, by kind: candidates
+-- (a room or zone scene: { rid, smart, action, group_rid, group_type, seq,
+-- record, scope, targets, target_set }, rid order) and the scenes that rule
+-- a fact out for the lamps they are over (a whole-home scene, or one of a
+-- group that is not a cached room or zone: { all | set, why }). `note`
+-- takes the texts for the log.
+function scenes:capture_candidates(t_cap, memo, note)
+	local candidates, vetoes = {}, {}
+	local cache = self:groups()
+	local group_rids = {}
+	for group_rid in pairs(self.lanes) do
+		group_rids[#group_rids + 1] = group_rid
+	end
+	table.sort(group_rids)
+	for _, group_rid in ipairs(group_rids) do
+		local lanes = self.lanes[group_rid]
+		for _, kind in ipairs({ "smart", "plain" }) do
+			local smart = kind == "smart"
+			local lane = lanes[kind]
+			local rec = lane and lane.trail:as_of(t_cap)
+			if rec and smart and not self.smart_fresh then
+				note("skipped: time-based scenes, their states are not current")
+				rec = nil
+			end
+			local record = rec and self:record_of(rec.scene)
+			if rec and not record then
+				note("skipped: a scene deleted since")
+			end
+			if record then
+				local group = cache:group(group_rid)
+				local gtype = group and group.type or nil
+				local name = util.display_name(name_of(record))
+				local targets = known_targets(record)
+				if gtype == "room" or gtype == "zone" then
+					local c = { rid = rec.scene, smart = smart, group_rid = group_rid, group_type = gtype, record = record,
+						action = smart and scenes.SMART_ACTIVATE or rec.action,
+						seq = num.finite(rec.seq) or self.active_seq[rec.scene] or 0,
+						scope = self:group_lamps(group_rid, memo), targets = targets }
+					if targets then
+						c.target_set = zone_lights.lamp_set(targets)
+					end
+					candidates[#candidates + 1] = c
+				elseif gtype == "bridge_home" then
+					vetoes[#vetoes + 1] = { all = true, why = "skipped: whole-home scene " .. name }
+				else
+					vetoes[#vetoes + 1] = { set = targets and zone_lights.lamp_set(targets) or {},
+						why = "skipped: " .. name .. " is not a scene of a Hue room or zone" }
+				end
+			end
+		end
+	end
+	table.sort(candidates, function(a, b) return a.rid < b.rid end)
+	table.sort(vetoes, function(a, b) return a.why < b.why end)
+	return candidates, vetoes
+end
+
+-- 2.3 "The Hue scene fact", as of `t_cap` (epoch seconds; now when not a
+-- number), for each lamp of `lamps` (a list or a set of light rids): the
+-- candidates are the scenes the trail had active then over a group holding
+-- the lamp (time-based ones only while their states are current); a
+-- whole-home scene, or one of a group that is not a cached room or zone,
+-- over the lamp leaves it without a fact (RC9, RC10); a candidate whose
+-- target list is known and leaves the lamp out does not cover it (RC11); at
+-- a Navigator's press (`overlay` true) a candidate with a lamp of its scope
+-- `busy` is dropped (RC13); a time-based scene beats the slot scene it plays,
+-- then the later activation wins, then the narrower group, then rid order.
+-- Returns { [lamp rid] = fact } (one table per scene) and the notes:
+--   fact = { scene, smart, name, action ("static" | "dynamic_palette" | "activate"),
+--            group_rid, group_type ("room" | "zone"), level_now, level_design, targets, seq }
+-- `level_now` is the mean brightness over the fact's targets whose view as
+-- of `t_cap` (view_at) is on, never the group's level nor the present view;
+-- `targets` nil when unknown (a cut list included), and then level_now too.
+-- Nothing is read before the catalogue's first full GET (RC14).
+function scenes:before_capture(lamps, t_cap, busy, overlay, view_at)
+	local facts, notes, noted = {}, {}, {}
+	local function note(text)
+		if not noted[text] then
+			noted[text] = true
+			notes[#notes + 1] = text
+		end
+	end
+	local set = zone_lights.lamp_set(lamps)
+	if next(set) == nil then
+		return facts, notes
+	end
+	if not self.synced then
+		note("skipped: the scene catalogue has not synced")
+		return facts, notes
+	end
+	t_cap = num.finite(t_cap) or self.ctx.now()
+	local memo = {}
+	local candidates, vetoes = self:capture_candidates(t_cap, memo, note)
+	if overlay and type(busy) == "function" then
+		for _, c in ipairs(candidates) do
+			for rid in pairs(c.scope.set) do
+				if busy(rid) then
+					c.dropped = true
+					note("dropped: a command is on its way to a lamp of " .. util.display_name(name_of(c.record)))
+					break
+				end
+			end
+		end
+	end
+	local order = {}
+	for rid in pairs(set) do
+		order[#order + 1] = rid
+	end
+	table.sort(order)
+	local by_scene = {}
+	for _, lamp in ipairs(order) do
+		local vetoed
+		for _, v in ipairs(vetoes) do
+			if v.all or v.set[lamp] then
+				vetoed = v
+				break
+			end
+		end
+		if vetoed then
+			note(vetoed.why)
+		else
+			local list, slots = {}, {}
+			for _, c in ipairs(candidates) do
+				if not c.dropped and c.scope.set[lamp] and (c.target_set == nil or c.target_set[lamp]) then
+					list[#list + 1] = c
+					local slot = c.smart and self:slot_scene(c.record) or nil
+					if slot then
+						slots[slot] = true
+					end
+				end
+			end
+			local winner
+			for _, c in ipairs(list) do
+				if (c.smart or not slots[c.rid]) and (winner == nil or wins(c, winner)) then
+					winner = c
+				end
+			end
+			if winner then
+				local fact = by_scene[winner.rid]
+				if not fact then
+					fact = {
+						scene = winner.rid, smart = winner.smart, name = util.display_name(name_of(winner.record)),
+						action = winner.action, group_rid = winner.group_rid, group_type = winner.group_type,
+						level_now = level_as_of(winner.targets, t_cap, view_at),
+						level_design = not winner.smart and winner.record.level or nil,
+						targets = winner.targets, seq = winner.seq,
+					}
+					by_scene[winner.rid] = fact
+				end
+				facts[lamp] = fact
+			end
+		end
+	end
+	return facts, notes
 end
 
 -- HUE_SCENE_GROUP { rid, on?, level? } to one registered scene's device;
@@ -1882,6 +2590,7 @@ function scenes:on_scene_item(item, kind)
 			return 0
 		end
 		self.catalogue[rid] = fresh
+		self:track_status(rid, fresh, scene and scene.active)  -- #613
 		if entry then
 			return self:scene_back(rid, entry)
 		end
@@ -1889,12 +2598,17 @@ function scenes:on_scene_item(item, kind)
 		return 0
 	elseif kind == "delete" then
 		self.catalogue[rid] = nil
+		self:went_inactive(rid)  -- #613
 		return self:scene_deleted(rid, entry)
 	end
 	if not scene then
 		return 0  -- an update for a scene the resync has not brought yet
 	end
+	local was = scene.active
 	local changed = hue_model.update_scene(scene, item)
+	if util.has_field(changed, "active") or util.has_field(changed, "group_rid") then
+		self:track_status(rid, scene, was)  -- #613: the order, the trail, scene_activated
+	end
 	local sent = 0
 	if util.has_field(changed, "active") and (scene.active == "static" or scene.active == "dynamic_palette") then
 		sent = sent + self:send_other_active(rid)
@@ -1955,6 +2669,7 @@ function scenes:on_smart_item(item, kind)
 		end
 		fresh.kind = scenes.SMART_KIND
 		self.smart_catalogue[rid] = fresh
+		self:track_status(rid, fresh, record and record.state)  -- #613
 		local sent = fresh.state == "active" and self:send_other_active(rid) or 0
 		if entry then
 			return sent + self:scene_back(rid, entry)
@@ -1963,6 +2678,7 @@ function scenes:on_smart_item(item, kind)
 		return sent
 	elseif kind == "delete" then
 		self.smart_catalogue[rid] = nil
+		self:went_inactive(rid)  -- #613
 		return self:scene_deleted(rid, entry)
 	end
 	if not record then
@@ -1971,6 +2687,9 @@ function scenes:on_smart_item(item, kind)
 	local before = self:smart_snapshot(record)
 	hue_model.update_smart_scene(record, item)
 	local after = self:smart_snapshot(record)
+	if before.state ~= after.state or before.group_rid ~= after.group_rid then
+		self:track_status(rid, record, before.state)  -- #613: the order, the trail, scene_activated
+	end
 	-- A state the item carried is told to the device even when unchanged, as
 	-- a scene's status is; other_active only goes out when it becomes active
 	-- (scenes:activate covers an answer that lands before the event).
@@ -2131,13 +2850,40 @@ function scenes:activate(rid, entry, params)
 		self.ctx.log.debug("scenes: recall of time-based %s (device %d) activates it; ignored %s",
 			self:entry_label(rid, entry), entry.device_id, table.concat(ignored, ", "))
 	end
+	return self:put_activate(rid, self:entry_label(rid, entry), string.format(" (device %d)", entry.device_id),
+		function(gen)
+			return self:still_current(rid, entry, gen)
+		end,
+		function(outcome, _, gen)
+			if outcome == "ok" then
+				self:send_state(rid, "recall", "active")
+			elseif outcome == "failed" then
+				self:undelivered_recall(rid, entry, gen)  -- #428 D8
+			end
+		end)
+end
+
+-- The activate PUT of time-based scene `rid` and what it does that needs no
+-- registry entry (#613, docs/syncbox-restore-design.md 5.4: activate and
+-- recall_by_rid share it): the generation, the trail's stamp, the PUT, and
+-- on a current answer the catalogue's state and other_active. `label` and
+-- `suffix` name the scene in the log; current(gen) -> ok, why says whether
+-- the answer may still report; answer(outcome, info, gen) is called once
+-- from the PUT's callback with "ok", "failed" (info: the failure's text) or
+-- "stale" (info: current's why). Returns true (a PUT was started).
+function scenes:put_activate(rid, label, suffix, current, answer)
 	local gen = self:next_recall_gen(rid)
-	self.ctx.log.info("scenes: activate %s (device %d)", self:entry_label(rid, entry), entry.device_id)
+	local stamp = self:stamp_sent(rid, true, scenes.SMART_ACTIVATE)
+	self.ctx.log.info("scenes: activate %s%s", label, suffix)
 	local body = { recall = { action = scenes.SMART_ACTIVATE } }
 	self.ctx.http({ path = scenes.SMART_SCENE_PATH .. "/" .. rid, method = "PUT", body = body }, function(r)
 		self:protect("activate done", function()
-			if not self:still_current(rid, entry, gen) then
-				return
+			if not r.ok then
+				self:unstamp_failed(rid, stamp, gen)
+			end
+			local fresh, why = current(gen)
+			if not fresh then
+				return answer("stale", why, gen)
 			end
 			if r.ok then
 				-- The bridge's event usually comes first [verified: hardware
@@ -2145,15 +2891,16 @@ function scenes:activate(rid, entry, params)
 				-- not, this is where the scene becomes active (Decision 10).
 				local record = self.smart_catalogue[rid]
 				if record and record.state ~= "active" then
+					local was = record.state
 					record.state = "active"
+					self:track_status(rid, record, was)
 					self:send_other_active(rid)
 				end
-				self:send_state(rid, "recall", "active")
-				return
+				return answer("ok", nil, gen)
 			end
-			self.ctx.log.warn("scenes: %s (device %d): Recall failed: %s", self:entry_label(rid, entry), entry.device_id,
-				failure_text(r, "time-based scene gone?"))
-			self:undelivered_recall(rid, entry, gen)  -- #428 D8
+			local text = failure_text(r, "time-based scene gone?")
+			self.ctx.log.warn("scenes: %s%s: Recall failed: %s", label, suffix, text)
+			answer("failed", text, gen)
 		end)
 	end)
 	return true
@@ -2310,11 +3057,45 @@ function scenes:send_recall(rid, entry, params)
 	if is_smart(entry) then
 		return self:activate(rid, entry, params)
 	end
+	return self:put_recall(rid, params, self:entry_label(rid, entry), string.format(" (device %d)", entry.device_id),
+		function(gen)
+			return self:still_current(rid, entry, gen)
+		end,
+		function(outcome, info, gen)
+			if outcome == "ok" then
+				self:send_state(rid, "recall", info)
+			elseif outcome == "failed" then
+				self:undelivered_recall(rid, entry, gen)  -- #428 D8
+			end
+		end)
+end
+
+-- The status an ordinary scene takes from a recall's `action`: "active"
+-- plays its palette when the scene is auto_dynamic, else holds it static.
+local function resulting_status(action, scene)
+	if action == "active" then
+		return (scene and scene.auto_dynamic) and "dynamic_palette" or "static"
+	end
+	return action
+end
+
+-- The recall PUT of ordinary scene `rid` and what it does that needs no
+-- registry entry (#613, docs/syncbox-restore-design.md 5.4: send_recall and
+-- recall_by_rid share it): the body from `params` (action, duration,
+-- brightness, as HUE_SCENE_RECALL carries them), the generation, the
+-- assumed level (restore_level when it fails), the trail's stamp, the PUT,
+-- and on a current answer the catalogue's status and other_active. `label`
+-- and `suffix` name the scene in the log; current(gen) -> ok, why says
+-- whether the answer may still report (a stale answer does nothing else);
+-- answer(outcome, info, gen) is called once from the PUT's callback with
+-- "ok" (info: the status taken), "failed" (info: the failure's text) or
+-- "stale" (info: current's why). Returns true (a PUT was started).
+function scenes:put_recall(rid, params, label, suffix, current, answer)
 	local action = params.action
 	if not scenes.ACTIONS[action] then
 		if action ~= nil and action ~= "" then
 			self.ctx.log.warn("scenes: unknown recall action %s for %s; using active", util.echo(action, util.LOG_MAX),
-				self:entry_label(rid, entry))
+				label)
 		end
 		action = "active"
 	end
@@ -2332,7 +3113,7 @@ function scenes:send_recall(rid, entry, params)
 		body.recall.dimming = { brightness = brightness }
 	elseif params.brightness ~= nil and params.brightness ~= "" then
 		self.ctx.log.warn("scenes: recall brightness %s for %s out of range (1-100); ignored",
-			util.echo(params.brightness, util.LOG_MAX), self:entry_label(rid, entry))
+			util.echo(params.brightness, util.LOG_MAX), label)
 	end
 	local scene = self.catalogue[rid]
 	-- A later recall or OFF of the same scene supersedes this one: its
@@ -2349,21 +3130,24 @@ function scenes:send_recall(rid, entry, params)
 	if assumed then
 		self:assume_level(assumed, body.recall.dimming.brightness)
 	end
-	self.ctx.log.info("scenes: recall %s as %s%s (device %d)", self:entry_label(rid, entry), action,
-		body.recall.dimming and (" at " .. tostring(body.recall.dimming.brightness) .. "%") or "", entry.device_id)
+	local stamp = self:stamp_sent(rid, false, resulting_status(action, scene))  -- #613: 2.3 step 3
+	self.ctx.log.info("scenes: recall %s as %s%s%s", label, action,
+		body.recall.dimming and (" at " .. tostring(body.recall.dimming.brightness) .. "%") or "", suffix)
 	self.ctx.http({ path = scenes.SCENE_PATH .. "/" .. rid, method = "PUT", body = body }, function(r)
 		self:protect("recall done", function()
-			if not self:still_current(rid, entry, gen) then
-				return  -- re-linked, forgotten, gone or superseded while the PUT was in flight
+			if not r.ok then
+				self:unstamp_failed(rid, stamp, gen)
+			end
+			local fresh, why = current(gen)
+			if not fresh then
+				return answer("stale", why, gen)  -- re-linked, forgotten, gone or superseded while in flight
 			end
 			if r.ok then
-				local resulting = action
-				if action == "active" then
-					resulting = (scene and scene.auto_dynamic) and "dynamic_palette" or "static"
-				end
+				local resulting = resulting_status(action, scene)
 				local was = scene and scene.active
 				if scene then
 					scene.active = resulting
+					self:track_status(rid, scene, was)
 				end
 				-- #469 D7: the bridge's event usually came first and told the
 				-- scenes this one took over from; when it has not (missed, or late),
@@ -2371,17 +3155,103 @@ function scenes:send_recall(rid, entry, params)
 				if was ~= "static" and was ~= "dynamic_palette" then
 					self:send_other_active(rid)
 				end
-				self:send_state(rid, "recall", resulting)
-				return
+				return answer("ok", resulting, gen)
 			end
-			self.ctx.log.warn("scenes: %s (device %d): Recall failed: %s", self:entry_label(rid, entry), entry.device_id,
-				failure_text(r, "scene gone?"))
+			local text = failure_text(r, "scene gone?")
+			self.ctx.log.warn("scenes: %s%s: Recall failed: %s", label, suffix, text)
 			if assumed then
 				self:restore_level(assumed)  -- #469 D6: the lamps did not move
 			end
-			self:undelivered_recall(rid, entry, gen)  -- #428 D8
+			answer("failed", text, gen)
 		end)
 	end)
+	return true
+end
+
+-- #613 (docs/syncbox-restore-design.md 2.4, 5.4): the restore's recall of
+-- scene `rid`, which need not be registered: an ordinary scene's recall
+-- (opts { action, duration (ms), brightness (1-100) }, as HUE_SCENE_RECALL
+-- takes them) or a time-based scene's activate (duration and brightness
+-- ignored), through the same PUT and bookkeeping as a device's recall
+-- (put_recall, put_activate): the catalogue's status, other_active, the
+-- assumed level and its restore, the trail. The waiting recalls go first
+-- (release_recalls). A registered scene also gets what needs its entry: the
+-- recall window, and HUE_SCENE_STATE to its device on success while linked.
+-- done(outcome, text) is called exactly once when a PUT started: "ok";
+-- "failed" with a text (a failed or missing answer, a 404, a timeout, or a
+-- registered scene re-linked, forgotten or gone while in flight); or
+-- "superseded" (a later recall or off of the scene: recall_gen moved on,
+-- which is the only currency an unregistered scene has: still_current knows
+-- registered scenes only). Returns true, or false and why with no done when
+-- no PUT started: the scene is in neither catalogue, the bridge is away
+-- (ctx.away), or ctx.http refused it before returning.
+function scenes:recall_by_rid(rid, opts, done)
+	opts = type(opts) == "table" and opts or {}
+	local record = type(rid) == "string" and self:record_of(rid) or nil
+	if not record then
+		return false, "the scene is not on the bridge"
+	end
+	if type(self.ctx.away) == "function" and self.ctx.away() then
+		return false, "the bridge is away"
+	end
+	local entry = self.registry[rid]
+	local smart = is_smart(record)
+	local label = self:scene_label(record)
+	local suffix = entry and string.format(" (device %d)", entry.device_id) or ""
+	self:release_recalls()
+	if entry then
+		local window = self.recall_windows[rid]
+		if window then
+			self:skip_recall_window(rid, window)
+		end
+		self:open_recall_window(rid)
+	end
+	local inside, early = true, nil
+	local function current(gen)
+		if self.recall_gen[rid] ~= gen then
+			return false, "superseded"
+		end
+		local now_entry = self.registry[rid]
+		if entry and (not now_entry or now_entry.device_id ~= entry.device_id or now_entry.state == "gone") then
+			return false, "its scene device changed while the recall was in flight"
+		end
+		return true
+	end
+	local function answer(outcome, info)
+		if outcome == "stale" then
+			outcome = info == "superseded" and "superseded" or "failed"
+		end
+		if outcome == "ok" then
+			local now_entry = self.registry[rid]
+			if now_entry and now_entry.state == "linked" then
+				self:send_state(rid, "recall", smart and "active" or info)
+			end
+		end
+		if inside and outcome == "failed" then
+			early = info or "failed"
+			return
+		end
+		if type(done) == "function" then
+			if outcome == "ok" or outcome == "superseded" then
+				done(outcome)
+			else
+				done(outcome, info)
+			end
+		end
+	end
+	if smart then
+		if opts.duration ~= nil or opts.brightness ~= nil then
+			self.ctx.log.debug("scenes: recall of time-based %s activates it; duration and brightness ignored", label)
+		end
+		self:put_activate(rid, label, suffix, current, answer)
+	else
+		self:put_recall(rid, { action = opts.action, duration = opts.duration, brightness = opts.brightness }, label,
+			suffix, current, answer)
+	end
+	inside = false
+	if early then
+		return false, early
+	end
 	return true
 end
 
@@ -2428,6 +3298,7 @@ function scenes:deactivate(rid, entry)
 			local record = self.smart_catalogue[rid]
 			if ended and record then
 				record.state = "inactive"
+				self:went_inactive(rid)  -- #613
 			end
 			self:send_state(rid, "recall", ended and "inactive" or nil)
 		end)
@@ -2517,6 +3388,7 @@ function scenes:off(params)
 				self:entry_label(rid, entry), entry.device_id)
 		end
 		scene.active = "inactive"
+		self:went_inactive(rid)  -- #613
 	end
 	self:send_state(rid, "recall", "inactive")
 	return called

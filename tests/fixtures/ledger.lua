@@ -816,7 +816,9 @@ ledger.rows = {
 			.. "decides (O11)",
 		gate = { "prop", "auto" },
 		paths = {
-			{ property = "After A Sync Ends", type = "LIST", items = { "Put the lights back", "As Hue decides" } },
+			-- #613 (DD10): a third item; the first two keep their text and meaning.
+			{ property = "After A Sync Ends", type = "LIST", items = { "Put the lights back", "As Hue decides",
+				"Put each lamp back only" } },
 			-- The settle time of the restore, a constant of the module (§4.3).
 			{ auto = "an area stops streaming", proof = { module = "src/hue_bridge/bridge/entertainment.lua",
 				find = "RESTORE_AFTER_S" } },
@@ -1295,6 +1297,67 @@ ledger.rows = {
 				test = "raises Sync Ready on two reads 2 s apart, and Sync Not Ready for a sleep outside Control4" } },
 			{ auto = "Get Ready", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
 				test = "gets the box ready on Get Ready: the wake alone, then Control4's input, no sync" } },
+		},
+	},
+	-- 2.0 #613 and #609 (docs/syncbox-restore-design.md): the room session's
+	-- return, the wall device's ambient sensor, the stored modes' lifecycle.
+	{
+		id = "E31",
+		capability = "The room comes back as it was before the film: the Hue or Advanced Lighting scene, or the "
+			.. "lamps' default by the room's light, held when the room powers on or a Navigator starts a sync and "
+			.. "returned when it powers off or a Navigator stops it; the fades and the warm white's level; Last "
+			.. "Put-Back, Held Room State and the event Lights Put Back with its two variables",
+		gate = { "prop", "auto", "prog" },
+		paths = {
+			{ property = "After A Sync Ends", type = "LIST", items = { "Put the lights back", "As Hue decides",
+				"Put each lamp back only" } },
+			{ property = "Lights Come Up Over (s)", type = "RANGED_INTEGER" },
+			{ property = "Lights Fade Away Over (s)", type = "RANGED_INTEGER" },
+			{ property = "Warm White Level (%)", type = "RANGED_INTEGER" },
+			{ property = "Last Put-Back", type = "STRING" },
+			{ property = "Held Room State", type = "STRING" },
+			{ event = "Lights Put Back", id = 3 },
+			{ message = "HUE_SYNCBOX_ROOM" },
+			{ auto = "the box's room_on and room_off", proof = { spec = "tests/spec/drivers_spec.lua",
+				test = "captures a Hue scene at room_on, puts nothing back at the stream's stop, and recalls it at "
+					.. "room_off" } },
+			{ auto = "an Advanced Lighting scene held", proof = { spec = "tests/spec/drivers_spec.lua",
+				test = "activates a captured Advanced Lighting scene once at room_off through the agent, its lamp "
+					.. "given no PUT" } },
+			{ auto = "the box's four moments", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "tells the bridge user_enable and user_disable from the Navigator's press and from programming" } },
+		},
+	},
+	{
+		id = "E32",
+		capability = "One wall dimmer's or switch's ambient sensor, bound to the sync box, says whether the room is "
+			.. "bright or dim for the lamps' default after a sync (optional; unbound changes nothing)",
+		gate = { "prop", "auto" },
+		paths = {
+			{ property = "Ambient Bright From", type = "RANGED_INTEGER", driver = "hue_syncbox" },
+			{ connection = "Ambient Light Level (Follower)", id = 6000, driver = "hue_syncbox" },
+			{ message = "AMBIENT_LIGHT_LEVEL", driver = "hue_syncbox" },
+			{ auto = "a reading from the bound device", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "routes AMBIENT_LIGHT_LEVEL to the ambient module once the connection is bound, and sends its "
+					.. "verdict" } },
+		},
+	},
+	{
+		id = "E33",
+		capability = "A source replaced, renamed or restored from a backup keeps its Source Sync Mode where that is "
+			.. "safe and is offered the old mode where it is not; a held mode kept, an offer declined, the gone "
+			.. "sources forgotten, each on a click",
+		gate = { "offered", "click" },
+		paths = {
+			{ action = "Set Source Sync Mode", params = { "Source", "Mode" }, driver = "hue_syncbox" },
+			{ auto = "the project's changes", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "registers OnItemAdded and OnItemRemoved too, and reconciles the stored modes a second after "
+					.. "each event" } },
+			{ auto = "a stored mode whose id names another device", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "holds a stored mode whose id names another device at start, says so in Status, and keeps it "
+					.. "on a click" } },
+			{ auto = "an offer declined, the gone forgotten", proof = { spec = "tests/spec/syncbox_driver_spec.lua",
+				test = "declines an offer until the next start, and forgets the gone sources on a click" } },
 		},
 	},
 

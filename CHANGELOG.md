@@ -138,6 +138,20 @@ follows it.
   property When Sync Ends By Itself, and Resume Sync Now in Sync Box
   Settings. The Hue Bridge no longer puts the lamps back, or flips their
   "Syncing with the TV" state, for the few seconds of a resync (#586).
+- Hue Bridge: After A Sync Ends has a third value, Put each lamp back only,
+  which puts each lamp that synced back to its own state at the same
+  moments, with the new fade times and no scene or activation; new event
+  Lights Put Back with two variables, and Last Put-Back and Held Room State
+  rows (#613).
+- Hue Sync Box: new Ambient Light Level connection and Ambient Bright From
+  property, to use one wall dimmer's or switch's ambient sensor (optional,
+  unbound changes nothing) (#613).
+- Hue Sync Box: a source replaced, renamed or restored from a backup keeps
+  its Source Sync Mode where that is safe and is offered the old mode where
+  it is not; nothing is ever applied to a different device by itself;
+  Forget gone sources and a way to decline an offer; with several
+  connections on the second output the box no longer picks the lowest
+  silently (#609).
 
 ### Changed
 - The Hue Sync Box now rests awake in every wiring and Control4 runs it:
@@ -194,7 +208,8 @@ follows it.
   takes a stop for an HDMI resync when the sync never had a picture. With
   After A Sync Ends = Put the lights back, the lights come back up like
   they do at the movies: a few seconds after a sync ends, every lamp that
-  synced fades over 3 seconds back to its state from before the sync, a
+  synced fades back to its state from before the sync (since #613 over
+  Lights Come Up Over, or Lights Fade Away Over for a lamp that goes off), a
   gradient's colours included, whatever was done to it during the film. A
   Control4 command to a lamp that syncs is not applied, as before, and says
   so on Last Action; a change made in the Hue app or by a Hue automation
@@ -238,6 +253,28 @@ follows it.
   or earlier no longer copies On State Follows into Keypad Follows: set
   Keypad Follows again on a scene whose On State Follows read `This
   scene` (#514).
+- Hue Bridge and Hue Sync Box: the room comes back as it was before the
+  film. When the room powers on, or a sync is started from a Navigator or
+  from programming (Start Sync, Toggle Sync), the Hue scene that is on (a
+  lamp's, a room's or a zone's, a dynamic one or a time-based one) is
+  remembered; when the room powers off, or a Navigator or programming stops
+  the sync, it comes back: a Hue scene is recalled for its whole room or
+  zone and fades up over Lights Come Up Over (10 s). The return of a
+  Control4 Advanced Lighting scene that holds the sync lights is built but
+  switched off in this release, until it has been measured on a controller
+  running OS 3.4.3: meanwhile its Hue lights come back like any other, and
+  programming on the bridge's new event Lights Put Back can activate it.
+  Once the room has powered on or a sync was started from Control4, a sync
+  that stops by itself changes nothing; a sync started any other way (the
+  Hue app with the room off) is put back at its stop, light by light, as
+  before. Where no
+  scene was on, every sync light, whether it was off or on, fades out in
+  daylight and fades to a warm white at Warm White Level (40 %) when it is
+  dim, by a wall dimmer's ambient sensor if one is bound to the box, else
+  the sun (dark from 30 minutes before sunset to 30 minutes after sunrise);
+  a level of 0 for Warm White Level turns the warm white off. A command
+  given in the last 10 seconds before the room goes off, or while the
+  lights wait to come back, is respected (#613).
 
 ### Fixed
 - Composer's driver search (Items ▸ Search) now tags all five Hue drivers
