@@ -7,11 +7,11 @@ keep their history too; where they and this page disagree about the
 present, this page and the code win. Brought up to date on 2026-11-13
 (#478).
 
-## Now (2026-12-05)
+## Now (2026-12-06)
 
 - **#613 and #609, the room comes back as it was before the film, and the
-  sources' lifecycle: being built on branch `design/syncbox-restore-613`
-  (PR #621), not yet released** (2026-12-05; contract
+  sources' lifecycle: merged (PR #621) and released as `v2.0-beta.9`,
+  build 767, which the house runs** (2026-12-06; contract
   [`syncbox-restore-design.md`](syncbox-restore-design.md), the owner's
   answers A1 to A4 on #613). For an area whose Hue Sync Box reports room
   sessions, the bridge holds the room's light when the room powers on or a
@@ -34,11 +34,11 @@ present, this page and the code win. Brought up to date on 2026-11-13
   connection and Ambient Bright From (`syncbox/ambient.lua`), and the stored
   Source Sync Modes' fingerprints, holds, offers, declines and Forget gone
   sources (#609). No `<capabilities>` change: no controller reboot. Next:
-  the dev build for the probes, then the next 2.0 prerelease, then binding
-  one wall device's ambient output to the box (the contract's 6.5 and
-  section 7).
-- **#603, full sync levels once per room session: built on branch
-  `design/syncbox-levels-603` (PR #607), not yet released** (2026-12-05;
+  the probes AP1 to AP10 on a dev build with the owner, then a PR that
+  turns on what they prove, and binding one wall device's ambient output
+  to the box (the contract's 6.5 and section 7).
+- **#603, full sync levels once per room session: merged (PR #607) and
+  released as `v2.0-beta.8`, build 760** (2026-12-05;
   contract [`syncbox-levels-design.md`](syncbox-levels-design.md), the
   owner's answers in #606). The time-of-day periods are gone (the Periods
   row and the nine Day, Evening and Night properties, the sunset look-up
@@ -49,7 +49,7 @@ present, this page and the code win. Brought up to date on 2026-11-13
   Intensity button step down (LQ1). It ends #601. Next: `v2.0-beta.8`, then
   LM4 and LM5 on the house (the contract's section 7).
 - **#602, the sync box rests awake: merged (PR #605) and released as
-  `v2.0-beta.7`, build 755, which the house runs** (2026-12-05; contract
+  `v2.0-beta.7`, build 755** (2026-12-05; contract
   [`syncbox-awake-design.md`](syncbox-awake-design.md), the owner's answers
   in #606). The box rests awake in every wiring: Room Off stops syncing and
   keeps the picture (the At Room Off and When The Source Leaves The Box
@@ -70,6 +70,13 @@ present, this page and the code win. Brought up to date on 2026-11-13
   the measurements and the install are in the beta 7 entry below. The older
   2.0 documents carry dated notes where the contract changed them (its
   2.6).
+- **2.0 "Luthen" beta 9, build 767** (2026-12-06; #613 and #609, PR #621):
+  the room comes back as it was before the film when the room powers off
+  or a Navigator stops the sync (the Hue scene recalled, or warm white when
+  the room is dim and off when it is bright, by a wall sensor or the sun);
+  a sync that stops by itself changes nothing. Stored sync modes follow a
+  source that is renamed or replaced, by click. Advanced Lighting scenes
+  are built and switched off until probed.
 - **2.0 "Luthen" beta 8, build 760** (2026-12-05; #603, PR #607): the
   time-of-day periods are gone; the sync box's brightness 200 and Intense
   are written once each time the room turns on, and a change from the Hue
