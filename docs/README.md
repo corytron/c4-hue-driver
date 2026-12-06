@@ -220,12 +220,21 @@ where the code later moved on.
   and music once, and leaves them to the Hue app, the box and Control4
   programming until the room has been off and turns on again.
 - [`syncbox-restore-design.md`](syncbox-restore-design.md) (contract, #613
-  and #609): after a sync ends, the bridge brings back the scene that was on
-  (a lamp's, a room's or a zone's, a dynamic or time-based one, and a
-  Control4 Advanced Lighting scene's Hue lamps), puts an off lamp back off
-  in a bright room or on warm white in a dim one, and fades; and the sync
-  box driver's Source Sync Modes through a source deleted, replaced,
-  renamed, moved or restored from a backup.
+  and #609): the room's light is captured when the room powers on or a
+  Navigator starts a sync and comes back when the room powers off or a
+  Navigator stops it (a sync that stops by itself changes nothing): the Hue
+  scene that was on (a lamp's, a room's or a zone's, a dynamic or time-based
+  one) and the Control4 Advanced Lighting scene that holds the sync lights,
+  or, with no scene, off in daylight and a warm white when it is dim (by a
+  wall dimmer's ambient sensor, a Hue light sensor or the sun), with fades;
+  and the sync box driver's Source Sync Modes through a source deleted,
+  replaced, renamed, moved or restored from a backup.
+- [`advanced-lighting-agent-research.md`](advanced-lighting-agent-research.md)
+  (research, #613): what a driver can learn from and send to Control4's
+  Advanced Lighting agent (finding it, the active scenes and their members,
+  activating one, sunrise and sunset), what is documented and what other
+  projects only evidence, the risks, and the numbered probe plan for the
+  house controller, with one write at the end.
 - [`syncbox-probes.md`](syncbox-probes.md) (runbook, #557): the house
   probes P8 to P12 for stage 3 (room variables, Director's commands in each
   wiring, room lifecycle), with their chunks under `tools/probes/`.
