@@ -214,6 +214,13 @@ ROUTING_NAMES=("" inline onein receiver second faults programming buttons levels
 # running ahead would end it between two reads, or never show it), and a
 # cure's 3 s of sleep are the driver's 3 s.
 RESYNC_FAKE_TIME_SCALE="${RESYNC_FAKE_TIME_SCALE:-0.001}"
+# The fake duration of an answered hop in those groups (#633): their clock
+# moves only by the harness's steps, so the real time curl took (which a loaded
+# machine stretches, times 1/TIME_SCALE) must not leak into it: a read that
+# landed seconds late made the guard see a stop with no resync (a 40 s resync
+# "held" at once, the 12 min dropout never given up). The other groups run
+# their box's clock on the wall, and keep the measured time.
+RESYNC_HOP_MS="${RESYNC_HOP_MS:-100}"
 STAGE4_SUITES=" programming buttons offers area-name takeover "
 
 # The suites of a group that --only names ("routing" names every routing-*,
@@ -283,6 +290,13 @@ if [[ ${#RAN[@]} -eq 0 ]]; then
 	exit 2
 fi
 
+hop_ms_of() {
+	case "${SUITE_GROUPS[$1]}" in
+	resync-* | awake-* | restore-* | levels) printf '%s' "$RESYNC_HOP_MS" ;;
+	*) printf '%s' "" ;;
+	esac
+}
+
 scale_of() {
 	case "${SUITE_GROUPS[$1]}" in
 	resync-* | awake-* | restore-* | levels) printf '%s' "$RESYNC_FAKE_TIME_SCALE" ;;
@@ -348,6 +362,7 @@ run_group() {
 		E2E_FAKEBOX="$(fakebox_of "$n")" \
 		E2E_TIME_SCALE="$TIME_SCALE" \
 		E2E_FAKE_TIME_SCALE="$(scale_of "$n")" \
+		E2E_HOP_MS="$(hop_ms_of "$n")" \
 		E2E_ONLY="$list" \
 		E2E_TRACE="$TRACE" \
 		E2E_LOG="$WORK/driver-$n.log" \
