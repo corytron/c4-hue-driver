@@ -2269,7 +2269,11 @@ end
 -- a lamp that another area's open session also holds keeps its capture (one
 -- per lamp, from the first area) and passes to that session, which returns it
 -- when it ends; not when `replacing` (the same area takes a fresh capture).
-function entertainment:release_session(id, keep, replacing)
+-- `returned` (a set of lamp ids, from session_return) names the lamps this
+-- session's return decided for: their captures are spent and go, even when
+-- another area's waiting restore covers the lamp, or #602's put-back of that
+-- area would send them a second time (#637 F1).
+function entertainment:release_session(id, keep, replacing, returned)
 	local s = self.sessions[id]
 	self.sessions[id] = nil
 	local heirs = {}
@@ -2288,7 +2292,9 @@ function entertainment:release_session(id, keep, replacing)
 				rid:sub(1, 8), hs.name or heir)
 		elseif cap and cap.session == id then
 			cap.session, cap.scene, cap.als, cap.light = nil, nil, nil, nil
-			if not keep and not self:covered(rid, id) then
+			if returned and returned[rid] then
+				self.pre[rid] = nil
+			elseif not keep and not self:covered(rid, id) then
 				self.pre[rid] = nil
 			end
 		end
@@ -2944,7 +2950,11 @@ function entertainment:session_return(id, area, restore)
 			area.name, util.echo(ok and "no plan" or plan, util.LOG_MAX))
 		plan = fallback_plan(input)
 	end
-	self:release_session(id)
+	local returned = {}
+	for _, lamp in ipairs(input.lamps) do
+		returned[lamp.rid] = true
+	end
+	self:release_session(id, false, false, returned)
 	self:save_sessions()
 	self:tell_held(id, nil, s.name)
 	return self:execute(id, area, plan, input, extra, s.als)
