@@ -1,8 +1,9 @@
+-- luacheck: no max line length (one trace per line)
 -- Written by gpu_toolkit.sessionsim (~/projects/gpu-toolkit, VM-side, docs/gpu-checks-design.md):
--- toolkit commit b018fcd8ab8d, sessionsim.py sha256 020a0c4da5f5, seed 1. Command, from this repository's root:
+-- toolkit commit 377ef15dc7a1, sessionsim.py sha256 9ba9a0c2512a, seed 1. Command, from this repository's root:
 --   HUE_REPO=$PWD PYTHONPATH=~/projects/gpu-toolkit ~/projects/gpu-toolkit/.venv/bin/python -m \
 --     gpu_toolkit.sessionsim --export tests/fixtures/gpu/session.lua --seed 1
--- Its run: 200000 trials on cuda in 10.7 s; invariants and known findings:
+-- Its run: 200000 trials on cuda in 10.3 s; invariants and known findings:
 --   I1_twice 0, I1_not_last 0, I1_pending 0, I2_self_stop 0, I3_streaming 0, I4_burst 0, I5_lost 0, I6_warm_word 0, I6_warm_bright 0, I6_recall_word 0, I6_recall_new 0, I6_off_dim 0, I6_override 0, F1 2392, F2 126, F3 4, C1 2.
 -- Do not edit: re-export when the room session's Lua changes on purpose (bridge/session.lua,
 -- restore.lua, entertainment.lua's session functions, syncbox/triggers.lua), update the model in
@@ -12,8 +13,8 @@
 -- 193 cases: the trials that broke an invariant or showed a known finding first (why
 -- names it), then the trials picked per event kind and at random (why = "sample").
 return {
-	commit = "b018fcd8ab8d",
-	sha256 = "020a0c4da5f5",
+	commit = "377ef15dc7a1",
+	sha256 = "9ba9a0c2512a",
 	seed = 1,
 	trials = 200000,
 	cases = {
