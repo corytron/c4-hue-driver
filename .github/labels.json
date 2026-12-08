@@ -62,7 +62,7 @@
   {
     "name": "deploy",
     "color": "1d76db",
-    "description": "The house installation: drift between deploy/house.yaml and the recorded deployment"
+    "description": "The house installation: deploy.py, the house deployments and the Windows install brief"
   },
   {
     "name": "dependencies",

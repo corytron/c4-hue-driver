@@ -348,6 +348,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write # push the tag (dispatch), create the release, upload its assets
+      discussions: write # the release's Announcements discussion, opened from its notes
       id-token: write # Sigstore signing certificate for the attestation
       attestations: write # store the attestation on GitHub
     steps:
@@ -668,10 +669,10 @@ jobs:
               # Never Latest: releases/latest and the README's download links
               # keep serving the stable release.
               gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
-                --title "$title" --notes-file build/release-notes.md
+                --discussion-category Announcements --title "$title" --notes-file build/release-notes.md
             else
               gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-                --title "$title" --notes-file build/release-notes.md
+                --discussion-category Announcements --title "$title" --notes-file build/release-notes.md
             fi
           elif [[ "$PRERELEASE" == true ]]; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease --title "$title" --notes-file build/release-notes.md

@@ -20,7 +20,7 @@ after a controller OS upgrade) reaches the Windows VM through this server, and o
     seconds (default 1800), or on Ctrl-C or SIGTERM, then deletes the temporary folder.
 
 After the install, record it with `python3 tools/deploy.py record ... --no-manifest` (a dev build is
-never the release, so the drift issue stays open until a release is installed again).
+never the release, so `deploy.py status` reports the house off the release until one is installed again).
 
 Usage: tools/serve_install.py [--port 8090] [--bind ADDRESS] [--timeout SECONDS] [--keep-serving]
                               [--label NAME] PACKAGE.c4z...

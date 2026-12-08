@@ -132,7 +132,7 @@ PSScriptAnalyzer for the `powershell` check.
 | `powershell` | `Invoke-ScriptAnalyzer -Path tools/composer -Recurse -Severity Error` in `pwsh` | `tools/composer/`; skipped without `pwsh` |
 | `workflows` | `actionlint`, `zizmor --min-severity medium .github/workflows` | `.github/workflows/` |
 | `secrets` | `gitleaks dir`, `gitleaks git` with `.gitleaks.toml` | the working tree, then the history: of every local branch and tag on your machine, of the commit under test in CI |
-| `house` | `python3 tools/deploy.py validate` | `deploy/house.yaml`, the house's desired state |
+| `house` | `python3 tools/deploy.py validate` | `deploy/house.yaml`, the house's drivers and bridge settings |
 | `changelog` | `python3 tools/changelog.py check` | `CHANGELOG.md`'s format |
 | `links` | `python3 tools/check_links.py` | every link in every Markdown file and Documentation tab resolves |
 
@@ -186,9 +186,8 @@ pip enforces (`--require-hashes`).
 Issues and pull requests carry the labels in `.github/labels.json`, which a
 workflow keeps in sync (it creates and updates labels and never deletes one).
 The issue forms set `bug`, `enhancement` or `beta-feedback`; the maintainer
-adds the rest. Three labels belong to automation: `deploy` marks the one
-issue the drift workflow keeps open while `deploy/house.yaml` and the
-recorded deployment differ, `security` also marks the one code scanning
+adds the rest. Two labels belong to automation: `deploy` marks issues about the
+deploy tooling, `security` also marks the one code scanning
 issue the triage workflow keeps (SECURITY.md), and `dependencies` marks
 Dependabot's pull requests. Labels sort issues and pull requests only: the
 release notes are written from `CHANGELOG.md`.

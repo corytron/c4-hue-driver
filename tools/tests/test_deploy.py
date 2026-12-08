@@ -106,8 +106,6 @@ def release_assets(manifest=None, with_manifest=True, packages=None):
 def house_text(**overrides):
     values = {
         "environment": "house",
-        "release": "v1.0",
-        "build": "252",
         "drivers": "hue_bridge hue_light hue_scene",
         "stream_timeout_s": "3600",
         "stream_watchdog_s": "600",
@@ -156,8 +154,7 @@ def verified_result(repo=REPO, workflow=".github/workflows/release.yml", ref="re
 class FakeGh:
     """Stands in for deploy.run_gh: canned GitHub state, every call recorded.
 
-    Rules it enforces as assertions: only open deploy issues are listed; a closed issue is never
-    edited, commented on or closed again; `gh issue reopen` and `gh issue delete` do not exist.
+    It knows no `gh issue` call: the tool opens and closes no issue any more.
     """
 
     def __init__(self):
@@ -169,9 +166,8 @@ class FakeGh:
         self.tags = {}
         self.annotated = True
         self.attestations = {}
-        self.issues = {}
+        self.releases = None  # None: one release per entry of assets, in that order, newest last
         self.next_id = 500
-        self.next_issue = 10
         self.clock = 0
         self.fail_once = None  # (method, path fragment): the next matching api call fails
         self.version = "2.103.2"  # what `gh --version` names
@@ -195,8 +191,6 @@ class FakeGh:
             return self.api(args, input)
         if args[0] == "release":
             return self.release_download(args)
-        if args[0] == "issue":
-            return self.issue(args, input)
         raise AssertionError("unexpected gh call %r" % (args,))
 
     def calls_matching(self, *prefix):
@@ -246,19 +240,6 @@ class FakeGh:
             )
         return dep
 
-    def add_issue(self, title, state="open"):
-        self.next_issue += 1
-        issue = {
-            "number": self.next_issue,
-            "title": title,
-            "body": "",
-            "state": state,
-            "comments": [],
-            "url": "https://github.com/%s/issues/%d" % (self.repo, self.next_issue),
-        }
-        self.issues[issue["number"]] = issue
-        return issue
-
     # -- gh api -------------------------------------------------------------
 
     def api(self, args, input):
@@ -282,6 +263,8 @@ class FakeGh:
         parts = base.split("/")
         assert parts[0] == "repos" and "/".join(parts[1:3]) == self.repo, path
         tail = parts[3:]
+        if tail == ["releases"] and method == "GET":
+            return json.dumps(self.release_list())
         if tail == ["deployments"] and method == "GET":
             assert "environment=house" in query, query
             return json.dumps(sorted(self.deployments.values(), key=lambda d: d["id"], reverse=True))
@@ -345,6 +328,19 @@ class FakeGh:
             return json.dumps(self.attestations[digest])
         self._not_found(args)
 
+    def release_list(self):
+        if self.releases is not None:
+            return self.releases
+        return [
+            {
+                "tag_name": tag,
+                "draft": False,
+                "prerelease": "-beta." in tag,
+                "published_at": "2026-10-25T00:%02d:00Z" % number,
+            }
+            for number, tag in enumerate(self.assets)
+        ]
+
     # -- gh attestation verify ----------------------------------------------
 
     def attestation_verify(self, args):
@@ -393,40 +389,6 @@ class FakeGh:
                 handle.write(self.assets[tag][name])
         return ""
 
-    # -- gh issue -----------------------------------------------------------
-
-    def issue(self, args, input):
-        verb = args[1]
-        if verb == "list":
-            assert args[args.index("--state") + 1] == "open", "only open issues may be listed: %r" % (args,)
-            assert args[args.index("--label") + 1] == "deploy"
-            listed = [
-                {"number": n, "title": i["title"], "url": i["url"]}
-                for n, i in sorted(self.issues.items())
-                if i["state"] == "open"
-            ]
-            return json.dumps(listed)
-        if verb == "create":
-            assert args[args.index("--label") + 1] == "deploy"
-            issue = self.add_issue(args[args.index("--title") + 1])
-            issue["body"] = input
-            return issue["url"] + "\n"
-        number = int(args[2])
-        issue = self.issues[number]
-        assert issue["state"] == "open", "a closed issue was touched: %r" % (args,)
-        if verb == "edit":
-            issue["title"] = args[args.index("--title") + 1]
-            issue["body"] = input
-            return ""
-        if verb == "comment":
-            issue["comments"].append(input)
-            return ""
-        if verb == "close":
-            issue["state"] = "closed"
-            issue["comments"].append(args[args.index("--comment") + 1])
-            return ""
-        raise AssertionError("gh issue %s is never used" % verb)
-
 
 class DeployCase(unittest.TestCase):
     """A fake repository with release v1.0 (build 252, attested) and a valid house file for build 252."""
@@ -473,8 +435,6 @@ class ParseHouseTest(unittest.TestCase):
         text = (
             "# Desired state of the house installation.\n"
             "environment: house\n"
-            "release: v1.0        # the GitHub release whose assets are installed\n"
-            "build: 247           # the build number its packages carry\n"
             "drivers: hue_bridge hue_light hue_scene\n"
             "\n"
             "stream_timeout_s: 3600\n"
@@ -485,8 +445,6 @@ class ParseHouseTest(unittest.TestCase):
             deploy.parse_house(text),
             {
                 "environment": "house",
-                "release": "v1.0",
-                "build": "247",
                 "drivers": "hue_bridge hue_light hue_scene",
                 "stream_timeout_s": "3600",
                 "stream_watchdog_s": "600",
@@ -512,8 +470,8 @@ class ParseHouseTest(unittest.TestCase):
     def test_committed_house_file_is_valid(self):
         house = deploy.load_house(deploy.HOUSE_FILE)
         self.assertEqual(house["environment"], "house")
-        # A stable tag or a prerelease (docs/prerelease-design.md §4).
-        self.assertRegex(house["release"], deploy.TAG_RE)
+        self.assertNotIn("release", house)
+        self.assertNotIn("build", house)
 
 
 class ValidateHouseTest(unittest.TestCase):
@@ -526,8 +484,6 @@ class ValidateHouseTest(unittest.TestCase):
     def test_every_failure_names_its_key(self):
         cases = {
             "environment": ["prod", "House"],
-            "release": ["1.0", "v1", "v1.0.1", "v1.0-rc1", "v1.1-beta.0", "v1.1-beta", "v1.1-rc.1"],
-            "build": ["0", "-3", "abc", "247.0", ""],
             # Which drivers is the release's question (validate --online, start); offline only
             # their form: driver names, each once.
             "drivers": [
@@ -607,16 +563,18 @@ class ValidateHouseTest(unittest.TestCase):
         )
 
     def test_missing_and_unknown_keys(self):
-        self.assertIn("missing key build", self.problems(build=None))
+        self.assertIn("missing key drivers", self.problems(drivers=None))
+        self.assertIn("unknown key build", self.problems(build="252"))
+        self.assertIn("unknown key release", self.problems(release="v1.0"))
         self.assertIn("unknown key colour", self.problems(colour="blue"))
 
     def test_load_house_reports_every_problem(self):
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as handle:
-            handle.write(house_text(build="x", debug_mode="On"))
+            handle.write(house_text(drivers="", debug_mode="On"))
         self.addCleanup(os.unlink, handle.name)
         with self.assertRaises(deploy.DeployError) as ctx:
             deploy.load_house(handle.name)
-        self.assertIn("build", str(ctx.exception))
+        self.assertIn("drivers", str(ctx.exception))
         self.assertIn("debug_mode", str(ctx.exception))
 
 
@@ -647,7 +605,7 @@ class VerificationTest(unittest.TestCase):
         manifest = self.write_release()
         hashes = deploy.verify_packages(self.dir, deploy.read_manifest(os.path.join(self.dir, "manifest.json")))
         self.assertEqual(hashes, {name: sha(data) for name, data in PACKAGE_BYTES.items()})
-        deploy.check_manifest(manifest, "v1.0", 252, COMMIT)
+        deploy.check_manifest(manifest, "v1.0", COMMIT)
 
     def test_tampered_package(self):
         manifest = self.write_release()
@@ -685,17 +643,13 @@ class VerificationTest(unittest.TestCase):
 
     def test_check_manifest_failures(self):
         with self.assertRaises(deploy.DeployError) as ctx:
-            deploy.check_manifest(manifest_for(build=252), "v1.0", 247, COMMIT)
-        self.assertIn("carries build 252", str(ctx.exception))
-        self.assertIn("deploy/house.yaml says build 247", str(ctx.exception))
-        with self.assertRaises(deploy.DeployError) as ctx:
-            deploy.check_manifest(manifest_for(), "v1.0", 252, OTHER_COMMIT)
+            deploy.check_manifest(manifest_for(), "v1.0", OTHER_COMMIT)
         self.assertIn("commit", str(ctx.exception))
         with self.assertRaises(deploy.DeployError) as ctx:
-            deploy.check_manifest(manifest_for(dev=True), "v1.0", 252, COMMIT)
+            deploy.check_manifest(manifest_for(dev=True), "v1.0", COMMIT)
         self.assertIn("dev", str(ctx.exception))
         with self.assertRaises(deploy.DeployError) as ctx:
-            deploy.check_manifest(manifest_for(tag="v1.1"), "v1.0", 252, COMMIT)
+            deploy.check_manifest(manifest_for(tag="v1.1"), "v1.0", COMMIT)
         self.assertIn("tag", str(ctx.exception))
 
     def test_check_manifest_wants_this_tag_and_dev_false(self):
@@ -709,9 +663,9 @@ class VerificationTest(unittest.TestCase):
         ):
             with self.subTest(reason=reason):
                 with self.assertRaises(deploy.DeployError) as ctx:
-                    deploy.check_manifest(manifest, "v1.0", 252, COMMIT)
+                    deploy.check_manifest(manifest, "v1.0", COMMIT)
                 self.assertIn(reason, str(ctx.exception))
-        deploy.check_manifest(manifest_for(), "v1.0", 252, COMMIT)
+        deploy.check_manifest(manifest_for(), "v1.0", COMMIT)
 
     def test_read_manifest_shape(self):
         for broken in (
@@ -1131,12 +1085,19 @@ class StartTest(DeployCase):
         self.assertIn("lacks manifest.json", err)
         self.assertEqual(self.gh.api_calls("POST", "deployments"), [])
 
-    def test_start_refuses_a_build_that_differs_from_house(self):
-        self.write_house(build="247")
+    def test_start_without_a_tag_installs_the_newest_stable_release(self):
+        """No desired-state file names the release: the newest one is it, a prerelease only by --tag."""
+        self.gh.assets["v1.1-beta.1"] = release_assets(manifest_for(tag="v1.1-beta.1"))
+        code, out, err = self.run_main("start")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(os.path.isdir(os.path.join(deploy.RELEASE_DIR, "v1.0")))
+        self.assertFalse(os.path.isdir(os.path.join(deploy.RELEASE_DIR, "v1.1-beta.1")))
+
+    def test_start_without_a_tag_and_without_a_release(self):
+        self.gh.assets.clear()
         code, out, err = self.run_main("start")
         self.assertEqual(code, 1)
-        self.assertIn("carries build 252", err)
-        self.assertIn("deploy/house.yaml says build 247", err)
+        self.assertIn("no published release", err)
         self.assertEqual(self.gh.api_calls("POST", "deployments"), [])
 
     def test_start_refuses_a_commit_that_is_not_the_tags(self):
@@ -1183,8 +1144,7 @@ class DoneTest(DeployCase):
         self.assertEqual(code, 0, err)
         return max(self.gh.deployments)
 
-    def test_done_records_success_and_closes_the_issue(self):
-        issue = self.gh.add_issue("Deploy v1.0 (build 252) to the house")
+    def test_done_records_success(self):
         dep_id = self.start()
         code, out, err = self.run_main("done", "--devices", "5", "--note", "no Restart Director prompt")
         self.assertEqual(code, 0, err)
@@ -1194,12 +1154,7 @@ class DoneTest(DeployCase):
             latest["description"],
             "Driver Version 252 on 5 devices, settings as deploy/house.yaml; no Restart Director prompt",
         )
-        self.assertEqual(self.gh.issues[issue["number"]]["state"], "closed")
-        self.assertEqual(
-            self.gh.issues[issue["number"]]["comments"][-1],
-            "Build 252 (v1.0) recorded as deployed: https://api.github.com/repos/octo/hue/deployments/%d" % dep_id,
-        )
-        self.assertIn("in sync: build 252 (v1.0)", out)
+        self.assertIn("current: v1.0 build 252", out)
         with open(self.release_file("deployment.json")) as handle:
             self.assertEqual(json.load(handle)["result"], "success")
 
@@ -1247,16 +1202,13 @@ class DoneTest(DeployCase):
         self.assertIn("deployment.json", err)
         self.assertIn("--deployment", err)
 
-    def test_failed_records_failure_and_comments(self):
-        issue = self.gh.add_issue("Deploy v1.0 (build 252) to the house")
+    def test_failed_records_failure(self):
         dep_id = self.start()
         code, out, err = self.run_main("failed", "--note", "Composer refused the file; the house still runs build 247")
         self.assertEqual(code, 0, err)
         latest = self.gh.statuses[dep_id][-1]
         self.assertEqual(latest["state"], "failure")
         self.assertIn("still runs build 247", latest["description"])
-        self.assertEqual(self.gh.issues[issue["number"]]["state"], "open")
-        self.assertIn("still runs build 247", self.gh.issues[issue["number"]]["comments"][-1])
         code, out, err = self.run_main("status")
         self.assertEqual(code, 3)
 
@@ -1268,7 +1220,6 @@ class DoneTest(DeployCase):
 
 class RecordTest(DeployCase):
     def test_record_with_matching_manifest(self):
-        issue = self.gh.add_issue("Deploy v1.0 (build 252) to the house")
         code, out, err = self.run_main(
             "record", "--tag", "v1.0", "--build", "252", "--at", AT, "--note", "installed by hand"
         )
@@ -1282,7 +1233,6 @@ class RecordTest(DeployCase):
         status = self.gh.statuses[dep["id"]][-1]
         self.assertEqual(status["state"], "success")
         self.assertIn("Driver Version 252 installed " + AT, status["description"])
-        self.assertEqual(self.gh.issues[issue["number"]]["state"], "closed")
 
     def test_record_refuses_another_build_than_the_manifest(self):
         code, out, err = self.run_main(
@@ -1294,7 +1244,6 @@ class RecordTest(DeployCase):
 
     def test_record_with_no_manifest_flag(self):
         """I-4: an out-of-band build is a development build, off the release even at its number."""
-        self.write_house(build="247")
         code, out, err = self.run_main(
             "record",
             "--tag",
@@ -1318,13 +1267,12 @@ class RecordTest(DeployCase):
         self.assertIs(dep["payload"]["dev"], True)
         self.assertIn("recording build 247 as a development build", err)
         self.assertIn("observed  v1.0 development build 247", out)
-        self.assertIn("drift: desired build 247 (v1.0), observed development build 247 (v1.0)", out)
+        self.assertIn("not current: newest release v1.0 build 252, observed development build 247 (v1.0)", out)
         self.assertIn("development build 247-dev installed", self.gh.statuses[dep["id"]][-1]["description"])
 
     def test_a_dev_build_with_the_releases_number_never_copies_its_hashes(self):
         """I-4: a dev build of the release's commit has the release's build number; recorded with
-        --no-manifest it took the release's hashes and drift closed the deploy issue."""
-        issue = self.gh.add_issue("Deploy v1.0 (build 252) to the house")
+        --no-manifest it took the release's hashes and status called the house current."""
         for argv in (("--build", "252", "--no-manifest"), ("--build", "252-dev")):
             with self.subTest(argv=argv):
                 code, out, err = self.run_main("record", "--tag", "v1.0", "--at", AT, "--note", "dev loop", *argv)
@@ -1334,15 +1282,12 @@ class RecordTest(DeployCase):
                 self.assertEqual(dep["payload"]["packages"], {})
                 self.assertIsNone(dep["payload"]["commit"])
                 self.assertIs(dep["payload"]["dev"], True)
-                self.assertIn("drift: desired build 252 (v1.0), observed development build 252 (v1.0)", out)
-                self.assertEqual(self.gh.issues[issue["number"]]["state"], "open")
+                self.assertIn("not current: newest release v1.0 build 252, observed development build 252 (v1.0)", out)
                 self.assertEqual(3, self.run_main("status")[0])
-        self.assertEqual(self.gh.calls_matching("release"), [], "the release's manifest is not even read")
         # A release install ends it: the observed state is the release again.
         code, out, err = self.run_main("record", "--tag", "v1.0", "--build", "252", "--at", AT, "--note", "release")
         self.assertEqual(code, 0, err)
         self.assertIs(self.gh.deployments[max(self.gh.deployments)]["payload"]["dev"], False)
-        self.assertEqual(self.gh.issues[issue["number"]]["state"], "closed")
 
     def test_record_refuses_a_manifest_that_is_not_a_releases(self):
         self.gh.assets["v1.0"]["manifest.json"] = json.dumps(manifest_for(tag=None)).encode()
@@ -1395,14 +1340,13 @@ class StatusTest(DeployCase):
         code, out, err = self.run_main("status")
         self.assertEqual(code, 3)
         self.assertIn("observed  none", out)
-        self.assertIn("drift:", out)
-        self.assertEqual(self.gh.calls_matching("issue"), [])
+        self.assertIn("not current:", out)
 
     def test_agreement(self):
         self.gh.add_deployment("v1.0", 252, ["in_progress", "success"])
         code, out, err = self.run_main("status")
         self.assertEqual(code, 0, err)
-        self.assertIn("in sync: build 252 (v1.0)", out)
+        self.assertIn("current: v1.0 build 252", out)
 
     def test_build_or_tag_differs(self):
         self.gh.add_deployment("v1.0", 247, ["success"])
@@ -1425,10 +1369,6 @@ class StatusTest(DeployCase):
         code, out, err = self.run_main("status")
         self.assertEqual(code, 3)
         self.assertIn("observed  v1.0 development build 252, deployment", out)
-        code, out, err = self.run_main("drift", "--issue")
-        self.assertEqual(code, 3)
-        [issue] = [i for i in self.gh.issues.values() if i["state"] == "open"]
-        self.assertIn("a development build **252** (v1.0)", issue["body"])
         for value in (False, None, "true", 1):
             with self.subTest(dev=value):
                 dep["payload"]["dev"] = value
@@ -1439,26 +1379,41 @@ class StatusTest(DeployCase):
         dep["payload"] = json.dumps(dep["payload"])
         self.assertEqual(self.run_main("status")[0], 0)
 
-    def test_drift_without_issue_only_prints(self):
-        code, out, err = self.run_main("drift")
+    def test_status_compares_the_build_with_the_releases_manifest(self):
+        self.gh.add_deployment("v1.0", 247, ["success"])
+        code, out, err = self.run_main("status")
         self.assertEqual(code, 3)
-        self.assertEqual(self.gh.calls_matching("issue"), [])
+        self.assertIn("release   v1.0 build 252", out)
 
-    def test_drift_online_check(self):
-        self.write_house(build="247")
-        code, out, err = self.run_main("drift")
-        self.assertEqual(code, 1)
-        self.assertIn("carries build 252", err)
+    def test_status_without_a_manifest_compares_the_tag(self):
         self.gh.assets["v1.0"] = release_assets(with_manifest=False)
-        code, out, err = self.run_main("drift")
-        self.assertEqual(code, 3)
-        self.assertIn("warning: release v1.0 carries no manifest.json", err)
+        self.gh.add_deployment("v1.0", 247, ["success"])
+        code, out, err = self.run_main("status")
+        self.assertEqual(code, 0, err)
+        self.assertIn("(no manifest.json)", out)
+
+    def test_status_counts_a_prerelease_as_the_newest_release(self):
+        self.gh.assets["v1.1-beta.1"] = release_assets(manifest_for(tag="v1.1-beta.1", build=300))
+        self.gh.add_deployment("v1.0", 252, ["success"])
+        self.assertEqual(self.run_main("status")[0], 3)
+        self.gh.add_deployment("v1.1-beta.1", 300, ["success"])
+        self.assertEqual(self.run_main("status")[0], 0)
+
+    def test_newest_release_skips_drafts_and_prereleases_unless_asked(self):
+        self.gh.releases = [
+            {"tag_name": "v1.2", "draft": True, "prerelease": False, "published_at": "2026-11-03T00:00:00Z"},
+            {"tag_name": "v1.1-beta.2", "draft": False, "prerelease": True, "published_at": "2026-11-02T00:00:00Z"},
+            {"tag_name": "v1.1", "draft": False, "prerelease": False, "published_at": "2026-11-01T00:00:00Z"},
+            {"tag_name": "v1.0", "draft": False, "prerelease": False, "published_at": "2026-10-01T00:00:00Z"},
+        ]
+        self.assertEqual(deploy.newest_release(REPO, include_prerelease=False), "v1.1")
+        self.assertEqual(deploy.newest_release(REPO, include_prerelease=True), "v1.1-beta.2")
 
     def test_validate_online(self):
         code, out, err = self.run_main("validate", "--online")
         self.assertEqual(code, 0, err)
-        self.assertIn("manifest.json build 252 matches", out)
-        self.write_house(build="247")
+        self.assertIn("manifest.json build 252", out)
+        self.write_house(drivers="hue_bridge hue_light")
         code, out, err = self.run_main("validate", "--online")
         self.assertEqual(code, 1)
         self.gh.assets["v1.0"] = release_assets(with_manifest=False)
@@ -1466,103 +1421,6 @@ class StatusTest(DeployCase):
         self.assertEqual(code, 1)
         self.assertIn("no manifest.json", err)
         self.assertEqual(self.run_main("validate")[0], 0)
-
-
-class DriftIssueTest(DeployCase):
-    TITLE = "Deploy v1.0 (build 252) to the house"
-
-    def open_issues(self):
-        return [i for i in self.gh.issues.values() if i["state"] == "open"]
-
-    def test_drift_without_issue_opens_one(self):
-        code, out, err = self.run_main("drift", "--issue")
-        self.assertEqual(code, 3)
-        self.assertEqual(len(self.open_issues()), 1)
-        issue = self.open_issues()[0]
-        self.assertEqual(issue["title"], self.TITLE)
-        self.assertIn("**252**", issue["body"])
-        self.assertIn("no deployment of environment `house`", issue["body"])
-        self.assertIn("python3 tools/deploy.py start", issue["body"])
-        self.assertIn("System Manager", issue["body"])
-        self.assertIn("https://github.com/octo/hue/releases/tag/v1.0", issue["body"])
-        self.assertIn("opened deploy issue " + issue["url"], out)
-
-    def test_second_run_creates_no_second_issue(self):
-        self.run_main("drift", "--issue")
-        code, out, err = self.run_main("drift", "--issue")
-        self.assertEqual(code, 3)
-        self.assertEqual(len(self.open_issues()), 1)
-        self.assertIn("is current", out)
-        self.assertEqual(len(self.gh.calls_matching("issue", "create")), 1)
-        self.assertEqual(self.gh.calls_matching("issue", "edit"), [])
-        self.assertEqual(self.gh.calls_matching("issue", "comment"), [])
-
-    def test_desired_state_change_retitles_the_open_issue(self):
-        old = self.gh.add_issue("Deploy v1.0 (build 250) to the house")
-        self.gh.add_deployment("v1.0", 247, ["success"])
-        code, out, err = self.run_main("drift", "--issue")
-        self.assertEqual(code, 3)
-        self.assertEqual(self.gh.issues[old["number"]]["title"], self.TITLE)
-        self.assertIn("build **247**", self.gh.issues[old["number"]]["body"])
-        self.assertEqual(len(self.gh.issues[old["number"]]["comments"]), 1)
-        self.assertIn("desired state changed", self.gh.issues[old["number"]]["comments"][0])
-        self.assertEqual(self.gh.calls_matching("issue", "create"), [])
-        self.assertEqual(len(self.open_issues()), 1)
-
-    def test_no_drift_closes_every_open_issue_and_leaves_closed_ones(self):
-        self.gh.add_issue(self.TITLE, state="closed")
-        a = self.gh.add_issue("Deploy v1.0 (build 250) to the house")
-        b = self.gh.add_issue(self.TITLE)
-        dep = self.gh.add_deployment("v1.0", 252, ["success"])
-        code, out, err = self.run_main("drift", "--issue")
-        self.assertEqual(code, 0, err)
-        for number in (a["number"], b["number"]):
-            self.assertEqual(self.gh.issues[number]["state"], "closed")
-            self.assertEqual(
-                self.gh.issues[number]["comments"], ["Build 252 (v1.0) recorded as deployed: %s" % dep["url"]]
-            )
-        self.assertEqual(len(self.gh.calls_matching("issue", "close")), 2)
-        self.assertEqual(self.gh.calls_matching("issue", "create"), [])
-
-    def test_no_drift_and_nothing_open_touches_nothing(self):
-        self.gh.add_issue(self.TITLE, state="closed")
-        self.gh.add_deployment("v1.0", 252, ["success"])
-        code, out, err = self.run_main("drift", "--issue")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.gh.calls_matching("issue"), self.gh.calls_matching("issue", "list"))
-
-    def test_two_open_issues_edit_the_oldest_only(self):
-        first = self.gh.add_issue("Deploy v1.0 (build 240) to the house")
-        second = self.gh.add_issue("Deploy v1.0 (build 241) to the house")
-        code, out, err = self.run_main("drift", "--issue")
-        self.assertEqual(code, 3)
-        self.assertEqual(self.gh.issues[first["number"]]["title"], self.TITLE)
-        self.assertEqual(self.gh.issues[second["number"]]["title"], "Deploy v1.0 (build 241) to the house")
-        self.assertIn("second open deploy issue", err)
-
-    def test_other_issues_with_the_label_are_never_touched(self):
-        # 2026-10-25: `done` closed #237, a tooling bug that only shared the
-        # deploy label.
-        other = self.gh.add_issue("deploy.py accepts a watchdog below driver.xml's minimum")
-        drift = self.gh.add_issue(self.TITLE)
-        self.gh.add_deployment("v1.0", 252, ["success"])
-        code, out, err = self.run_main("drift", "--issue")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.gh.issues[drift["number"]]["state"], "closed")
-        self.assertEqual(self.gh.issues[other["number"]]["state"], "open")
-        self.assertEqual(self.gh.issues[other["number"]]["comments"], [])
-
-    def test_drift_with_only_another_labelled_issue_opens_its_own(self):
-        other = self.gh.add_issue("Some other deploy-labelled issue")
-        code, out, err = self.run_main("drift", "--issue")
-        self.assertEqual(code, 3)
-        self.assertEqual(self.gh.issues[other["number"]]["title"], "Some other deploy-labelled issue")
-        self.assertEqual(len(self.gh.calls_matching("issue", "create")), 1)
-
-
-# ---------------------------------------------------------------------------
-# Prereleases (docs/prerelease-design.md, sections 1, 2 and 4)
-# ---------------------------------------------------------------------------
 
 
 class TagPatternTest(DeployCase):
@@ -1577,17 +1435,6 @@ class TagPatternTest(DeployCase):
     def test_is_prerelease(self):
         self.assertEqual([tag for tag in GOOD_TAGS if deploy.is_prerelease(tag)], [t for t in GOOD_TAGS if "-" in t])
 
-    def test_house_release(self):
-        for tag in GOOD_TAGS:
-            with self.subTest(tag=tag):
-                self.assertEqual(deploy.validate_house(deploy.parse_house(house_text(release=tag))), [])
-        for tag in BAD_TAGS:
-            with self.subTest(tag=tag):
-                self.assertEqual(
-                    deploy.validate_house(deploy.parse_house(house_text(release=tag))),
-                    ["release must look like v1.0 (a release) or v1.1-beta.1 (a prerelease), not %r" % tag],
-                )
-
     def test_start_and_record_refuse_a_bad_tag_before_any_call(self):
         for tag in ("v1.1-beta.0", "v1.0-rc1", "1.1-beta.1", "v1.1-beta.1\n"):
             for argv in (
@@ -1601,37 +1448,8 @@ class TagPatternTest(DeployCase):
         self.assertEqual(self.gh.calls, [])
 
 
-class DeployIssueTitleTest(unittest.TestCase):
-    """The drift issue's title (#244): "Deploy <tag> (build N) to the house" for a release or a
-    prerelease tag, and nothing else, so that no other issue with the deploy label is touched."""
-
-    def test_both_forms(self):
-        for tag, build in (("v1.0", 252), ("v1.1-beta.1", 412), ("v12.34-beta.10", 1)):
-            title = deploy.issue_title(tag, build)
-            self.assertEqual(title, "Deploy %s (build %d) to the house" % (tag, build))
-            self.assertTrue(deploy.DEPLOY_ISSUE_TITLE.fullmatch(title), title)
-
-    def test_nothing_else(self):
-        for title in (
-            "Deploy v1.0 (build 252) to the house!",
-            "Deploy v1.0 (build 252) to the house\n",
-            "deploy v1.0 (build 252) to the house",
-            "Re: Deploy v1.0 (build 252) to the house",
-            "Deploy v1.1-beta.1 (build 412) to the house, again",
-            "Deploy v1.0 (build) to the house",
-            "Deploy v1.0 (build 2a) to the house",
-            "Deploy v1.0 (build \u0662\u0665\u0662) to the house",
-            "Deploy v1.0 build 252 to the house",
-        ):
-            self.assertIsNone(deploy.DEPLOY_ISSUE_TITLE.fullmatch(title), repr(title))
-        for tag in BAD_TAGS:
-            self.assertIsNone(deploy.DEPLOY_ISSUE_TITLE.fullmatch("Deploy %s (build 1) to the house" % tag), tag)
-
-
 class PrereleaseTest(DeployCase):
-    """deploy/house.yaml names the prerelease v1.1-beta.1 (build 412), whose manifest lists four packages."""
-
-    TITLE = "Deploy v1.1-beta.1 (build 412) to the house"
+    """The prerelease v1.1-beta.1 (build 412), installed by --tag, whose manifest lists four packages."""
 
     def setUp(self):
         super().setUp()
@@ -1640,26 +1458,22 @@ class PrereleaseTest(DeployCase):
         self.gh.assets[BETA_TAG] = release_assets(manifest, packages=BETA_PACKAGE_BYTES)
         for name, data in BETA_PACKAGE_BYTES.items():
             self.gh.attestations[sha(data)] = attestation_for(sha(data), name=name)
-        self.write_house(release=BETA_TAG, build=str(BETA_BUILD), drivers=BETA_DRIVERS)
+        self.write_house(drivers=BETA_DRIVERS)
 
     def beta_file(self, name):
         return os.path.join(deploy.RELEASE_DIR, BETA_TAG, name)
 
-    def open_issues(self):
-        return [issue for issue in self.gh.issues.values() if issue["state"] == "open"]
-
     def test_validate_offline_and_online(self):
         code, out, err = self.run_main("validate")
         self.assertEqual(code, 0, err)
-        self.assertIn("valid (v1.1-beta.1 build 412;", out)
+        self.assertIn("valid (stream_timeout_s 3600", out)
         code, out, err = self.run_main("validate", "--online")
         self.assertEqual(code, 0, err)
-        self.assertIn("release v1.1-beta.1: manifest.json build 412 matches", out)
+        self.assertIn("release v1.1-beta.1: manifest.json build 412", out)
         self.assertIn("hue_bridge.c4z, hue_light.c4z, hue_motion.c4z, hue_scene.c4z", out)
 
     def test_start_install_and_done(self):
-        issue = self.gh.add_issue(self.TITLE)
-        code, out, err = self.run_main("start")
+        code, out, err = self.run_main("start", "--tag", BETA_TAG)
         self.assertEqual(code, 0, err)
         names = sorted(BETA_PACKAGE_BYTES)
         self.assertIn("downloaded 6 files", out)
@@ -1695,8 +1509,7 @@ class PrereleaseTest(DeployCase):
 
         code, out, err = self.run_main("done", "--devices", "9")
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.gh.issues[issue["number"]]["state"], "closed")
-        self.assertIn("in sync: build 412 (v1.1-beta.1)", out)
+        self.assertIn("current: v1.1-beta.1 build 412", out)
         self.assertEqual(self.run_main("status")[0], 0)
 
     def test_start_refuses_drivers_that_are_not_the_releases(self):
@@ -1706,9 +1519,9 @@ class PrereleaseTest(DeployCase):
             "hue_bridge hue_light hue_sensor hue_scene",
         ):
             with self.subTest(drivers=drivers):
-                self.write_house(release=BETA_TAG, build=str(BETA_BUILD), drivers=drivers)
+                self.write_house(drivers=drivers)
                 before = len(self.gh.calls)
-                code, out, err = self.run_main("start")
+                code, out, err = self.run_main("start", "--tag", BETA_TAG)
                 self.assertEqual(code, 1)
                 self.assertIn("deploy/house.yaml names the drivers %s, but" % " ".join(sorted(drivers.split())), err)
                 self.assertIn("v1.1-beta.1 carries hue_bridge.c4z, hue_light.c4z, hue_motion.c4z, hue_scene.c4z", err)
@@ -1717,58 +1530,11 @@ class PrereleaseTest(DeployCase):
         self.assertEqual(self.gh.api_calls("POST", "deployments"), [])
 
     def test_online_checks_refuse_drivers_that_are_not_the_releases(self):
-        self.write_house(release=BETA_TAG, build=str(BETA_BUILD), drivers="hue_bridge hue_light hue_scene")
+        self.write_house(drivers="hue_bridge hue_light hue_scene")
         self.assertEqual(self.run_main("validate")[0], 0)  # offline only the form is checked
-        for argv in (("validate", "--online"), ("drift",), ("drift", "--issue")):
-            with self.subTest(argv=argv):
-                code, out, err = self.run_main(*argv)
-                self.assertEqual(code, 1)
-                self.assertIn("names the drivers hue_bridge hue_light hue_scene, but the release v1.1-beta.1", err)
-        self.assertEqual(self.gh.calls_matching("issue"), [])
-
-    def test_drift_issue_names_the_prerelease(self):
-        code, out, err = self.run_main("drift", "--issue")
-        self.assertEqual(code, 3)
-        [issue] = self.open_issues()
-        self.assertEqual(issue["title"], self.TITLE)
-        self.assertIn("v1.1-beta.1 is a prerelease, a build for testing", issue["body"])
-        self.assertIn("https://github.com/octo/hue/releases/tag/v1.1-beta.1", issue["body"])
-        code, out, err = self.run_main("drift", "--issue")
-        self.assertEqual(code, 3)
-        self.assertIn("is current", out)
-        self.assertEqual(len(self.gh.calls_matching("issue", "create")), 1)
-
-    def test_going_back_to_the_release_retitles_the_issue(self):
-        issue = self.gh.add_issue(self.TITLE)
-        self.gh.add_deployment(BETA_TAG, BETA_BUILD, ["success"])
-        self.write_house()  # back to v1.0, build 252, three drivers: an ordinary desired-state change
-        code, out, err = self.run_main("drift", "--issue")
-        self.assertEqual(code, 3)
-        updated = self.gh.issues[issue["number"]]
-        self.assertEqual(updated["title"], "Deploy v1.0 (build 252) to the house")
-        self.assertNotIn("is a prerelease", updated["body"])
-        self.assertEqual(
-            updated["comments"],
-            ['desired state changed: now v1.0 (build 252); this issue was "%s".' % self.TITLE],
-        )
-
-    def test_only_the_two_title_forms_are_drift_issues(self):
-        lookalikes = [
-            self.gh.add_issue(title)
-            for title in (
-                "Deploy v1.1-beta.0 (build 412) to the house",
-                "Deploy v1.1-rc.1 (build 412) to the house",
-                "Deploy v1.1-beta.1 (build 412) to the house, again",
-            )
-        ]
-        drift_issue = self.gh.add_issue(self.TITLE)
-        self.gh.add_deployment(BETA_TAG, BETA_BUILD, ["success"])
-        code, out, err = self.run_main("drift", "--issue")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.gh.issues[drift_issue["number"]]["state"], "closed")
-        for issue in lookalikes:
-            self.assertEqual(self.gh.issues[issue["number"]]["state"], "open")
-            self.assertEqual(self.gh.issues[issue["number"]]["comments"], [])
+        code, out, err = self.run_main("validate", "--online")
+        self.assertEqual(code, 1)
+        self.assertIn("names the drivers hue_bridge hue_light hue_scene, but the release v1.1-beta.1", err)
 
     def test_record_a_prerelease(self):
         code, out, err = self.run_main(
@@ -1781,10 +1547,10 @@ class PrereleaseTest(DeployCase):
         self.assertEqual(
             deployment["payload"]["packages"], {name: sha(data) for name, data in BETA_PACKAGE_BYTES.items()}
         )
-        self.assertIn("in sync: build 412 (v1.1-beta.1)", out)
+        self.assertIn("current: v1.1-beta.1 build 412", out)
 
     def test_done_refuses_when_the_release_gained_a_package(self):
-        self.assertEqual(self.run_main("start")[0], 0)
+        self.assertEqual(self.run_main("start", "--tag", BETA_TAG)[0], 0)
         more = dict(BETA_PACKAGE_BYTES, **{"hue_extra.c4z": b"extra package bytes"})
         manifest = manifest_for(build=BETA_BUILD, tag=BETA_TAG, commit=BETA_COMMIT, packages=more)
         self.gh.assets[BETA_TAG]["manifest.json"] = json.dumps(manifest).encode()
