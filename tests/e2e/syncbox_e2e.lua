@@ -103,6 +103,7 @@ local CFG = {
 	fakebox = env("E2E_FAKEBOX", "python3 -I tools/fakebox.py"),
 	fake_scale = tonumber(env("E2E_FAKE_TIME_SCALE", "1")),
 	scale = tonumber(env("E2E_TIME_SCALE", "0.25")),
+	hop_ms = tonumber(env("E2E_HOP_MS", "")), -- #633: a fixed fake duration of an answered hop
 	trace = env("E2E_TRACE") == "1",
 	only = env("E2E_ONLY"),
 	log_file = env("E2E_LOG"),
@@ -273,6 +274,7 @@ local function new_transport(opts)
 		archive_dir = opts.archive or CFG.archive,
 		routes = routes,
 		time_scale = CFG.scale,
+		hop_ms = CFG.hop_ms,
 		trace = CFG.trace and function(line) say("  url: %s", line) end or nil,
 	})
 end
