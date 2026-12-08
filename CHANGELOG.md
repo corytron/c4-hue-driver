@@ -295,6 +295,11 @@ follows it.
   Saved Level back to off. Since 1.5 the driver named Control4's Off
   preset when a light turned off, and the light's proxy took a wrong level
   from it; an off now names no preset (#527).
+- A lamp in two entertainment areas is put back once when the room turns
+  off. When one area's sync came from the room and the other's from the
+  Hue app, the bridge returned the lamp with the room (off, a scene or
+  warm white), then lit it again a moment later with its state from
+  before the other area's sync (#637).
 
 ## 1.8 "B2EMO", build 644 (2026-11-13)
 
