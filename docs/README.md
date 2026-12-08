@@ -70,6 +70,11 @@ How the work is done today; each is kept in step with the tools.
   can show, by section and release, each with a "Done" line. Section L is
   release 1.2's (#334), N the Hue automation audit (#280), O to R release
   1.5's, S release 1.6's scene tracking (#469).
+- [`gpu-checks-design.md`](gpu-checks-design.md) (current, #627): the
+  checks that run on the development machine's GPU through the shared
+  `gpu_toolkit` (Monte Carlo of the sync box write queue and the light
+  level throttle, colour round trips, event-stream fuzzing, icon renders
+  and diffs), and the committed fixtures and specs that replay them in CI.
 
 ## Feature contracts
 
