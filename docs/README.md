@@ -486,3 +486,26 @@ Plans and checklists whose work is done; kept as the record.
   house round around the 1.5 install and its reboot for #238, #65, #431
   and #40: what was checked, by which tool or person. The round ran on
   2026-11-10 (`status.md`, 1.5).
+
+### Archive (`archive/`)
+
+Contracts that agents read stay under about 40KB with the current decisions and a section index at the top (#631). What was moved out is kept here, section by section, as history: findings and evidence, implementation splits and writer assignments, measurements, review logs, answered questions. Where an archive file and its contract disagree, the contract wins.
+
+- [`archive/cicd-gitops-design-history.md`](archive/cicd-gitops-design-history.md): moved out of [`cicd-gitops-design.md`](cicd-gitops-design.md).
+- [`archive/design-history.md`](archive/design-history.md): moved out of [`design.md`](design.md).
+- [`archive/hdmi-sync-contracts-history.md`](archive/hdmi-sync-contracts-history.md): moved out of [`hdmi-sync-contracts.md`](hdmi-sync-contracts.md).
+- [`archive/hdmi-sync-design-history.md`](archive/hdmi-sync-design-history.md): moved out of [`hdmi-sync-design.md`](hdmi-sync-design.md).
+- [`archive/hue-automation-audit-design-history.md`](archive/hue-automation-audit-design-history.md): moved out of [`hue-automation-audit-design.md`](hue-automation-audit-design.md).
+- [`archive/import-design-history.md`](archive/import-design-history.md): moved out of [`import-design.md`](import-design.md).
+- [`archive/keypad-design-history.md`](archive/keypad-design-history.md): moved out of [`keypad-design.md`](keypad-design.md).
+- [`archive/light-events-design-history.md`](archive/light-events-design-history.md): moved out of [`light-events-design.md`](light-events-design.md).
+- [`archive/load-groups-design-history.md`](archive/load-groups-design-history.md): moved out of [`load-groups-design.md`](load-groups-design.md).
+- [`archive/offline-design-history.md`](archive/offline-design-history.md): moved out of [`offline-design.md`](offline-design.md).
+- [`archive/simplify-actions-design-history.md`](archive/simplify-actions-design-history.md): moved out of [`simplify-actions-design.md`](simplify-actions-design.md).
+- [`archive/status-history.md`](archive/status-history.md): moved out of [`status.md`](status.md).
+- [`archive/syncbox-awake-design-history.md`](archive/syncbox-awake-design-history.md): moved out of [`syncbox-awake-design.md`](syncbox-awake-design.md).
+- [`archive/syncbox-levels-design-history.md`](archive/syncbox-levels-design-history.md): moved out of [`syncbox-levels-design.md`](syncbox-levels-design.md).
+- [`archive/syncbox-restore-design-history.md`](archive/syncbox-restore-design-history.md): moved out of [`syncbox-restore-design.md`](syncbox-restore-design.md).
+- [`archive/syncbox-resync-design-history.md`](archive/syncbox-resync-design-history.md): moved out of [`syncbox-resync-design.md`](syncbox-resync-design.md).
+- [`archive/turn-on-design-history.md`](archive/turn-on-design-history.md): moved out of [`turn-on-design.md`](turn-on-design.md).
+- [`archive/zone-light-design-history.md`](archive/zone-light-design-history.md): moved out of [`zone-light-design.md`](zone-light-design.md).
