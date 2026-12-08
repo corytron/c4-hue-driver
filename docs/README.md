@@ -274,8 +274,8 @@ where the code later moved on.
   runbook): CI/CD and GitOps (2026-10-25, #204): `tools/check.sh` for the
   development machine and CI, the four required jobs, the code scanning
   issue, attested releases cut by the two-job Release workflow from pinned
-  inputs, `deploy/house.yaml` as the desired state, the GitHub Deployment as
-  the observed state, the drift issue, `tools/deploy.py`, and what is
+  inputs, the newest release as the desired state (`tools/ship.sh`), the GitHub
+  Deployment as the observed state, `tools/deploy.py`, and what is
   automatic, offered or never without a click.
 - [`changelog-design.md`](changelog-design.md) (contract, current runbook):
   `CHANGELOG.md`'s format, `tools/changelog.py` (check, the release notes,

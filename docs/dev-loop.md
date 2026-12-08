@@ -51,8 +51,8 @@ there would go to the whole LAN. Record the install afterwards with
 time with offset> --note "..." --no-manifest` (`--commit <sha>` names the
 commit; `--build <N>-dev`, the Driver Version a dev build shows, says the
 same as `--no-manifest`): it is recorded as a development build, with no
-package hash, and the drift issue stays open until a release is installed
-again (I-4). A dev build's devices show `Driver Version` as `<N>-dev`
+package hash, and `deploy.py status` shows the house off the release until
+a release is installed again (I-4). A dev build's devices show `Driver Version` as `<N>-dev`
 (`common/build_kind.lua`, which `tools/build.sh` writes as `"dev"` or
 `"release"`), so it is never taken for the release with the same build
 number. A dev package is as secret as the key it carries ("Security"):

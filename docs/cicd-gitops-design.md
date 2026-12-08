@@ -7,7 +7,7 @@
 3. [3. One script runs the checks: `tools/check.sh`](#3-one-script-runs-the-checks-toolschecksh) *(archived)*
 4. [4. CI: `.github/workflows/ci.yml`](#4-ci-githubworkflowsciyml)
 5. [5. Releases: `.github/workflows/release.yml`](#5-releases-githubworkflowsreleaseyml)
-6. [6. Desired state: `deploy/house.yaml`](#6-desired-state-deployhouseyaml)
+6. [6. Settings: `deploy/house.yaml`](#6-settings-deployhouseyaml)
 7. [7. Observed state and the deploy tool: `tools/deploy.py`](#7-observed-state-and-the-deploy-tool-toolsdeploypy)
 8. [8. Repository policy (coordinator, through the API, after the merge)](#8-repository-policy-coordinator-through-the-api-after-the-merge)
 9. [9. Automation decisions (edge cases before automation)](#9-automation-decisions-edge-cases-before-automation)
@@ -26,10 +26,12 @@ PR that says which.
   `main` cannot take a change those checks refuse.
 - **CD**: a release is an immutable, attested build artifact on the Releases
   page, cut by a workflow; nothing is built by hand for an install.
-- **GitOps**: the state the house is meant to be in is a file in git
-  (`deploy/house.yaml`); the state it is observed to be in is a GitHub
-  Deployment on the environment `house`; a workflow compares the two and
-  opens one issue when they differ. The actuator is the Windows Composer
+- **GitOps**: the state the house is meant to be in is the newest GitHub
+  release (since 2026-12-08, #634: no desired-state pull request, no drift
+  workflow or issue; the release's own Announcements discussion announces
+  it); the state it is observed to be in is a GitHub Deployment on the
+  environment `house`; `deploy.py status` compares the two.
+  `deploy/house.yaml` keeps only the drivers and the bridge settings. The actuator is the Windows Composer
   session: the controller has no install API, so the Composer click is
   **never automatic**. Deployment is approval-gated (the owner's standing
   approval), recorded and reconciled, not autonomous.
@@ -326,61 +328,49 @@ The contract is `docs/prerelease-design.md`; the Release workflow does this:
   README's download links keep serving the release. `CHANGELOG.md` is not
   stamped for a prerelease (`changelog.py stamp` refuses one): the release's
   entry carries its changes later.
-- **The house** (§6, §7): `deploy/house.yaml` may name a prerelease tag, and
-  its `drivers:` must be the release manifest's packages (offline, `validate`
-  checks only their form, since the file may name an older release than the
-  tree builds; `validate --online`, `drift` and `start` compare them with the
-  manifest). The drift issue reads `Deploy vX.Y-beta.N (build N) to the house`,
-  and the brief says "prerelease" and lists every package of the manifest.
-  Going back to a release is an ordinary desired-state pull request.
+- **The house** (§6, §7): `deploy.py start --tag vX.Y-beta.N` installs a
+  prerelease (without `--tag`, `start` takes the newest release, never a
+  prerelease), and `deploy/house.yaml`'s `drivers:` must be the release
+  manifest's packages (offline, `validate` checks only their form;
+  `validate --online` and `start` compare them with the manifest). The brief
+  says "prerelease" and lists every package of the manifest. Going back to a
+  release is `deploy.py start --tag vX.Y` for it.
 
-## 6. Desired state: `deploy/house.yaml`
+## 6. Settings: `deploy/house.yaml`
 
+Which release the house runs is not in the file (until 2026-12-08, #634, it
+held `release:` and `build:` and a pull request bumped them after every
+release): the newest GitHub release is it, and `tools/ship.sh` cuts and
+verifies it in one command. The file keeps what a release does not say.
 Flat `key: value` lines, `#` comments, no nesting, no lists, no quoting
 needed; `deploy.py` parses exactly this (split on the first `:`; strip;
 ignore blank and comment lines; a value `"Off"` or `Off` is the string `Off`):
 
 ```yaml
-# Desired state of the house installation. This file is the source of truth;
-# a GitHub Deployment on the environment "house" is the observed state;
-# .github/workflows/drift.yml opens one issue labelled "deploy" when they differ.
-# docs/cicd-gitops-design.md, section 6.
 environment: house
-release: v1.0        # the GitHub release whose assets are installed
-build: 247           # the build number its packages carry (Driver Version in Composer)
-drivers: hue_bridge hue_light hue_scene
+drivers: hue_bridge hue_light hue_motion hue_scene hue_syncbox
 stream_timeout_s: 3600
 stream_watchdog_s: 600
 debug_mode: Off
 ```
 
 `python3 tools/deploy.py validate` (exit 0/1): `environment` is `house`;
-`release` matches `^v[0-9]+\.[0-9]+$`; `build` is a positive integer;
-`drivers` is exactly the three names; `stream_timeout_s` 30–86400 and
+`drivers` is driver names (the directories `src/<name>/` that hold a
+`driver.xml`), each once; `stream_timeout_s` 30–86400 and
 `stream_watchdog_s` 60–3600, the minimum and maximum
 `src/hue_bridge/driver.xml` declares for `Stream Timeout (s)` and `Stream
 Watchdog (s)`, so that every value that validates can be set in Composer
 (`tools/deploy.py`, `STREAM_TIMEOUT_RANGE` and `STREAM_WATCHDOG_RANGE`; a
 unit test reads both ranges from the XML); the watchdog below the timeout,
 so with a timeout of 30 to 60 s no watchdog validates; `debug_mode` is `Off`
-(a release build never ships with debugging on). With `--online` it also
-fetches the release's `manifest.json` and fails when its `build` differs
-from the file's (CI runs the offline form; `drift` uses the online form).
-Until issue #237 (2026-10-25) `validate` took 60–86400 and 30–3600, so a
-watchdog of 30 to 59 s validated that Composer refuses.
+(a release build never ships with debugging on). A `release:` or `build:`
+line is an unknown key. With `--online` it also fetches the newest release's
+`manifest.json` and fails when its packages differ from `drivers` (CI runs
+the offline form); `start` requires exactly the release manifest's packages
+(§5.6) before it downloads anything else.
 
-Current (2026-11-13, #478): since #269 `release` also takes a prerelease
-tag (`^v[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$`), and `drivers` must be
-driver names, each once; offline `validate` checks only that form, while
-`validate --online`, `drift` and `start` require exactly the release
-manifest's packages (§5.6). Today's file names `release: v1.6`, `build:
-624` and `drivers: hue_bridge hue_light hue_motion hue_scene`.
-
-Changing the desired state is a PR that edits `build:` (and `release:` when
-the version changes). The release must exist first (§5), so the order is:
-merge the code → cut the release → PR that bumps `deploy/house.yaml` →
-merge → the drift workflow opens the deploy issue → the coordinator runs
-`deploy.py start` → the Windows session installs → `deploy.py done`.
+The order of a release is: merge the code → `tools/ship.sh X.Y` (cut,
+verify, brief) → the Windows session installs → `deploy.py done`.
 
 ## 7. Observed state and the deploy tool: `tools/deploy.py`
 
@@ -392,12 +382,12 @@ repository from `gh repo view` or `--repo`. Subcommands:
 - `validate [--online]`: §6.
 - `start [--tag v1.0] [--supersede] [--note TEXT]` (`--no-attestation`
   until 2026-11-13, below):
-  resolves the tag (default `release:` from `house.yaml`), downloads
+  resolves the tag (default: the newest GitHub release, never a
+  prerelease; since #634 no `house.yaml` field names it), downloads
   `manifest.json`, `SHA256SUMS.txt` and the three packages from the
   release into `build/release/<tag>/`
   (fresh directory), verifies every sha256 against both files and that
-  `manifest.build` equals `house.yaml`'s `build` and `manifest.commit` is the
-  tag's commit; checks that a provenance attestation for each package's
+  `manifest.commit` is the tag's commit (the build is the manifest's); checks that a provenance attestation for each package's
   digest exists at `GET /repos/{owner}/{repo}/attestations/sha256:<digest>`
   and names that digest as a subject, then verifies who signed it (security
   review 2026-10-25, finding 12): `gh attestation verify <file> --repo
@@ -438,7 +428,7 @@ repository from `gh repo view` or `--repo`. Subcommands:
 - `done [--devices N] [--note TEXT]`: reads `deployment.json` of the tag (or
   `--deployment ID`), sets status `success` with description `Driver
   Version <N> on <devices> devices, settings as deploy/house.yaml` (+ note),
-  then runs the drift logic (§7.1) so the deploy issue closes at once.
+  and prints `status`.
 - `failed --note TEXT`: status `failure` with the note (what the Windows
   session saw; which build the house still runs).
 - `record --tag v1.0 --build 247 --at 2026-10-24T21:04:00-04:00 --note TEXT`:
@@ -447,18 +437,17 @@ repository from `gh repo view` or `--repo`. Subcommands:
   `payload.recorded: true`. Refuses when `--build` does not match the
   release's manifest unless `--no-manifest` (build 247 has no manifest: it
   was built on the VM).
-- `status`: prints desired (file) and observed (the newest deployment of
+- `status`: prints the newest release (a prerelease counts: the house may run
+  a beta) with its manifest's build, and observed (the newest deployment of
   `house` whose latest status is `success`, by `created_at`), exit 0 when
-  `build` and `tag` agree, **3** on drift, 1 on error.
-- `drift --issue`: §7.1 (what `drift.yml` runs). Without `--issue` it only
-  prints, like `status`.
+  `build` and `tag` agree, **3** when not, 1 on error.
 
 Current (2026-11-13, #478): `start` downloads and verifies every package
 the release's manifest names (four since 1.1), and the brief tells the
 session to install all four at once; it also tells it to answer Yes to
 "Overwrite Driver or Agent?" ("Current version is newer") for exactly those
 packages, when the house runs a newer dev or feature-branch build (#365).
-`done` and `record` exit 3 too when drift remains after them.
+`record` exits 3 too when the house is not on the newest release after it.
 
 Current (2026-11-13, #482; security review 2026-11-13, I-2 and I-9): the
 provenance is tied to `main` and to the tag's commit, so neither a tag
@@ -491,9 +480,9 @@ or feature-branch build is never recorded as the release.
 `record --no-manifest`, or `record --build N-dev` (the `Driver Version` a
 dev build shows, `<N>-dev`), records `payload.dev: true`, no package hash
 and only `--commit`'s commit, whatever N is; without either, `record` wants
-the release's manifest with this tag, `dev: false` and build N. `status` and
-`drift` count an observed deployment with `payload.dev: true` as drift
-(§7.1), and the brief has the session report a `Driver Version` ending in
+the release's manifest with this tag, `dev: false` and build N. `status`
+counts an observed deployment with `payload.dev: true` as not current,
+and the brief has the session report a `Driver Version` ending in
 `-dev` and a `Dev Server` row on the bridge. Out-of-band packages reach the
 Windows VM through `tools/serve_install.py` (#481): only the named files,
 under a random path, until each was downloaded.
@@ -507,42 +496,17 @@ takes `--commit SHA`, keeps the install time in `payload.installed_at`,
 and runs the drift logic as `done` does (`tools/deploy.py:cmd_start`,
 `cmd_failed`, `cmd_record`).
 
-### 7.1 Drift logic
+### 7.1 Drift logic (retired)
 
-Desired: `house.yaml` (`release`, `build`). Observed: the newest `success`
-deployment's payload (`tag`, `build`); none counts as drift. Drift when
-`build` differs or `tag` differs, or (since 2026-11-13, #492) the payload
-says `dev: true`: a development build is off the release whatever its
-number, and the issue body calls it "a development build".
-
-With `--issue` (needs `issues: write`; in the workflow `GH_TOKEN` is
-`GITHUB_TOKEN`):
-
-- drift and no open issue labelled `deploy`: create `Deploy <tag> (build
-  <N>) to the house` with label `deploy`, body: desired, observed (build,
-  when, by which deployment), the release link, the command to run
-  (`python3 tools/deploy.py start`), the reminder that the Composer click
-  is the Windows session's and that a `<capabilities>` change needs the
-  controller rebooted from System Manager;
-- drift and an open `deploy` issue with another title: edit title and body,
-  add one comment "desired state changed: …" (never a second issue);
-- drift and the open issue already current: do nothing;
-- no drift: close every open `deploy` issue with the comment `Build <N>
-  (<tag>) recorded as deployed: <deployment url>`; never reopen, never
-  delete, never edit closed issues.
-
-Adding the issue to the project board needs a user token (`GITHUB_TOKEN`
-cannot touch user projects): the workflow does not try; the coordinator
-adds it when seen, with `gh project item-add 1 --owner corytron --url`.
-
-`.github/workflows/drift.yml`: `push` to `main` with `paths:
-[deploy/house.yaml]`, `deployment_status`, `schedule` weekly (Monday 06:30
-UTC), `workflow_dispatch`; `permissions: contents: read, issues: write,
-deployments: read`; runs `python3 tools/deploy.py drift --issue` and treats its exit 3 (drift) as
-success, since drift is the report the run exists to make; exit 1 (an error)
-fails the run. `GH_TOKEN: ${{ github.token }}`. The `deployment_status` trigger fires for statuses the
-VM's `deploy.py` posts (a user token), so a `done` closes the issue twice
-over: once from the VM, once from the workflow finding nothing to do.
+Until 2026-12-08 (#634) `.github/workflows/drift.yml` compared
+`deploy/house.yaml`'s `release` and `build` with the observed state and kept
+one issue labelled `deploy` open while they differed. Both are gone: the
+release workflow opens the release's Announcements discussion
+(`gh release create --discussion-category Announcements`, with
+`discussions: write`), `tools/ship.sh` is the one command that cuts and
+verifies, and `deploy.py status` reads the newest release against the newest
+successful deployment. The label `deploy` stays for issues about the
+tooling.
 
 ## 8. Repository policy (coordinator, through the API, after the merge)
 
@@ -554,8 +518,8 @@ over: once from the VM, once from the workflow finding nothing to do.
   read-only (already), `can_approve_pull_request_reviews` stays false.
   Dependabot security updates on. CodeQL default setup on. Tag ruleset §5.3.
 - Labels: `.github/labels.json` gains `ci` ("Workflows, checks and the
-  development tooling", `0e8a16`), `deploy` ("The house installation: drift
-  between deploy/house.yaml and the recorded deployment", `1d76db`),
+  development tooling", `0e8a16`), `deploy` ("The house installation: deploy.py,
+  the house deployments and the Windows install brief", `1d76db`),
   `dependencies` ("Dependabot updates of pinned actions", `0366d6`).
   `tools/labels_sync.py [--repo o/n] [--check]`: creates missing labels,
   updates colour and description of existing ones, **never deletes**
@@ -586,7 +550,7 @@ over: once from the VM, once from the workflow finding nothing to do.
 | Building the release artifacts | automatic on tag push or dispatch | from `main` only |
 | Moving the `v1.0` tag | explicit trigger (dispatch or tag push), never on merge | a release is a decision |
 | Installing on the house | **never automatic**: `deploy.py start` records intent and prepares; the Windows session installs; `deploy.py done`/`failed` records the result | no install API; a wrong install needs hands to undo |
-| Drift issue | automatic open/update/close of one `deploy` issue; never reopen, never delete, never edit closed ones | a record, not an actor |
+| Release announcement | automatic: the release workflow opens the Announcements discussion from the notes | a record, not an actor |
 | Labels | automatic create/update; delete forbidden | a deleted label loses its history on issues |
 | Dependabot | automatic PRs; auto-merge for action pins only | CI gates them; everything else is reviewed |
 | Scorecard, CodeQL | automatic, read-only reports | |
@@ -598,21 +562,20 @@ tag `vX.Y`; a prerelease tag never moves (§5.6).
 Corner cases decided: the tag moves while a deployment is `in_progress` →
 `deploy.py start` of the new build refuses until `done`/`failed`/`--supersede`;
 the assets are replaced after `start` → `done` re-reads the manifest and
-refuses when the recorded build differs; `house.yaml` names a build the
-release does not carry → `validate --online` fails (CI's offline form
-passes; the drift run fails loudly in Actions); the Windows session cannot
-install → `failed`, the deploy issue stays open with the note; a GitHub
+refuses when the recorded build differs; `house.yaml` names drivers the
+release does not carry → `validate --online` and `start` fail (CI's offline
+form passes); the Windows session cannot install → `failed` with the note; a GitHub
 error after the deployment is created → `start` writes `deployment.json`
 before anything that can fail afterwards and `start --resume` is not
 needed: `done --deployment ID` takes the id from the deployment list;
 `deploy.py` run from any branch or a dirty checkout → unaffected, it reads
-GitHub, not the tree (except `house.yaml`); a package whose attestation a
+GitHub, not the tree (except `house.yaml`'s drivers); a package whose attestation a
 workflow other than `release.yml` signed, or a `gh` too old to tell
 (before 2.102.0) → `start` refuses before the deployment exists (§7); since
 2026-11-13 so do a package without an attestation, one attested from
 another commit or ref, and a tag whose commit is off `main`; a dev build
-recorded with the release's build number → `status` and drift still report
-it (§7.1).
+recorded with the release's build number → `status` still reports
+it.
 
 ## 10. Done when
 
