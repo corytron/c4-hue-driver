@@ -229,6 +229,12 @@ where the code later moved on.
   wall dimmer's ambient sensor, a Hue light sensor or the sun), with fades;
   and the sync box driver's Source Sync Modes through a source deleted,
   replaced, renamed, moved or restored from a backup.
+- [`gpu-tooling-design.md`](gpu-tooling-design.md) (contract, #629): the
+  host-side tools that use the shared GPU through `~/projects/gpu-toolkit`: a
+  Monte Carlo of the room session's capture and return, sweeps of the
+  driver's colour blends and conversions, the icons drawn on the GPU with an
+  image check against the committed ones, and malformed-input fuzzing of the
+  parsers. Never a driver dependency; skipped where there is no toolkit.
 - [`advanced-lighting-agent-research.md`](advanced-lighting-agent-research.md)
   (research, #613): what a driver can learn from and send to Control4's
   Advanced Lighting agent (finding it, the active scenes and their members,
