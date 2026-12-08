@@ -520,7 +520,7 @@ deploy/            house.yaml: the desired state of the author's house (release,
                    settings); the observed state is a GitHub Deployment, see below
 docs/              design notes, feature contracts, research, reviews, checklists (see
                    docs/README.md)
-.github/           the workflows (CI, Release, drift, labels, Scorecard, code scanning
+.github/           the workflows (CI, Release, labels, Scorecard, code scanning
                    triage, Dependabot auto-merge), the labels, the release-note templates, the
                    release names and their meanings, Dependabot's settings, the issue and pull
                    request templates, CODEOWNERS

@@ -1,39 +1,41 @@
 #!/usr/bin/env python3
-"""Deploy, record and reconcile the house installation of the Hue drivers.
+"""Deploy and record the house installation of the Hue drivers.
 
-The GitOps roles (docs/cicd-gitops-design.md, sections 6, 7 and 7.1):
+The GitOps roles (docs/cicd-gitops-design.md, sections 6 and 7):
 
-  desired state   deploy/house.yaml, the source of truth: the release tag and build number the
-                  house is meant to run, and the bridge settings to read back after an install.
-                  It changes only through a pull request.
+  release         the newest GitHub release (a prerelease only when named with --tag): which build
+                  the house should run. Nothing else says so; there is no desired-state pull request.
+  settings        deploy/house.yaml: the drivers a release must carry and the bridge settings to
+                  read back after an install. It changes only through a pull request.
   observed state  the GitHub Deployments of the environment "house": the newest deployment whose
                   latest status is success says which build is installed, since when and from
                   which release. Nothing else records what runs on the controller.
   actuator        the Windows Composer session (docs/composer-remote.md). The controller has no
                   install API, so the Composer click is never automatic: `start` verifies the
                   release and writes the brief the coordinator sends to that session, and `done`
-                  or `failed` records what the session reported.
+                  or `failed` records what the session reported. tools/ship.sh cuts the release
+                  and runs `start` in one command.
 
 A release is named by its tag: v1.0 for a release, v1.1-beta.1 for a prerelease, which never moves
-(docs/prerelease-design.md); deploy/house.yaml may name either. Its packages are the ones its
-manifest.json lists, the one list that the src/<driver>/driver.xml directories give the build
-(section 2 of that contract): deploy/house.yaml's drivers must be exactly those.
+(docs/prerelease-design.md). Its packages are the ones its manifest.json lists, the one list that
+the src/<driver>/driver.xml directories give the build (section 2 of that contract):
+deploy/house.yaml's drivers must be exactly those.
 
-Subcommands (exit codes: 0 success or in sync, 1 error, 3 drift; a usage error exits 2):
+Subcommands (exit codes: 0 success or in sync, 1 error, 3 not on the newest release; a usage error
+exits 2):
 
   validate [--online]
       Schema and value checks of deploy/house.yaml (section 6). --online also downloads the
-      release's manifest.json and fails when its build differs from the file's, or its packages
-      from the file's drivers.
+      newest release's manifest.json and fails when its packages differ from the file's drivers.
   start [--tag TAG] [--supersede] [--note TEXT]
-      Downloads manifest.json and SHA256SUMS.txt of the release, then every package the manifest
-      names (deploy/house.yaml's drivers must be exactly those), into build/release/<tag>/ (a
-      fresh directory); verifies every sha256 against both files; that the manifest names this
-      tag, says dev: false, carries deploy/house.yaml's build and the tag's commit; that the
-      tag's commit is on main (GitHub's compare of the commit with main: identical or ahead); and
-      that each package's provenance attestation names it and was made by the release workflow
-      from that very commit, run from main or from this tag (security review 2026-11-13, I-2):
-      `gh attestation verify <file> --repo OWNER/NAME --signer-workflow
+      Without --tag: the newest GitHub release, never a prerelease. Downloads manifest.json and
+      SHA256SUMS.txt of the release, then every package the manifest names (deploy/house.yaml's
+      drivers must be exactly those), into build/release/<tag>/ (a fresh directory); verifies every
+      sha256 against both files; that the manifest names this tag, says dev: false and carries the
+      tag's commit; that the tag's commit is on main (GitHub's compare of the commit with main:
+      identical or ahead); and that each package's provenance attestation names it and was made by
+      the release workflow from that very commit, run from main or from this tag (security review
+      2026-11-13, I-2): `gh attestation verify <file> --repo OWNER/NAME --signer-workflow
       OWNER/NAME/.github/workflows/release.yml --source-digest <commit> --signer-digest <commit>
       --deny-self-hosted-runners` (gh 2.102.0 or newer), the certificate's ref then checked to be
       refs/heads/main or refs/tags/<tag>. A package without an attestation is refused. Refuses
@@ -43,9 +45,9 @@ Subcommands (exit codes: 0 success or in sync, 1 error, 3 drift; a usage error e
       BRIEF.md next to the packages, and prints the brief's path and the deployment's URL.
   done [--devices N] [--note TEXT] [--deployment ID]
       Re-reads the release's manifest (the assets must not have changed since start), sets the
-      deployment's status to success and runs the drift logic, which closes the deploy issue.
+      deployment's status to success and prints the newest release and the observed install.
   failed --note TEXT [--deployment ID]
-      Status failure with the note; the open deploy issue gets the note as a comment and stays open.
+      Status failure with the note.
   record --tag TAG --build N --at TIME --note TEXT [--no-manifest] [--commit SHA]
       A success deployment for an install made without this tool: payload.recorded is true and the
       install time is kept in the description and in payload.installed_at (GitHub sets created_at
@@ -53,16 +55,13 @@ Subcommands (exit codes: 0 success or in sync, 1 error, 3 drift; a usage error e
       release's manifest must carry build N, and its hashes and commit are recorded. With
       --no-manifest, or a --build that reads N-dev (the Driver Version a dev build shows), it is a
       development or feature-branch build: payload.dev is true, no package hash is recorded, and
-      status and drift report the house off the release whatever its build number (I-4).
+      status reports the house off the release whatever its build number (I-4).
   status
-      Prints desired and observed; exit 0 when tag and build agree and the observed install is not
-      a development build, 3 on drift.
-  drift [--issue]
-      status plus the online manifest check; with --issue it keeps at most one open issue
-      labelled "deploy": opened on drift, retitled when the desired state changes, closed when the
-      observed state catches up. Closed issues are never reopened, edited or deleted.
+      Prints the newest release (a prerelease counts here: the house may run a beta) and the
+      observed install; exit 0 when the tag and its build agree and the observed install is not a
+      development build, 3 when not.
 
-Standard library only. GitHub is reached through `gh` (gh api, gh release download, gh issue);
+Standard library only. GitHub is reached through `gh` (gh api, gh release download);
 every call goes through run_gh(), which the unit tests replace with a fake. The repository is
 the one `gh repo view` resolves from the current directory, or --repo OWNER/NAME.
 """
@@ -84,7 +83,7 @@ EXIT_OK, EXIT_ERROR, EXIT_DRIFT = 0, 1, 3
 ENVIRONMENT = "house"
 # What start downloads first: the manifest names the release's packages, which come next.
 META_FILES = ("manifest.json", "SHA256SUMS.txt")
-HOUSE_KEYS = ("environment", "release", "build", "drivers", "stream_timeout_s", "stream_watchdog_s", "debug_mode")
+HOUSE_KEYS = ("environment", "drivers", "stream_timeout_s", "stream_watchdog_s", "debug_mode")
 
 # The minimum and maximum src/hue_bridge/driver.xml declares for the bridge's RANGED_INTEGER
 # properties Stream Timeout (s) and Stream Watchdog (s): Composer sets nothing outside them, so
@@ -108,7 +107,7 @@ GH_MIN_FOR_VERIFY = (2, 102, 0)
 MAIN_REF = "refs/heads/main"
 
 # Release tags v1.0 and prerelease tags v1.1-beta.1 (docs/prerelease-design.md, section 1): for
-# deploy/house.yaml's release, --tag and the deploy issue's title, always matched whole.
+# --tag and the releases' names, always matched whole.
 TAG_PATTERN = r"v[0-9]+\.[0-9]+(?:-beta\.[1-9][0-9]*)?"
 TAG_RE = re.compile(TAG_PATTERN)
 TAG_SHAPE = "v1.0 (a release) or v1.1-beta.1 (a prerelease)"
@@ -340,12 +339,6 @@ def validate_house(values):
             problems.append("unknown key %s" % key)
     if "environment" in values and values["environment"] != ENVIRONMENT:
         problems.append("environment must be %s, not %r" % (ENVIRONMENT, values["environment"]))
-    if "release" in values and not is_tag(values["release"]):
-        problems.append("release must look like %s, not %r" % (TAG_SHAPE, values["release"]))
-    if "build" in values:
-        build = _integer(values["build"])
-        if build is None or build <= 0:
-            problems.append("build must be a positive integer, not %r" % values["build"])
     if "drivers" in values:
         problems.extend(drivers_problems(values["drivers"]))
     timeout = watchdog = None
@@ -367,7 +360,7 @@ def validate_house(values):
 
 
 def load_house(path):
-    """The validated desired state; raises DeployError naming every problem."""
+    """The validated settings file; raises DeployError naming every problem."""
     try:
         with open(path, encoding="utf-8") as handle:
             values = parse_house(handle.read())
@@ -377,11 +370,6 @@ def load_house(path):
     if problems:
         raise DeployError("%s is not valid:\n  %s" % (display_path(path), "\n  ".join(problems)))
     return values
-
-
-def desired(house):
-    """(tag, build) of a validated house file."""
-    return house["release"], int(house["build"])
 
 
 # ---------------------------------------------------------------------------
@@ -520,14 +508,9 @@ def identity_problems(manifest, tag):
     return problems
 
 
-def check_manifest(manifest, tag, build, commit):
-    """manifest.json against the tag, the desired build and the tag's commit."""
+def check_manifest(manifest, tag, commit):
+    """manifest.json against the tag and the tag's commit."""
     problems = identity_problems(manifest, tag)
-    if manifest["build"] != build:
-        problems.append(
-            "the release %s carries build %d but deploy/house.yaml says build %d: "
-            "change deploy/house.yaml first (the desired state leads)" % (tag, manifest["build"], build)
-        )
     if commit and manifest["commit"] != commit:
         problems.append(
             "manifest.json commit %s is not the commit the tag %s points at (%s)" % (manifest["commit"], tag, commit)
@@ -809,62 +792,22 @@ class Deployments:
 
 
 # ---------------------------------------------------------------------------
-# The deploy issue (drift logic, section 7.1)
+# The newest release against the observed install
 # ---------------------------------------------------------------------------
 
 
-def open_deploy_issues(repo):
-    out = run_gh(
-        [
-            "issue",
-            "list",
-            "--repo",
-            repo,
-            "--label",
-            "deploy",
-            "--state",
-            "open",
-            "--json",
-            "number,title,url",
-            "--limit",
-            "100",
-        ]
+def newest_release(repo, include_prerelease):
+    """The tag of the newest published release (never a draft); a prerelease only when asked for."""
+    listed = api("repos/%s/releases?per_page=30" % repo) or []
+    listed = sorted(listed, key=lambda rel: rel.get("published_at") or rel.get("created_at") or "", reverse=True)
+    for release in listed:
+        if release.get("draft") or (release.get("prerelease") and not include_prerelease):
+            continue
+        if is_tag(release.get("tag_name")):
+            return release["tag_name"]
+    raise DeployError(
+        "%s has no published release%s" % (repo, "" if include_prerelease else " (prereleases need --tag)")
     )
-    issues = json.loads(out) if out.strip() else []
-    # Only the drift issue itself, recognised by the title issue_title()
-    # gives it: another issue that merely carries the label (a tooling bug
-    # about deploys, say) is never edited or closed. Seen on 2026-10-25:
-    # `done` closed #237, which only shared the label.
-    issues = [issue for issue in issues if DEPLOY_ISSUE_TITLE.fullmatch(issue.get("title") or "")]
-    return sorted(issues, key=lambda issue: issue["number"])
-
-
-def create_issue(repo, title, body):
-    out = run_gh(
-        ["issue", "create", "--repo", repo, "--title", title, "--label", "deploy", "--body-file", "-"], input=body
-    )
-    return out.strip()
-
-
-def edit_issue(repo, number, title, body):
-    run_gh(["issue", "edit", str(number), "--repo", repo, "--title", title, "--body-file", "-"], input=body)
-
-
-def comment_issue(repo, number, body):
-    run_gh(["issue", "comment", str(number), "--repo", repo, "--body-file", "-"], input=body)
-
-
-def close_issue(repo, number, comment):
-    run_gh(["issue", "close", str(number), "--repo", repo, "--comment", comment])
-
-
-# issue_title()'s two forms and nothing else (#244; docs/prerelease-design.md, section 4), matched
-# whole: "Deploy v1.0 (build 359) to the house", "Deploy v1.1-beta.1 (build 412) to the house".
-DEPLOY_ISSUE_TITLE = re.compile(r"Deploy %s \(build [0-9]+\) to the house" % TAG_PATTERN)
-
-
-def issue_title(tag, build):
-    return "Deploy %s (build %d) to the house" % (tag, build)
 
 
 def observed_build(observed):
@@ -885,119 +828,36 @@ def describe_observed(observed):
     )
 
 
-def observed_url(observed):
-    return observed["deployment"].get("url") or "deployment %s" % observed["deployment"].get("id")
-
-
-def issue_body(repo, tag, build, observed):
-    if observed is None:
-        seen = "no deployment of environment `%s` has been recorded as success yet." % ENVIRONMENT
-    else:
-        seen = '%sbuild **%s** (%s), recorded as success on %s by deployment %s (%s): "%s".' % (
-            "a development " if observed.get("dev") else "",
-            observed["build"],
-            observed["tag"],
-            observed["status"].get("created_at"),
-            observed["deployment"].get("id"),
-            observed_url(observed),
-            observed["status"].get("description") or "",
-        )
-    prerelease = ""
-    if is_prerelease(tag):
-        prerelease = (
-            "%s is a prerelease, a build for testing (docs/prerelease-design.md); going back to a stable release "
-            "is another pull request that changes `deploy/house.yaml`.\n" % tag
-        )
-    return (
-        "**Desired** (`deploy/house.yaml` on `main`): release **%s**, build **%d**.\n"
-        "**Observed** (GitHub Deployments, environment `%s`): %s\n"
-        "%s"
-        "\n"
-        "Release: https://github.com/%s/releases/tag/%s\n"
-        "Environment: %s\n"
-        "\n"
-        "To deploy, on the VM:\n"
-        "\n"
-        "    python3 tools/deploy.py start            # verifies the release's packages and provenance, "
-        "records the deployment, writes build/release/%s/BRIEF.md\n"
-        "    # send the brief to the Windows Composer session (docs/composer-remote.md); it installs through Composer\n"
-        '    python3 tools/deploy.py done --devices N # or: python3 tools/deploy.py failed --note "..."\n'
-        "\n"
-        "The Composer click is the Windows session's: the controller has no install API and nothing here installs "
-        'anything by itself. A build that changes a driver\'s `<capabilities>` makes Composer ask "Restart Director?"; '
-        "answering Yes does not load it, and the owner must reboot the controller from System Manager afterwards.\n"
-        "\n"
-        "Opened by `tools/deploy.py drift --issue` (docs/cicd-gitops-design.md, section 7.1); it is closed by the tool "
-        "when a deployment records build %d.\n"
-        % (tag, build, ENVIRONMENT, seen, prerelease, repo, tag, environment_page(repo), tag, build)
-    )
-
-
-def reconcile(repo, house, observed, with_issue):
-    """Print desired and observed; with_issue keeps the one deploy issue in step. Exit code 0 or 3."""
-    tag, build = desired(house)
-    print("desired   %s build %d (deploy/house.yaml)" % (tag, build))
+def reconcile(repo, observed):
+    """Print the newest release and the observed install. Exit code 0 when the house runs that
+    release's build, 3 when it does not (or runs a development build, whatever its number: I-4)."""
+    tag = newest_release(repo, include_prerelease=True)
+    manifest = fetch_manifest(repo, tag)
+    build = manifest["build"] if manifest else None
+    print("release   %s%s" % (tag, " build %d" % build if build else " (no manifest.json)"))
     print("observed  %s" % describe_observed(observed))
-    # A development build is off the release whatever its number (I-4): `record --no-manifest`
-    # marks it, and only a release install (start and done, or record with the manifest) ends it.
-    drift = observed is None or observed["build"] != build or observed["tag"] != tag or observed.get("dev")
+    drift = (
+        observed is None
+        or observed["tag"] != tag
+        or (build is not None and observed["build"] != build)
+        or bool(observed.get("dev"))
+    )
     if drift:
         seen = "none" if observed is None else "%s (%s)" % (observed_build(observed), observed["tag"])
-        print("drift: desired build %d (%s), observed %s" % (build, tag, seen))
+        print("not current: newest release %s%s, observed %s" % (tag, " build %d" % build if build else "", seen))
     else:
-        print("in sync: build %d (%s)" % (build, tag))
-    if not with_issue:
-        return EXIT_DRIFT if drift else EXIT_OK
-    issues = open_deploy_issues(repo)
-    if drift:
-        title = issue_title(tag, build)
-        body = issue_body(repo, tag, build, observed)
-        if not issues:
-            print("opened deploy issue %s" % create_issue(repo, title, body))
-        else:
-            issue = issues[0]
-            if issue["title"].strip() == title:
-                print("deploy issue #%d is current: %s" % (issue["number"], issue.get("url", "")))
-            else:
-                edit_issue(repo, issue["number"], title, body)
-                comment_issue(
-                    repo,
-                    issue["number"],
-                    'desired state changed: now %s (build %d); this issue was "%s".' % (tag, build, issue["title"]),
-                )
-                print('updated deploy issue #%d to "%s"' % (issue["number"], title))
-            for extra in issues[1:]:
-                print(
-                    "warning: a second open deploy issue #%d is left alone (close it by hand)" % extra["number"],
-                    file=sys.stderr,
-                )
-        return EXIT_DRIFT
-    for issue in issues:
-        close_issue(
-            repo, issue["number"], "Build %d (%s) recorded as deployed: %s" % (build, tag, observed_url(observed))
-        )
-        print("closed deploy issue #%d" % issue["number"])
-    return EXIT_OK
+        print("current: %s%s" % (tag, " build %d" % build if build else ""))
+    return EXIT_DRIFT if drift else EXIT_OK
 
 
-def online_check(repo, house, strict):
-    """deploy/house.yaml's build against the release's manifest.json. A release without a manifest
-    is an error when strict (validate --online) and a warning otherwise (drift)."""
-    tag, build = desired(house)
+def online_check(repo, house):
+    """deploy/house.yaml's drivers against the newest release's manifest.json."""
+    tag = newest_release(repo, include_prerelease=True)
     manifest = fetch_manifest(repo, tag)
     if manifest is None:
-        message = "release %s carries no manifest.json, so its build cannot be checked against deploy/house.yaml" % tag
-        if strict:
-            raise DeployError(message + " (a release cut by the release workflow has one)")
-        print("warning: " + message, file=sys.stderr)
-        return None
-    if manifest["build"] != build:
-        raise DeployError(
-            "deploy/house.yaml says build %d, but the release %s carries build %d (manifest.json)"
-            % (build, tag, manifest["build"])
-        )
+        raise DeployError("release %s carries no manifest.json (a release cut by the release workflow has one)" % tag)
     check_drivers(house, manifest, tag)
-    return manifest
+    return tag, manifest
 
 
 # ---------------------------------------------------------------------------
@@ -1030,8 +890,8 @@ def render_brief(repo, tag, build, commit, house, deployment, hashes, attestatio
         add("")
         add(
             "%s is a prerelease: a build for testing, marked Pre-release on GitHub and never Latest "
-            "(docs/prerelease-design.md). Going back to a stable release is another pull request that changes "
-            "deploy/house.yaml, then the same install with that release's files." % tag
+            "(docs/prerelease-design.md). Going back to a stable release is the same install with that "
+            "release's files (`deploy.py start`)." % tag
         )
     add("")
     add("The owner's standing approval covers this install: act without asking again.")
@@ -1182,7 +1042,7 @@ def note_deployment(record, **fields):
     write_json(path, data)
 
 
-def resolve_deployment(args, house, deployments):
+def resolve_deployment(args, deployments):
     """The deployment `done` or `failed` is about: --deployment ID from GitHub, otherwise the
     deployment.json `start` wrote for the tag."""
     if args.deployment:
@@ -1199,7 +1059,7 @@ def resolve_deployment(args, house, deployments):
             "tag": payload.get("tag") or deployment.get("ref"),
             "build": build,
         }
-    tag = args.tag or house["release"]
+    tag = args.tag or newest_release(deployments.repo, include_prerelease=True)
     path = os.path.join(release_dir(tag), "deployment.json")
     if not os.path.isfile(path):
         raise DeployError(
@@ -1229,37 +1089,28 @@ def parse_time(text):
 
 def cmd_validate(args):
     house = load_house(args.file)
-    tag, build = desired(house)
     print(
-        "%s: valid (%s build %d; stream_timeout_s %s, stream_watchdog_s %s, debug_mode %s)"
-        % (
-            display_path(args.file),
-            tag,
-            build,
-            house["stream_timeout_s"],
-            house["stream_watchdog_s"],
-            house["debug_mode"],
-        )
+        "%s: valid (stream_timeout_s %s, stream_watchdog_s %s, debug_mode %s)"
+        % (display_path(args.file), house["stream_timeout_s"], house["stream_watchdog_s"], house["debug_mode"])
     )
     if args.online:
         repo = resolve_repo(args.repo)
-        manifest = online_check(repo, house, strict=True)
+        tag, manifest = online_check(repo, house)
         print(
-            "release %s: manifest.json build %d matches (commit %s), and its packages are the drivers: %s"
-            % (tag, manifest["build"], manifest["commit"], ", ".join(manifest_packages(manifest)))
+            "release %s: manifest.json build %d, and its packages are the drivers: %s"
+            % (tag, manifest["build"], ", ".join(manifest_packages(manifest)))
         )
     return EXIT_OK
 
 
 def cmd_start(args):
     house = load_house(args.file)
-    tag = args.tag or house["release"]
-    if not is_tag(tag):
-        raise DeployError("--tag must look like %s, not %r" % (TAG_SHAPE, tag))
-    build = int(house["build"])
+    if args.tag is not None and not is_tag(args.tag):
+        raise DeployError("--tag must look like %s, not %r" % (TAG_SHAPE, args.tag))
     if args.note:
         refuse_private(args.note, "--note")
     repo = resolve_repo(args.repo)
+    tag = args.tag or newest_release(repo, include_prerelease=False)
     deployments = Deployments(repo)
 
     active = deployments.active()
@@ -1282,9 +1133,10 @@ def cmd_start(args):
         if "manifest.json" in missing:
             hint = " (a release built before the release workflow wrote manifest.json; re-cut it from main)"
         raise DeployError("the release %s lacks %s%s" % (tag, ", ".join(missing), hint))
-    # The packages are the ones the manifest names (docs/prerelease-design.md, section 2), and the
-    # desired state must name the same drivers before anything else is downloaded.
+    # The packages are the ones the manifest names (docs/prerelease-design.md, section 2), and
+    # deploy/house.yaml must name the same drivers before anything else is downloaded.
     manifest = read_manifest(os.path.join(directory, "manifest.json"))
+    build = manifest["build"]
     packages = manifest_packages(manifest)
     check_drivers(house, manifest, tag)
     missing = download_assets(repo, tag, packages, directory)
@@ -1294,7 +1146,7 @@ def cmd_start(args):
 
     hashes = verify_packages(directory, manifest)
     commit = tag_commit(repo, tag)
-    check_manifest(manifest, tag, build, commit)
+    check_manifest(manifest, tag, commit)
     print("verified build %d, commit %s: every sha256 matches SHA256SUMS.txt and manifest.json" % (build, commit))
     check_on_main(repo, commit)
     print("commit %s is on main" % commit)
@@ -1361,12 +1213,12 @@ def cmd_start(args):
 
 
 def cmd_done(args):
-    house = load_house(args.file)
+    load_house(args.file)
     if args.note:
         refuse_private(args.note, "--note")
     repo = resolve_repo(args.repo)
     deployments = Deployments(repo)
-    record = resolve_deployment(args, house, deployments)
+    record = resolve_deployment(args, deployments)
     tag, build = record["tag"], int(record["build"])
 
     manifest = fetch_manifest(repo, tag)
@@ -1397,26 +1249,19 @@ def cmd_done(args):
     deployments.set_status(record["id"], "success", description)
     print("deployment %s: success (%s)" % (record["id"], clip(description)))
     note_deployment(record, finished=now_iso(), result="success", devices=args.devices)
-    return reconcile(repo, house, deployments.observed(), with_issue=True)
+    reconcile(repo, deployments.observed())
+    return EXIT_OK
 
 
 def cmd_failed(args):
-    house = load_house(args.file)
+    load_house(args.file)
     refuse_private(args.note, "--note")
     repo = resolve_repo(args.repo)
     deployments = Deployments(repo)
-    record = resolve_deployment(args, house, deployments)
+    record = resolve_deployment(args, deployments)
     deployments.set_status(record["id"], "failure", args.note)
     print("deployment %s: failure (%s)" % (record["id"], clip(args.note)))
     note_deployment(record, finished=now_iso(), result="failure", failure_note=args.note)
-    for issue in open_deploy_issues(repo):
-        comment_issue(
-            repo,
-            issue["number"],
-            "Install of build %s (%s) failed (deployment %s): %s"
-            % (record["build"], record["tag"], record["id"], args.note),
-        )
-        print("commented on deploy issue #%d (it stays open)" % issue["number"])
     return EXIT_OK
 
 
@@ -1425,7 +1270,7 @@ RECORD_BUILD_RE = re.compile(r"([1-9][0-9]*)(-dev)?")
 
 
 def cmd_record(args):
-    house = load_house(args.file)
+    load_house(args.file)
     if not is_tag(args.tag):
         raise DeployError("--tag must look like %s, not %r" % (TAG_SHAPE, args.tag))
     match = RECORD_BUILD_RE.fullmatch(args.build)
@@ -1447,7 +1292,7 @@ def cmd_record(args):
     if dev:
         # Nothing of the release is copied: its hashes would make a dev build look like it (I-4).
         print(
-            "recording build %d as a development build (not the packages of %s): status and drift report the house "
+            "recording build %d as a development build (not the packages of %s): status reports the house "
             "off the release until a release is installed" % (build, args.tag),
             file=sys.stderr,
         )
@@ -1477,20 +1322,13 @@ def cmd_record(args):
         deployment["id"], "success", "Recorded: %s installed %s; %s" % (kind, installed_at, args.note)
     )
     print("deployment %s: success (recorded; installed %s)" % (deployment["id"], installed_at))
-    return reconcile(repo, house, deployments.observed(), with_issue=True)
+    return reconcile(repo, deployments.observed())
 
 
 def cmd_status(args):
-    house = load_house(args.file)
+    load_house(args.file)
     repo = resolve_repo(args.repo)
-    return reconcile(repo, house, Deployments(repo).observed(), with_issue=False)
-
-
-def cmd_drift(args):
-    house = load_house(args.file)
-    repo = resolve_repo(args.repo)
-    online_check(repo, house, strict=False)
-    return reconcile(repo, house, Deployments(repo).observed(), with_issue=args.issue)
+    return reconcile(repo, Deployments(repo).observed())
 
 
 # ---------------------------------------------------------------------------
@@ -1500,13 +1338,13 @@ def parse_args(argv):
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--repo", metavar="OWNER/NAME", help="the repository (default: the one gh resolves here)")
     common.add_argument(
-        "--file", default=HOUSE_FILE, metavar="PATH", help="the desired-state file (default deploy/house.yaml)"
+        "--file", default=HOUSE_FILE, metavar="PATH", help="the settings file (default deploy/house.yaml)"
     )
 
     parser = argparse.ArgumentParser(
         prog="deploy.py",
-        description="Deploy, record and reconcile the house installation (docs/cicd-gitops-design.md, section 7).",
-        epilog="Exit codes: 0 success or in sync, 1 error, 3 drift (status, drift, done, record).",
+        description="Deploy and record the house installation (docs/cicd-gitops-design.md, section 7).",
+        epilog="Exit codes: 0 success or current, 1 error, 3 not on the newest release (status, record).",
     )
     sub = parser.add_subparsers(dest="command", metavar="command")
     sub.required = True
@@ -1514,7 +1352,11 @@ def parse_args(argv):
     p = sub.add_parser(
         "validate", parents=[common], help="check deploy/house.yaml (schema and values; --online: the release too)"
     )
-    p.add_argument("--online", action="store_true", help="also fetch the release's manifest.json and compare its build")
+    p.add_argument(
+        "--online",
+        action="store_true",
+        help="also fetch the newest release's manifest.json and compare its packages with drivers",
+    )
     p.set_defaults(func=cmd_validate)
 
     p = sub.add_parser(
@@ -1522,26 +1364,26 @@ def parse_args(argv):
         parents=[common],
         help="verify the release's assets and provenance, create the deployment, write the brief",
     )
-    p.add_argument("--tag", help="the release tag (default: release from deploy/house.yaml)")
+    p.add_argument("--tag", help="the release tag (default: the newest release)")
     p.add_argument("--supersede", action="store_true", help="mark a deployment still in progress inactive and go on")
     p.add_argument("--note", help="quoted in the brief and kept in the deployment's payload")
     p.set_defaults(func=cmd_start)
 
-    p = sub.add_parser("done", parents=[common], help="record success and close the deploy issue")
+    p = sub.add_parser("done", parents=[common], help="record success")
     p.add_argument("--devices", type=int, help="how many devices showed the new Driver Version")
     p.add_argument("--note", help="appended to the status description")
     p.add_argument(
         "--deployment", type=int, metavar="ID", help="the deployment (default: build/release/<tag>/deployment.json)"
     )
-    p.add_argument("--tag", help="whose deployment.json to read (default: release from deploy/house.yaml)")
+    p.add_argument("--tag", help="whose deployment.json to read (default: the newest release, a prerelease too)")
     p.set_defaults(func=cmd_done)
 
-    p = sub.add_parser("failed", parents=[common], help="record failure; the deploy issue stays open with the note")
+    p = sub.add_parser("failed", parents=[common], help="record failure with the note")
     p.add_argument("--note", required=True, help="what the Windows session saw and which build the house still runs")
     p.add_argument(
         "--deployment", type=int, metavar="ID", help="the deployment (default: build/release/<tag>/deployment.json)"
     )
-    p.add_argument("--tag", help="whose deployment.json to read (default: release from deploy/house.yaml)")
+    p.add_argument("--tag", help="whose deployment.json to read (default: the newest release, a prerelease too)")
     p.set_defaults(func=cmd_failed)
 
     p = sub.add_parser(
@@ -1563,14 +1405,10 @@ def parse_args(argv):
     p.add_argument("--commit", help="the commit the build was made from (default: the manifest's, or none)")
     p.set_defaults(func=cmd_record)
 
-    p = sub.add_parser("status", parents=[common], help="desired versus observed; exit 3 on drift")
-    p.set_defaults(func=cmd_status)
-
     p = sub.add_parser(
-        "drift", parents=[common], help="status with the online check; --issue keeps the deploy issue in step"
+        "status", parents=[common], help="newest release versus observed; exit 3 when the house is not on it"
     )
-    p.add_argument("--issue", action="store_true", help="open, update or close the one issue labelled deploy")
-    p.set_defaults(func=cmd_drift)
+    p.set_defaults(func=cmd_status)
 
     return parser.parse_args(argv)
 

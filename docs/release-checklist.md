@@ -249,7 +249,7 @@ Once per new controller OS version, before a build is called good on it:
    check FAILED: public CAs are trusted too; see Lua output` stops the
    release: open an issue, since keyed requests would accept any publicly
    trusted certificate at the bridge's address. Note the OS version and the
-   result in the issue and in `docs/status.md`, then install the release
+   result in the issue, then install the release
    files again (section 2). After the upgrade, a
    `Status` of `TLS check inconclusive (…): nothing is sent; checking again
    in 30 s` means the new Director version is not proven yet: the driver
@@ -258,8 +258,7 @@ Once per new controller OS version, before a build is called good on it:
    conclusive answer.
 
 A build passes when every line reads as expected; anything else becomes an
-issue naming the build number (`docs/status.md` "Open" points at it), and
-the release waits.
+issue naming the build number, and the release waits.
 
 ## Naming
 
@@ -285,15 +284,14 @@ the release waits.
 - **Build numbers.** The driver files carry the build number, the commit
   count, as `Driver Version` (Control4 needs an integer there); it is named
   in the release's `manifest.json`, in the release notes (step 4 below)
-  and in `deploy/house.yaml` (`build:`). The README names no build and
-  links to the Releases and Environments pages, and `docs/status.md` names
-  the build it describes.
+  and in the `Driver Version` the devices show. The README names no build
+  and links to the Releases and Environments pages.
 
 **How a release is cut** (`.github/workflows/release.yml`; contract
 `docs/cicd-gitops-design.md` §5):
 
 1. Merge the code into `main`. Nothing is edited for the release itself.
-2. Start the Release workflow: on the repository's Actions page, **Release ▸
+2. Start the Release workflow (`tools/ship.sh X.Y` does this, then verifies the release for the house): on the repository's Actions page, **Release ▸
    Run workflow**, enter the version (`1.0`, `1.1`, ...). The workflow builds
    `main`'s head and, once the packages are built and attested, tags it
    `v<version>` itself, force-moving an existing tag, in the same run (a run
@@ -306,7 +304,8 @@ the release waits.
    security review 2026-11-13, I-3); its publish job, which runs no
    third-party code, checks what the build job handed over, signs the
    provenance and attaches to the release of the tag, creating it when
-   missing, with the title and notes written from `CHANGELOG.md` (step 4):
+   missing, with the title and notes written from `CHANGELOG.md` (step 4), and opens the
+   release's Announcements discussion from those notes:
    `hue_bridge.c4z`, `hue_light.c4z`, `hue_motion.c4z`, `hue_scene.c4z`
    (the packages `build/manifest.json` names), `SHA256SUMS.txt`,
    `manifest.json` (contract §5.2: tag, version, build, commit, build time,
@@ -323,7 +322,7 @@ the release waits.
    anything is published). Check the release page: eight assets
    (four since 1.1 added `hue_motion.c4z`),
    the title `<version> "<codename>"`, the notes' first heading with this
-   build and the blurb as their first paragraph. After the release, the desired-state PR also runs
+   build and the blurb as their first paragraph. After the release, a pull request runs
    `python3 tools/changelog.py stamp --version X.Y --build N --date
    YYYY-MM-DD`, so `CHANGELOG.md` names the build that was published, and
    each driver's Documentation tab ends with the same list.
@@ -334,24 +333,24 @@ the release waits.
 ## Deploy to the house
 
 The house installation is run from the repository (contract
-`docs/cicd-gitops-design.md` §6 and §7): `deploy/house.yaml` is the desired
-state, a GitHub Deployment on the environment `house` is the observed state,
-and the Composer click stays with the Windows session and is never
-automatic, since the controller has no install API. After the release exists:
+`docs/cicd-gitops-design.md` §6 and §7): the newest GitHub release is what
+the house should run, a GitHub Deployment on the environment `house` is the
+observed state, and `deploy/house.yaml` keeps only the drivers a release must
+carry and the bridge settings the Windows session reads back. The Composer
+click stays with the Windows session and is never automatic, since the
+controller has no install API. There is no desired-state pull request and no
+drift issue: the release's own Announcements discussion is its announcement.
 
-1. **Say what the house should run.** A pull request edits
-   `deploy/house.yaml`: `build:` to the release's build number (from its
-   `manifest.json`) and `release:` when the version changed. CI's `house`
-   check validates the file offline (`python3 tools/deploy.py validate`;
-   `validate --online` also compares `build:` with the release's
-   `manifest.json`); merge the pull request.
-2. **The drift issue appears.** On the merge the drift workflow
-   (`.github/workflows/drift.yml`) compares the file with the newest
-   successful deployment and opens one issue labelled `deploy`, `Deploy
-   vX.Y (build N) to the house`, or updates the one already open; it never
-   opens a second. Add it to the project board by hand (`gh project
-   item-add 1 --owner corytron --url <issue url>`); the workflow's token
-   cannot.
+1. **Cut and verify in one command.** `tools/ship.sh X.Y` (or `X.Y-beta.N`;
+   `--note TEXT` for the brief) starts the Release workflow, waits for that
+   run, then runs `deploy.py start --tag vX.Y`, and prints where `BRIEF.md`
+   is. CI's `house` check validates the settings file offline
+   (`python3 tools/deploy.py validate`; `validate --online` also compares its
+   `drivers:` with the newest release's `manifest.json`). Step 3 is what
+   `start` does.
+2. **Add a driver to `deploy/house.yaml`** only when a release ships a driver
+   it does not list (`start` refuses until the file names exactly the
+   release's packages): an ordinary pull request.
 3. **Prepare and record the intent.** On the VM, `python3 tools/deploy.py
    start`, with `--note "changes <capabilities>: the owner reboots the
    controller from System Manager after the install"` when the build changes
@@ -359,8 +358,8 @@ automatic, since the controller has no install API. After the release exists:
    deployment is still in progress. It downloads `manifest.json`,
    `SHA256SUMS.txt` and the four packages from the release into
    `build/release/<tag>/`, verifies every sha256 against both files; that
-   the manifest names this tag, says `dev: false`, and carries the file's
-   build and the tag's commit; that the tag's commit is on `main` (GitHub's
+   the manifest names this tag, says `dev: false`, and carries the tag's
+   commit; that the tag's commit is on `main` (GitHub's
    compare of the commit with `main`); and that each package's provenance
    attestation verifies with `gh attestation verify <file> --repo
    corytron/c4-hue-driver --signer-workflow
@@ -372,16 +371,15 @@ automatic, since the controller has no install API. After the release exists:
    names `refs/heads/main` and the manifest's commit). It then creates the
    Deployment with status `in_progress`, and writes
    `build/release/<tag>/BRIEF.md` (which names the signer and the gh that
-   checked it) and `deployment.json`. A build the release does not carry, a
-   manifest whose `tag` is not this tag or whose `dev` is not `false`, a
+   checked it) and `deployment.json`. A manifest whose `tag` is not this tag or whose `dev` is not `false`, a
    commit off `main`, a package without an attestation or whose attestation
    fails, and a deployment of `house` still in progress (without
    `--supersede`) are refused; `--no-attestation` is gone (I-9). The check
    needs gh 2.102.0 or newer (2.51.0 to 2.101.0 match only the start of the
    workflow path, GHSA-wjmr-j3rp-mh2g; Ubuntu's own gh 2.46 has no `gh
    attestation`), and `start` refuses an older one; since 2026-10-25 the VM
-   has GitHub's own apt package, gh 2.103.2. `--tag` names another release
-   than `deploy/house.yaml`'s.
+   has GitHub's own apt package, gh 2.103.2. Without `--tag` it takes the newest
+   release, never a prerelease; `tools/ship.sh` always passes the tag.
 4. **Send the brief.** `BRIEF.md` goes to the Windows Composer session as it
    is (`docs/composer-remote.md`): the four GitHub download URLs, each
    file's sha256, the PowerShell that fetches them into
@@ -405,18 +403,17 @@ automatic, since the controller has no install API. After the release exists:
 6. **Record the result.** `python3 tools/deploy.py done --devices <count>`
    (with `--note` for anything worth keeping) re-reads the release's
    manifest, refuses when its assets changed since `start`, sets the
-   deployment to `success` and closes the deploy issue with a comment
-   naming the deployment; `python3 tools/deploy.py failed --note "<what the
+   deployment to `success`; `python3 tools/deploy.py failed --note "<what the
    session saw; which build the house still runs>"` sets it to `failure`
-   and adds the note to the deploy issue, which stays open. Both read
+   with the note. Both read
    `build/release/<tag>/deployment.json`; `--deployment ID` names the
    deployment instead.
-7. **Check.** `python3 tools/deploy.py status` exits 0 when desired and
-   observed agree (3 on drift, 1 on an error), and the `house` environment
+7. **Check.** `python3 tools/deploy.py status` exits 0 when the observed
+   install is the newest release's build (3 when not, 1 on an error), and the `house` environment
    on the
    [Environments page](https://github.com/corytron/c4-hue-driver/deployments/house)
-   lists every install, newest first. `docs/status.md` and the README point
-   there rather than naming the build.
+   lists every install, newest first; the README points there rather than
+   naming the build.
 
 An install made any other way is recorded after the fact with `python3
 tools/deploy.py record --tag vX.Y --build N --at <ISO 8601 time with
@@ -428,8 +425,8 @@ feature-branch build for a hardware test; served by
 `tools/serve_install.py`) takes `--no-manifest`, or `--build N-dev` as its
 devices show it, and `--commit <sha>` names its commit: it is recorded as a
 development build with no package hash, whatever its build number, and
-`status` and the drift issue show the house off its desired state until a
-release is installed again (`CLAUDE.md`, Deploy; security review
+`status` shows the house off the newest release until a release is
+installed again (`CLAUDE.md`, Deploy; security review
 2026-11-13, I-4).
 
 ## Prerelease
@@ -466,12 +463,12 @@ only. What differs:
    the "Beta feedback" issue form (label `beta-feedback`); feedback that
    arrives another way is filed with the same form, with "Reported another way"
    filled in. A fix is an ordinary pull request, then the next beta number.
-5. **The house**, when it runs the prerelease too: a desired-state pull request
-   sets `deploy/house.yaml` to it (`release: v1.1-beta.1`, its build, and
-   `drivers:` exactly the packages of its `manifest.json`), then "Deploy to the
-   house" above runs as for a release: the drift issue reads `Deploy
-   v1.1-beta.1 (build N) to the house`, and the brief says it is a
-   prerelease. Going back to the release is another desired-state pull request.
+5. **The house**, when it runs the prerelease too: `tools/ship.sh
+   1.1-beta.1` cuts it and runs `deploy.py start --tag v1.1-beta.1` ("Deploy
+   to the house" above), and the brief says it is a prerelease
+   (`deploy/house.yaml`'s `drivers:` must be exactly the packages of its
+   `manifest.json`). Going back to the release is `deploy.py start --tag
+   vX.Y` for that release.
 6. **The release.** When testing is done, cut `X.Y` itself ("How a release is
-   cut"): its notes carry the same `Unreleased` entry, and its desired-state
-   pull request stamps `CHANGELOG.md`.
+   cut"): its notes carry the same `Unreleased` entry, and a pull request after it
+   stamps `CHANGELOG.md`.

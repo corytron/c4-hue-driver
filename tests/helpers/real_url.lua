@@ -22,6 +22,12 @@
 --     opts.time_scale   real seconds per fake second (default 1): curl's
 --                       timeouts are the transfer's options times this, and a
 --                       real duration is divided by it on the fake clock.
+--     opts.hop_ms       fake milliseconds one answered hop takes, whatever
+--                       the real time was (default: the real time divided
+--                       by time_scale). A harness whose fake clock moves
+--                       only by its own steps sets it, so a loaded machine's
+--                       slow curl cannot stretch the driver's clock (#633).
+--                       A timeout is still delivered at its option's time.
 --     opts.curl         the curl command (default "curl")
 --     opts.trace        function(line), every exchange in one line (never a
 --                       header: the token is not in it)
@@ -221,6 +227,7 @@ function real_url.new(opts)
 		routes = {},
 		names = {},           -- target -> the certificate subject last learnt there
 		time_scale = tonumber(opts.time_scale) or 1,
+		hop_ms = tonumber(opts.hop_ms),
 		curl = opts.curl or "curl",
 		trace = opts.trace,
 		c4 = opts.c4,
@@ -476,7 +483,8 @@ local function schedule(c4, ms, fn)
 end
 
 -- The hop's duration on the fake clock: a timeout at its option's time, else
--- the real time scaled, at least 1 ms and at most the transfer's timeout.
+-- the real time scaled (or opts.hop_ms, #633), at least 1 ms and at most the
+-- transfer's timeout.
 function T:fake_ms(hop, options)
 	local timeout = (tonumber(options.timeout) or 300) * 1000
 	if hop.exit == 28 then
@@ -486,7 +494,7 @@ function T:fake_ms(hop, options)
 		end
 		return timeout
 	end
-	return math.max(1, math.min(timeout, hop.ms / self.time_scale))
+	return math.max(1, math.min(timeout, self.hop_ms or hop.ms / self.time_scale))
 end
 
 -- Call a callback that may start a transfer (curl 2 inside it, see header).
