@@ -732,7 +732,7 @@ describe("bridge.commands", function()
 			q = group_queue()
 			drain_with_drag(q, "g")
 			q:set("g", { dim = "down", rate = 2500 })
-			assert.same({ commands.DEBOUNCE_MS }, timer_delays(), "the token wait gave way to the debounce")
+			assert.same({ 1 }, timer_delays(), "the token wait gave way to an urgent flush (#641)")
 			c4.fire_timers()
 			assert.equal(4, #sends)
 			assert.same({ dimming_delta = { action = "down", brightness_delta = 100 }, dynamics = { duration = 2500 } },
@@ -1015,7 +1015,7 @@ describe("bridge.commands", function()
 				it("lets an urgent set on a state waiting for a token send it at once (D12)", function()
 					drain()
 					q:set("drag", { on = true, brightness = 100, rate = 3000, urgent = true })
-					assert.same({ commands.DEBOUNCE_MS }, timer_delays(), "the token wait gave way to the debounce")
+					assert.same({ 1 }, timer_delays(), "the token wait gave way to an urgent flush (#641)")
 					c4.fire_timers()
 					assert.equal(q.burst + 1, #sends)
 					assert.same({ on = { on = true }, dimming = { brightness = 100 }, dynamics = { duration = 3000 } },
@@ -1381,6 +1381,8 @@ describe("bridge.commands", function()
 				end
 				local t0 = c4.now_ms
 				hold(function() return { dim = "up", rate = 5000 } end)
+				-- #641: the ten urgent starts leave after 1 ms, the paced ones
+				-- after the debounce.
 				c4.advance(commands.DEBOUNCE_MS)
 				assert.equal(20, #sends, "ten urgent starts and ten on the bucket's tokens")
 				assert.equal(0, q.tokens)
@@ -1390,7 +1392,7 @@ describe("bridge.commands", function()
 					assert.equal("l" .. i, s.rid, "starts in arrival order")
 					assert.same({ dimming_delta = { action = "up", brightness_delta = 100 }, dynamics = { duration = 5000 } },
 						s.body, "no paced in the PUT")
-					local expected = t0 + commands.DEBOUNCE_MS + (i > 20 and 100 * (i - 20) or 0)
+					local expected = t0 + (i <= 10 and 1 or commands.DEBOUNCE_MS) + (i > 20 and 100 * (i - 20) or 0)
 					assert.equal(expected, s.at, "start of l" .. i)
 					at[s.rid] = s.at
 					s.done(OK)
@@ -1636,7 +1638,7 @@ describe("bridge.commands", function()
 						assert.same({ period }, timer_delays())
 						q:set("p", { on = true, brightness = 100, rate = 3000, urgent = true })
 						assert.is_nil(q:pending("p").paced)
-						assert.same({ commands.DEBOUNCE_MS }, timer_delays(), "the token wait gave way to the debounce")
+						assert.same({ 1 }, timer_delays(), "the token wait gave way to an urgent flush (#641)")
 						c4.fire_timers()
 						assert.equal(q.burst + 1, #sends)
 						assert.same({ on = { on = true }, dimming = { brightness = 100 }, dynamics = { duration = 3000 } },
@@ -1689,14 +1691,18 @@ describe("bridge.commands", function()
 					it("retries a failed paced state paced, unless a newer unpaced request came meanwhile", function()
 						-- Each rid's start goes out on its own debounce, and each
 						-- fails while the next request for it waits behind it.
+						-- An urgent state's timer is 1 ms (#641).
+						local function debounce_of(rid)
+							return commands.urgent(q:pending(rid)) and 1 or commands.DEBOUNCE_MS
+						end
 						local function fail_with(rid, start, newer)
 							q:set(rid, start)
-							c4.fire_timers_of(commands.DEBOUNCE_MS)
+							c4.fire_timers_of(debounce_of(rid))
 							local put = sends[#sends]
 							assert.equal(rid, put.rid)
 							if newer then
 								q:set(rid, newer)
-								c4.fire_timers_of(commands.DEBOUNCE_MS)
+								c4.fire_timers_of(debounce_of(rid))
 							end
 							put.done({ ok = false, code = 503, err = "HTTP 503" })
 							return q:pending(rid)

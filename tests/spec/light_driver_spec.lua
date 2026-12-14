@@ -132,13 +132,16 @@ local function dims(c4)
 	return out
 end
 
+-- A level stop's glide (src/hue_light/driver.lua STOP_GLIDE_MS, #641).
+local STOP_GLIDE = "150"
+
 -- Params of every ramp stop sent, in order. Since the house measurement
 -- (#421 §7, measured 2026-11-09) a stop is STOP_MODE "level": an urgent
--- HUE_SET of the estimate, on, over the STOP_GLIDE_MS glide of 1000 ms.
+-- HUE_SET of the estimate, on, over the STOP_GLIDE_MS glide of 150 ms (#641).
 local function stops(c4)
 	local out = {}
 	for _, m in ipairs(c4.sent) do
-		if m.command == "HUE_SET" and m.params.urgent == "true" and m.params.rate == "1000" then
+		if m.command == "HUE_SET" and m.params.urgent == "true" and m.params.rate == STOP_GLIDE then
 			out[#out + 1] = m.params
 		end
 	end
@@ -147,7 +150,7 @@ end
 
 -- The stop at `level` (a string) for `rid` (default "l1").
 local function stop_at(level, rid)
-	return { rid = rid or "l1", on = "true", brightness = level, rate = "1000", urgent = "true" }
+	return { rid = rid or "l1", on = "true", brightness = level, rate = STOP_GLIDE, urgent = "true" }
 end
 
 local function last_sent(c4)
@@ -1236,8 +1239,9 @@ describe("Hue Light driver", function()
 			c4.advance(LEVEL_REPORT_MS)
 			assert.same({ 40, 45 }, levels(c4))
 
-			-- A hold's release has no CHANGING of its own: the stop's report
-			-- settles it, also while Hue's levels of the dim wait in a window.
+			-- A hold's release has no CHANGING of its own: since #641 it reports
+			-- its estimate at once, and Hue's report of the stop corrects it at
+			-- the end of the window Hue's levels of the dim opened.
 			env, c4 = lit_light()
 			button(env, 0, "1")
 			c4.advance(400) -- the hold: HUE_DIM up, CHANGING toward 100
@@ -1247,9 +1251,9 @@ describe("Hue Light driver", function()
 			button(env, 0, "0") -- the release: HUE_DIM stop, a target the bridge's report settles
 			assert.equal("stop", dims(c4)[2].direction)
 			hue(env, { brightness = "52.3" })
-			assert.same({ 45, 52 }, levels(c4), "at once, inside the window")
+			assert.same({ 45, 46 }, levels(c4), "the release's estimate at once, inside the window")
 			c4.advance(5000)
-			assert.same({ 45, 52 }, levels(c4), "and never repeated")
+			assert.same({ 45, 46, 52 }, levels(c4), "Hue's correction at the window's end, never repeated")
 		end)
 
 		it("a resync or hello state is not throttled", function()
@@ -1305,9 +1309,9 @@ describe("Hue Light driver", function()
 			assert.same({ 55, 1 }, { changing[1].LIGHT_BRIGHTNESS_CURRENT, changing[1].LIGHT_BRIGHTNESS_TARGET })
 			c4.advance(500) -- 1200: past the window's end
 			assert.same({ 50 }, levels(c4), "no stale 55 while the tile animates the hold")
-			button(env, 1, "0")
-			hue(env, { brightness = "47.3" }) -- the stop's level
-			assert.same({ 50, 47 }, levels(c4))
+			button(env, 1, "0") -- the release's estimate at once (#641)
+			hue(env, { brightness = "47.3" }) -- the stop's level corrects it
+			assert.same({ 50, 45, 47 }, levels(c4))
 		end)
 
 		it("a load group's CHANGING closes the window too (#435)", function()
@@ -1321,9 +1325,9 @@ describe("Hue Light driver", function()
 			assert.same({ 55, 100 }, { changing[1].LIGHT_BRIGHTNESS_CURRENT, changing[1].LIGHT_BRIGHTNESS_TARGET })
 			c4.advance(1000) -- 1300: past the window's end
 			assert.same({ 50 }, levels(c4), "no stale 55 while the tile animates the group's hold")
-			env.ReceivedFromProxy(5001, "GROUP_STOP_RAMP", { GROUP_ID = "1234" })
-			hue(env, { brightness = "70" }) -- the stop's level
-			assert.same({ 50, 70 }, levels(c4))
+			env.ReceivedFromProxy(5001, "GROUP_STOP_RAMP", { GROUP_ID = "1234" }) -- its estimate at once (#641)
+			hue(env, { brightness = "70" }) -- the stop's level corrects it
+			assert.same({ 50, 80, 70 }, levels(c4))
 
 			env.ReceivedFromProxy(5001, "GROUP_SET_LEVEL", { GROUP_ID = "1234", LEVEL = "20" })
 			assert.equal(2, #notifies(c4, "LIGHT_BRIGHTNESS_CHANGING"), "a group level is a target as any other")
@@ -2176,12 +2180,12 @@ describe("Hue Light driver", function()
 			env.ReceivedFromProxy(5001, "BUTTON_ACTION", { BUTTON_ID = "0", ACTION = "0" })
 			assert.same({ { rid = "l1", direction = "stop", level = "60" } }, dims(c4))
 			assert.equal(0, #messages(c4, "HUE_SET"), "no absolute target for a hold any more")
-			assert.equal(2, #c4.active_timers(), "the brightness fallback and the click guard; no blend follows")
-			c4.fire_timers() -- no report from the bridge: the estimate is assumed
+			-- #641: the estimate is the level at once, as a tap stop's is.
 			assert.same({ { LIGHT_BRIGHTNESS_CURRENT = 60 } }, notifies(c4, "LIGHT_BRIGHTNESS_CHANGED"))
+			assert.equal(1, #c4.active_timers(), "the click guard; no fallback waits, no blend follows")
 		end)
 
-		it("a HUE_STATE after the stop settles it, and the estimate is never assumed", function()
+		it("a HUE_STATE after the stop corrects the release's estimate (#641)", function()
 			local env, c4 = lit_light()
 			env.ReceivedFromProxy(5001, "BUTTON_ACTION", { BUTTON_ID = "0", ACTION = "1" })
 			c4.fire_timers()
@@ -2598,12 +2602,12 @@ describe("Hue Light driver", function()
 				assert.same({ stop_at("100") }, stops(c4))
 			end)
 
-			it("stops with the estimate as a level over a 1000 ms glide, and stays idle through it (D9, §7)", function()
+			it("stops with the estimate as a level over a 150 ms glide, and stays idle through it (D9, §7, #641)", function()
 				local env, c4 = light(40)
 				tap(env, 0)
 				c4.advance(900)
 				press(env, 1)
-				assert.same({ rid = "l1", on = "true", brightness = "70", rate = "1000", urgent = "true" }, sets(c4)[2],
+				assert.same({ rid = "l1", on = "true", brightness = "70", rate = STOP_GLIDE, urgent = "true" }, sets(c4)[2],
 					"a glide, not a jump: Hue's fade runs a little behind the estimate")
 				assert.equal(0, #dims(c4), "no dimming_delta stop")
 				assert.same({ 70 }, levels(c4))

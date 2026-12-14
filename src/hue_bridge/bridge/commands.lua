@@ -447,7 +447,11 @@ function commands:set(rid, fields)
 	if light.timer_kind == "retry" or (light.timer_kind == "wait" and not commands.urgent(light.pending)) then
 		return
 	end
-	self:arm(rid, light, commands.DEBOUNCE_MS, "debounce")
+	-- #641: an urgent state (a keypad hold's or tap's start or stop) waits no
+	-- debounce: the keypad GPU sim found the 80 ms to be half of a press's
+	-- lag and of a stop's overshoot (docs/keypad-latency-design.md §8). The
+	-- shortest timer (1 ms) still merges what arrives in the same moment.
+	self:arm(rid, light, commands.urgent(light.pending) and 0 or commands.DEBOUNCE_MS, "debounce")
 end
 
 -- Token bucket (self.rate tokens per second, self.burst at most): credit

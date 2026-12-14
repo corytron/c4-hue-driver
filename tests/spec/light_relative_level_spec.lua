@@ -446,11 +446,11 @@ describe("Hue Light: Raise Level By and Restore Saved Level (#297)", function()
 		end
 
 		-- Params of every ramp stop: an urgent HUE_SET of the estimate over the
-		-- 1000 ms glide (STOP_MODE "level", #421 §7, measured 2026-11-09).
+		-- 150 ms glide (STOP_MODE "level", #421 §7; STOP_GLIDE_MS since #641).
 		local function stops(c4)
 			local out = {}
 			for _, p in ipairs(sets(c4)) do
-				if p.urgent == "true" and p.rate == "1000" then out[#out + 1] = p end
+				if p.urgent == "true" and p.rate == "150" then out[#out + 1] = p end
 			end
 			return out
 		end
@@ -493,7 +493,7 @@ describe("Hue Light: Raise Level By and Restore Saved Level (#297)", function()
 			raise(env, "30", "2000")
 			c4.advance(1000)
 			tap(env, 0)
-			assert.same({ { rid = "l1", on = "true", brightness = "55", rate = "1000", urgent = "true" } }, stops(c4))
+			assert.same({ { rid = "l1", on = "true", brightness = "55", rate = "150", urgent = "true" } }, stops(c4))
 			restore(env, "1000")
 			assert.equal("Not restored: changed to 55 % since the raise; saved level forgotten", fake.last_action(env))
 			assert.equal(2, #sets(c4), "the raise and the stop")
@@ -510,7 +510,7 @@ describe("Hue Light: Raise Level By and Restore Saved Level (#297)", function()
 			assert.equal(2, #sets(c4))
 			c4.advance(1000)
 			tap(env, 1)
-			assert.same({ { rid = "l1", on = "true", brightness = "80", rate = "1000", urgent = "true" } }, stops(c4),
+			assert.same({ { rid = "l1", on = "true", brightness = "80", rate = "150", urgent = "true" } }, stops(c4),
 				"still running")
 		end)
 	end)

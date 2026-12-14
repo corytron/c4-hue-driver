@@ -1676,8 +1676,9 @@ describe("bridge.scenes", function()
 			return true
 		end
 
+		-- The queue's timers: an urgent state's 1 ms (#641), else the debounce.
 		local function debounce_ends()
-			return c4.fire_timers_of(commands.DEBOUNCE_MS)
+			return c4.fire_timers_of(1) + c4.fire_timers_of(commands.DEBOUNCE_MS)
 		end
 
 		before_each(function()

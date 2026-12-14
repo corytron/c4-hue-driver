@@ -44,6 +44,10 @@ Current (2026-11-09, #421 contract section 10): measured on the house, a
 light's stop writes its estimate with a 1 s glide, zone and room lights
 ramp and stop as one group, and Hue Scene devices get tap fades and tap
 stops too (time-based scenes keep instant taps).
+Current (2026-12-14, #641, [`keypad-latency-design.md`](keypad-latency-design.md)): the stop's glide
+is 150 ms; a hold's release takes its estimate as the level at once (Hue's
+report corrects it); keypad starts and stops skip the bridge queue's 80 ms
+debounce.
 Current (2026-11-09, #429, #427, #430, [the turn-on contract](turn-on-design.md)):
 a Hue Light's turn-ons, its taps included, follow Control4's brightness On
 Mode (Preset, the default, or Previous) and carry the colour its colour on

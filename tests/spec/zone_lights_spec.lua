@@ -1469,7 +1469,9 @@ describe("bridge.zone_lights", function()
 				local gh = group_hold.new({ group_set = group_set, log = log })
 				Z.ctx.group_set = group_set
 				Z.ctx.group_dim = function(rid, body, level) return gh:dim(rid, body, level) end
+				-- An urgent state's timer is 1 ms (#641), any other the debounce.
 				local function flush()
+					c4.fire_timers_of(1)
 					c4.fire_timers_of(commands.DEBOUNCE_MS)
 				end
 

@@ -70,6 +70,10 @@ How the work is done today; each is kept in step with the tools.
   can show, by section and release, each with a "Done" line. Section L is
   release 1.2's (#334), N the Hue automation audit (#280), O to R release
   1.5's, S release 1.6's scene tracking (#469).
+- [`keypad-latency-design.md`](keypad-latency-design.md) (current, #641): the GPU
+  Monte Carlo of keypad press-to-lamp delay and stop drift, and the three
+  fixes it chose (no debounce for keypad starts and stops, a 150 ms stop
+  glide, the hold release's estimate taken at once).
 - [`gpu-checks-design.md`](gpu-checks-design.md) (current, #627, #629): the
   checks that run on the development machine's GPU through the shared
   `gpu_toolkit` (Monte Carlo of the room session, the sync box write queue
