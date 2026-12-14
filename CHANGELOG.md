@@ -277,6 +277,14 @@ follows it.
   lights wait to come back, is respected (#613).
 
 ### Fixed
+- Keypad dimming on Hue lights and zone lights is tighter, closer to a
+  Control4 dimmer. A tap that stops a ramp now settles the lamps in about
+  0.15 s instead of letting them glide on for a second. Keypad starts and
+  stops reach the bridge about 80 ms sooner. A quick up-then-down on a
+  keypad now starts the second hold from where the first one stopped, not
+  from the level before it. These changes were measured with a GPU
+  simulation of 2 million keypad sequences, replayed against the drivers'
+  own code (#641).
 - Composer's driver search (Items ▸ Search) now tags all five Hue drivers
   as IP-controlled, as it does Control4's own IP drivers; the drivers named
   their control method in upper case, which Composer does not recognize

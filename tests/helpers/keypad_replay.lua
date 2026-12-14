@@ -110,7 +110,9 @@ local function light_source(knobs)
 	end
 	if knobs.stop_glide_ms ~= nil then
 		local glide = assert(tonumber(knobs.stop_glide_ms), "stop_glide_ms is a number")
-		src = substitute(src, "local STOP_GLIDE_MS = 1000", string.format("local STOP_GLIDE_MS = %s", tostring(glide)))
+		local line = src:match("local STOP_GLIDE_MS = %d+")
+		assert(line, "keypad_replay: the light driver no longer has its STOP_GLIDE_MS line")
+		src = substitute(src, line, string.format("local STOP_GLIDE_MS = %s", tostring(glide)))
 	end
 	return src
 end

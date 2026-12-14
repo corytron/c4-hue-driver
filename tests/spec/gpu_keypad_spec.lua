@@ -149,15 +149,16 @@ describe("keypad replay: the hand-worked cases", function()
 		assert.equal(1001, fast[2].t)
 		assert.same({ on = { on = true }, dimming = { brightness = 70 }, dynamics = { duration = 150 } },
 			decode(fast[2].body))
+		-- #641: an urgent stop skips the debounce, whatever DEBOUNCE_MS is.
 		local stop = variant({ debounce_ms = 80, stop_glide_ms = 1000, stop_mode = "stop" })
-		assert.equal(1080, stop[2].t)
+		assert.equal(1001, stop[2].t)
 		assert.same({ dimming_delta = { action = "stop" } }, decode(stop[2].body))
 	end)
 
 	it("leaves the knobs of one replay out of the next", function()
 		local again = replay(hand.cases[2]).puts
-		assert.equal(180, again[1].t)
-		assert.same({ on = { on = true }, dimming = { brightness = 70 }, dynamics = { duration = 1000 } },
+		assert.equal(101, again[1].t)
+		assert.same({ on = { on = true }, dimming = { brightness = 70 }, dynamics = { duration = 150 } },
 			decode(again[2].body))
 	end)
 end)

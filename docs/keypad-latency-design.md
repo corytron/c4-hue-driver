@@ -182,8 +182,31 @@ Variant knobs reach the Lua by patching the loaded source in the replay (`deboun
 
 ## 7. Control4 guidelines
 
-This sim changes no behaviour. The fix it leads to will name the guideline items it meets in this section: L-rows of `docs/c4-lighting-guidelines.md` for ramps, stops and holds, the light_v2 best practices on ramp and stop, and `docs/tap-stop-design.md` D5 and D9.
+The fix (§8) brings the keypad closer to what a Control4 dimmer does, and changes no guideline item's status:
+- **L12 (brightness stop), `docs/tap-stop-design.md` D5, D7:** a ramp still stops where it is, at the estimate. The glide that softens the stop is now 150 ms instead of 1 s (D9 as amended), so the lamps settle about when a dimmer would.
+- **Holds and the light_v2 best practices on ramps:** a hold still dims at the hold rate and stops at the release. The release's level is now known at once, as a dimmer's is, so the next press acts from where the lamps are.
+- **Departure:** none new. Zone holds still send one request per lamp through Director's one-at-a-time queue to the bridge. The last lamp of a large zone follows the first by up to a quarter second at p95; the options are in the issue.
 
-## 8. Results
+## 8. Results (2026-12-14, gpu-toolkit `results/keypadsim.md`)
 
-Filled in from `results/keypadsim.md` of gpu-toolkit once the runs are done.
+The setup: 2 million trials per variant, all on the same seeds. OLD is the code before #641, and V0 is the code after it. `--check` gives 6000/6000 equal to the real Lua, and the fixture's 300 cases are equal too.
+
+| p95 | OLD | V0 (#641) | V0 + 4 Director lanes |
+|---|---|---|---|
+| \|stop error\| | 17.5 % | 14.5 % | 10.0 % |
+| lamps still moving after a stop (%) | 13.3 % | 11.4 % | 6.6 % |
+| … for how long | 1183 ms | 608 ms | 292 ms |
+| lag to the first lamp (p50) | 267 ms (154) | 196 ms (80) | 168 ms (73) |
+| lag to the last lamp | 558 ms | 489 ms | 250 ms |
+| dead presses | 1.95 % | 0.75 % | 0.70 % |
+
+On a single light the p95 stop error is 4.1 % and the lamp stops moving within 278 ms.
+
+Each fix's share of the gain:
+- **No debounce for keypad starts and stops:** all of the lag gain, 93 % of the dead presses, 42 % of the stop error.
+- **The release's estimate taken at once:** 85 % of the stop error, including all of the stops more than 10 % off.
+- **The 150 ms glide:** 92 % of the motion after a stop.
+
+**What remains:**
+- **The p95 tail is the zones.** Each lamp's request waits its turn in Director's per-host queue. The p95 stop error is 16.0 % on a zone and 4.1 % on a single light. Spreading the requests over host aliases (V6) halves the tail, but it needs the owner's decision.
+- **One rare branch:** a hold down within the double-tap window of a tap to off. The light still believes the lamp is on while Hue has turned it off, so the hold moves nothing and the release writes "on". This rests on the model's assumption that Hue ignores a dim of a lamp that is off; it needs a house check before any code.

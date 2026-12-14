@@ -901,8 +901,13 @@ local STOP_MODE = "level"
 -- (rate 0) showed as a small jump down, and a 1000 ms glide looked smooth
 -- [verified: house, owner watching, #421 §7, measured 2026-11-09]. The
 -- glide is no ramp of the device's (no record, nothing to stop): the cache
--- and the proxy hold the estimate already.
-local STOP_GLIDE_MS = 1000
+-- and the proxy hold the estimate already. #641: 150 ms, not 1000. A
+-- 1000 ms glide kept the lamps visibly moving for a second after the stop
+-- (the owner's "additional dimming"); the keypad GPU sim puts the lamps'
+-- motion after a tap stop at p95 1183 ms with 1000 and 616 ms with 150,
+-- ending at the same level (docs/keypad-latency-design.md §8). 150 ms
+-- still softens the small step a rate-0 stop showed.
+local STOP_GLIDE_MS = 150
 
 -- Turn-on state (docs/turn-on-design.md) -------------------------------------
 
@@ -2289,11 +2294,16 @@ local function finish(h, group)
 		and syncing() then
 		return report_brightness()
 	end
-	arm("brightness", 0, function()
-		log.debug("dim stop unconfirmed after %d ms; assuming %d %%", FALLBACK_MS, level)
-		apply({ on = "true", brightness = tostring(level) })
-		report_brightness()
-	end)
+	-- #641: the release's estimate is the level at once, as a tap stop's is
+	-- (stop_ramp). Waiting for Hue's report (or FALLBACK_MS) left the old
+	-- level in the cache, so a hold or tap right after the release started
+	-- from where the lamps were before the hold: the keypad GPU sim's worst
+	-- stops and the stale start of a quick up-then-down. Hue's report, when
+	-- it comes, corrects it.
+	settle("brightness")
+	mem.preset = nil -- a hold's end is no preset
+	apply({ on = "true", brightness = tostring(level) })
+	report_brightness()
 	hold_color(level)
 end
 

@@ -375,7 +375,7 @@ describe("Hue Light driver in Control4 load groups (#435)", function()
 			c4.advance(1000)
 			c4.sent = {}
 			button(env, 1, "1") -- the light's own keypad, mid-ramp
-			assert.same({ { rid = "l1", on = "true", brightness = "70", rate = "1000", urgent = "true" } },
+			assert.same({ { rid = "l1", on = "true", brightness = "70", rate = "150", urgent = "true" } },
 				sent(c4, "HUE_SET"), "the estimate, with no group tag")
 			assert.same({ 70 }, levels(c4))
 			button(env, 1, "2")
@@ -389,7 +389,7 @@ describe("Hue Light driver in Control4 load groups (#435)", function()
 			c4.advance(1000)
 			c4.sent = {}
 			group(env, "GROUP_STOP_RAMP", GROUP)
-			assert.same({ { rid = "l1", on = "true", brightness = "70", rate = "1000", urgent = "true", group = GROUP } },
+			assert.same({ { rid = "l1", on = "true", brightness = "70", rate = "150", urgent = "true", group = GROUP } },
 				sent(c4, "HUE_SET"))
 			assert.same({ 70 }, levels(c4))
 		end)
@@ -544,12 +544,13 @@ describe("Hue Light driver in Control4 load groups (#435)", function()
 			assert.same({ { rid = "l1", direction = "stop", level = "65" } }, sent(c4, "HUE_DIM"))
 			button(env, 0, "2")
 			assert.same({}, sent(c4, "HUE_SET"), "the click is swallowed")
-			-- The group's own stop, later, finds nothing of its own and leaves
-			-- the light's stop to close its CHANGING with the bridge's word.
+			-- The group's own stop, later, finds nothing of its own; the light's
+			-- stop closed its CHANGING with the estimate already (#641), which
+			-- the group's stop reports once more as the level the light holds.
 			c4.calls = {}
 			group(env, "GROUP_STOP_RAMP", GROUP)
 			assert.same({ { rid = "l1", direction = "stop", level = "65" } }, sent(c4, "HUE_DIM"))
-			assert.same({}, levels(c4))
+			assert.same({ 65 }, levels(c4))
 			env.ExecuteCommand("HUE_STATE", { rid = "l1", brightness = "64.6" })
 			assert.same({ 65 }, levels(c4))
 		end)
