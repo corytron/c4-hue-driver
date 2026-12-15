@@ -285,6 +285,11 @@ follows it.
   from the level before it. These changes were measured with a GPU
   simulation of 2 million keypad sequences, replayed against the drivers'
   own code (#641).
+- A Hue light, zone or scene that was just added in Composer keeps the
+  driver's own tap speeds (Click Rate Up and Down 3 s, with Hold Rates
+  5 s) instead of taking Composer's stock 0.25 s / 0.75 s. That way every
+  Hue device ramps alike from the start. Rates you set yourself are kept
+  as before (#645).
 - Composer's driver search (Items ▸ Search) now tags all five Hue drivers
   as IP-controlled, as it does Control4's own IP drivers; the drivers named
   their control method in upper case, which Composer does not recognize

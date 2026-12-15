@@ -474,6 +474,12 @@ Decisions, in short (D numbers are the contract's):
   value, so the install brief has the Windows session read every Hue Light
   device's Click Rate Up and Down and set any that differ to 3000 ms; that
   also shows whether Composer accepts 3000 ms (#430).
+- **New devices (2026-12-15, #645).** A device Composer adds hears the
+  proxy's stock click rates (250 ms up, 750 ms down), which replaced the
+  defaults above: a zone light added on 2026-12-12 tapped at 0.25 / 0.75 s.
+  Within 60 s of late init (`device.FRESH_MS`), a click rate never stored
+  that arrives with exactly that stock value is answered with the driver's
+  own instead; any other value, or the same one later, is taken.
 
 The rule ("within the window": a press within 600 ms of the previous press
 on the same button; "ramping": a ramp of D6 runs; "at the preset": within

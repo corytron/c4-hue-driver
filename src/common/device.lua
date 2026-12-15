@@ -208,6 +208,12 @@ local SETTINGS = {
 		notify = "HOLD_RATE_DOWN", min = 0, max = RATE_MAX },
 }
 
+-- #645: the light proxy's own click rates on a device just added [verified:
+-- Composer GET_SETUP on the house, 2026-12-15; the same pair on every C4
+-- dimmer's load], and how long after late init they are not taken.
+local STOCK_RATES = { click_up = 250, click_down = 750 }
+device.FRESH_MS = 60000
+
 -- #430 D8: the proxy's default rates [verified: LV2 cmds
 -- _20.2-UPDATEBRIGHTNESSRATEDEFAULT.md, _20.5-UPDATECOLORRATEDEFAULT.md:
 -- RATE in ms, the rate used where a command names none], in the order they
@@ -1017,6 +1023,20 @@ function device.new(opts)
 		return value ~= nil and value >= s.min and value <= s.max
 	end
 
+	-- #645: a device Composer has just added hears the light proxy's stock
+	-- click rates (250 ms up, 750 ms down) from the proxy, which would replace
+	-- the driver's defaults: on the house a zone light added on 2026-12-12
+	-- showed 0.250 / 0.750 s and tapped twelve times faster than every other
+	-- Hue device [verified: Composer's GET_SETUP and the project backup,
+	-- 2026-12-15]. Within FRESH_MS of late init, a click rate never stored
+	-- that arrives with exactly the stock value is answered with the driver's
+	-- own instead; any other value, or the same one later, is taken.
+	local fresh_until = 0
+
+	local function stock_default(name, value)
+		return now_ms() < fresh_until and settings[name] == nil and STOCK_RATES[name] == value
+	end
+
 	-- At late init: the persisted values, each reported to the proxy. One out
 	-- of range reads as the default and is deleted, so it is warned about once
 	-- rather than at every start (Composer shows the default, so nobody has a
@@ -1039,6 +1059,7 @@ function device.new(opts)
 			report_setting(name)
 		end
 		load_rate_defaults()
+		fresh_until = now_ms() + device.FRESH_MS -- #645
 	end
 
 	-- The value `raw` names when it is a number in range, else nil once the
@@ -1063,6 +1084,11 @@ function device.new(opts)
 	-- than what was typed (#234).
 	local function save_setting(name, raw)
 		local value = checked(name, raw)
+		if value and stock_default(name, value) then
+			log.info("%s %s is Composer's stock value for a new device; kept %s (#645)", SETTINGS[name].key,
+				tostring(value), tostring(dev.setting(name)))
+			value = nil
+		end
 		if value then
 			settings[name] = value
 			C4:PersistSetValue(SETTINGS[name].key, value)

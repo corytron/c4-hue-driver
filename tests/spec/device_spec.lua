@@ -965,6 +965,33 @@ describe("common.device", function()
 				dev.setting("click_down"), dev.setting("hold_up"), dev.setting("hold_down") })
 		end)
 
+		it("#645: keeps its own click rates on a new device when the proxy sends its stock 250 / 750", function()
+			local dev, c4, _, dispatch = new_keypad({ settings = { "preset", "click_up", "click_down", "hold_up",
+				"hold_down" } })
+			dev.load_settings()
+			dispatch.received_from_proxy(5001, "SET_CLICK_RATE_UP", { RATE = "250" })
+			dispatch.received_from_proxy(5001, "SET_CLICK_RATE_DOWN", { RATE = "750" })
+			assert.same({ 3000, 3000 }, { dev.setting("click_up"), dev.setting("click_down") })
+			assert.is_nil(c4.persist.click_rate_up)
+			assert.same({ { 5001, "3000" }, { 5001, "3000" } }, proxied(c4, "CLICK_RATE_UP"), "load, then the value kept")
+			assert.same({ { 5001, "3000" }, { 5001, "3000" } }, proxied(c4, "CLICK_RATE_DOWN"))
+			-- Another value in the window is the owner's and is taken.
+			dispatch.received_from_proxy(5001, "SET_CLICK_RATE_UP", { RATE = "1000" })
+			assert.equal(1000, dev.setting("click_up"))
+			-- After the window the stock value is taken too.
+			c4.now_ms = c4.now_ms + 60000
+			dispatch.received_from_proxy(5001, "SET_CLICK_RATE_DOWN", { RATE = "750" })
+			assert.equal(750, dev.setting("click_down"))
+		end)
+
+		it("#645: a stored click rate is never second-guessed", function()
+			local dev, c4, _, dispatch = new_keypad({ settings = { "click_up", "click_down" } })
+			c4.persist.click_rate_up = 1500
+			dev.load_settings()
+			dispatch.received_from_proxy(5001, "SET_CLICK_RATE_UP", { RATE = "250" })
+			assert.equal(250, dev.setting("click_up"))
+		end)
+
 		it("takes the declared settings: defaults, persisted values, and the proxy's commands that set them", function()
 			local dev, c4, _, dispatch = new_keypad({ settings = { "preset", "click_up", "click_down", "hold_up",
 				"hold_down" } })
