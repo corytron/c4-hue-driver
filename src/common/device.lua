@@ -1312,6 +1312,7 @@ function device.new(opts)
 		local now = now_ms()
 		local prev = last_press[h.button]
 		last_press[h.button] = now
+		h.at = now
 		if prev and now >= prev and now - prev < DOUBLE_TAP_MS then
 			h.multi = true
 			log.debug("button %d %d ms after its last press: part of a double tap", h.button, now - prev)
@@ -1338,6 +1339,7 @@ function device.new(opts)
 			down[h.button].held = true -- #432 D4: its release notifies 0
 		end
 		local on = dev.is_on() == true
+		h.was_on = on
 		local up = h.button == BUTTON_TOP or (h.button ~= BUTTON_BOTTOM and not on)
 		if not up and not on then
 			return log.debug("hold: dimming down a %s that is off does nothing", noun)
@@ -1512,9 +1514,49 @@ function device.new(opts)
 		end
 	end
 
+	-- #649: on a Button Link the keypad judges the press itself: DO_CLICK
+	-- for a tap, DO_RELEASE after a hold [verified: KP Button Link bindings;
+	-- docs/tap-stop-research-c4.md §1]. The hold timer here only guesses, and
+	-- a tap's click can reach the driver after it fired (Zigbee and Director
+	-- delivery; seen on the house, 2026-12-19: an APD keypad's top tap left a
+	-- Hue scene at about 1 %, the hold from off). A DO_CLICK while that press
+	-- is held, with no DO_RELEASE before it, is the keypad's tap: the
+	-- provisional hold ends (dev.on_finish) and the tap runs (dev.on_click),
+	-- from the state the hold began in (a toggle that held up from off taps
+	-- as top). A multi or stopped press keeps the old way: its click would
+	-- have been swallowed, so its hold just ends. No guard is armed: the
+	-- keypad's click has come. dev.on_click gets the press as its second
+	-- argument, so a driver can tap from the state the hold began in.
+	local function late_tap(button)
+		local h = hold
+		return h and h.held and h.button == button and not h.multi and not h.stopped and h or nil
+	end
+
+	local function tap_after_hold(h)
+		local button = h.button
+		if down[button] then
+			down[button].held = false -- the proxy hears a click (2), not a hold's release
+		end
+		notify_release(button)
+		log.info("button %d: the keypad's click came %d ms after its press, past the hold time: a tap",
+			button, now_ms() - (h.at or now_ms()))
+		end_hold()
+		released = nil
+		dev.on_finish(h)
+		if h.at then
+			last_press[button] = h.at
+		end
+		count_tap(h)
+		dev.on_click((button ~= BUTTON_TOP and button ~= BUTTON_BOTTOM and h.was_on == false) and BUTTON_TOP or button, h)
+	end
+
 	dispatch.proxy["DO_CLICK"] = function(binding)
 		local button = link_button(binding, "DO_CLICK")
 		if button then
+			local h = late_tap(button)
+			if h then
+				return tap_after_hold(h)
+			end
 			notify_release(button)
 			dev.button_action(button, ACT_CLICK)
 		end

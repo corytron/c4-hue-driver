@@ -1991,7 +1991,7 @@ end
 -- request bucket (S-D6, D12). A time-based scene keeps its taps, at once
 -- (S-D5), and the double-tap window. A device that cannot be driven drops
 -- the tap with its reason, as it drops a target.
-function dev.on_click(button)
+function dev.on_click(button, late)
 	if stop_ramp("tap") then
 		return
 	end
@@ -2025,7 +2025,9 @@ function dev.on_click(button)
 		log.debug("tap: the scene is on at 100 %% already")
 		return report_brightness()
 	end
-	local own = effective_on() and level or 0
+	-- #649: a tap whose click came after the hold time began from off; the
+	-- hold's recall at 1 % is no level of its own, so it fades in as from off.
+	local own = (effective_on() and not (late and late.was_on == false)) and level or 0
 	turn_on(share(setting("click_up"), 100 - own), nil, true)
 end
 

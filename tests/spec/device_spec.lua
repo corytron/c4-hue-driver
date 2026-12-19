@@ -1466,7 +1466,7 @@ describe("common.device", function()
 				return out
 			end
 
-			it("a Button Link press notifies BUTTON_ACTION 1, its click 2, a hold's release 0", function()
+			it("a Button Link press notifies BUTTON_ACTION 1, its click 2 (a late one too, #649), a hold's release 0", function()
 				local k, _, c4, st = keypad()
 				k.push(0)
 				assert.same({ "0:1" }, events(c4), "at the push, before any click")
@@ -1483,12 +1483,13 @@ describe("common.device", function()
 				c4.advance(1000)
 				k.push(2)
 				c4.advance(400)
-				k.click(2) -- a hold's release as a click
-				assert.same({ "0:1", "0:2", "count 0:1", "0:1", "0:2", "count 0:1", "1:1", "1:0", "2:1", "2:0" },
-					events(c4))
+				k.click(2) -- the keypad's click after the hold time: its tap (#649)
+				c4.advance(1000)
+				assert.same({ "0:1", "0:2", "count 0:1", "0:1", "0:2", "count 0:1", "1:1", "1:0", "2:1", "2:2",
+					"count 2:1" }, events(c4), "the late click is a click (2) and counts as a tap")
 				assert.same({ { "end", 0 }, { "click", 0 }, { "end", 0 }, { "hold", 1, false, true }, { "end", 1 },
-					{ "finish", 1 }, { "hold", 2, false, true }, { "end", 2 }, { "finish", 2 } }, st.calls,
-					"what the light does is unchanged")
+					{ "finish", 1 }, { "hold", 2, false, true }, { "end", 2 }, { "finish", 2 }, { "click", 2 } }, st.calls,
+					"the provisional hold ends, then the tap runs")
 			end)
 
 			it("PUSH, RELEASE, CLICK on a link notifies one release", function()
