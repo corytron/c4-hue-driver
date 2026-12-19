@@ -1444,6 +1444,22 @@ describe("Hue Scene driver", function()
 			assert.equal(0, #notifies(c4, "LIGHT_BRIGHTNESS_CHANGED"), "it was on and stays on")
 		end)
 
+		-- #649 (the house, 2026-12-19: an APD keypad's top tap left this kind of
+		-- scene at about 1 %): the keypad's click after the hold time is a tap.
+		it("a link click after the hold time, with no release before it, recalls the scene as a tap (#649)", function()
+			local env, c4 = known_scene()
+			env.ReceivedFromProxy(200, "DO_PUSH", {})
+			c4.fire_timers() -- the hold time: the recall at 1 %
+			env.ReceivedFromProxy(200, "DO_CLICK", {})
+			c4.fire_timers() -- the dim after on was cancelled
+			local recalls = messages(c4, "HUE_SCENE_RECALL")
+			assert.equal(2, #recalls)
+			assert.equal("1", recalls[1].params.brightness)
+			assert.same({ rid = "s1", action = "active", duration = "3000", urgent = "true" }, recalls[2].params,
+				"as a tap from off: the whole recall over the click rate")
+			assert.equal(0, #dims(c4))
+		end)
+
 		it("holding bottom (proxy route) dims down over the hold-down rate set through the proxy, persisted", function()
 			local env, c4 = known_scene("static")
 			env.ReceivedFromProxy(5001, "SET_HOLD_RATE_DOWN", { RATE = "3000" })

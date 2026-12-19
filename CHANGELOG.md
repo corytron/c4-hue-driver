@@ -290,6 +290,11 @@ follows it.
   5 s) instead of taking Composer's stock 0.25 s / 0.75 s. That way every
   Hue device ramps alike from the start. Rates you set yourself are kept
   as before (#645).
+- A quick tap on a keypad linked to a Hue light, zone or scene is no
+  longer mistaken for a hold when the keypad's click reaches the
+  controller late. The light now comes up to its On level instead of
+  stopping at about 1 %. On a Button Link, the keypad's own verdict (tap
+  or hold) wins over the driver's 0.4 s guess (#649).
 - Composer's driver search (Items ▸ Search) now tags all five Hue drivers
   as IP-controlled, as it does Control4's own IP drivers; the drivers named
   their control method in upper case, which Composer does not recognize

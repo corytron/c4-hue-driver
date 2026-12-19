@@ -2305,6 +2305,45 @@ describe("Hue Light driver", function()
 			assert.equal("stop", dims(c4)[2].direction)
 		end)
 
+		-- #649: the keypad's click is its verdict; it can reach the driver after
+		-- the hold time (seen on the house: a tap left the light at about 1 %).
+		it("a link click after the hold time, with no release before it, is a tap: from off, on at the On level", function()
+			local env, c4 = dark_light()
+			env.ReceivedFromProxy(200, "DO_PUSH", {})
+			c4.fire_timers() -- the hold time: on at 1 %
+			env.ReceivedFromProxy(200, "DO_CLICK", {})
+			local sets = messages(c4, "HUE_SET")
+			assert.equal(2, #sets)
+			assert.equal("1", sets[1].params.brightness)
+			assert.same({ "true", "100" }, { sets[2].params.on, sets[2].params.brightness }, "the tap's On level")
+			assert.equal(0, #dims(c4))
+			c4.fire_timers() -- the dim after on was cancelled
+			assert.equal(0, #dims(c4))
+			local actions = notifies(c4, "BUTTON_ACTION")
+			assert.same({ BUTTON_ID = 0, ACTION = 2 }, actions[#actions], "the proxy hears a click")
+		end)
+
+		it("a late link click on toggle from off turns the light on, not off (#649)", function()
+			local env, c4 = dark_light()
+			env.ReceivedFromProxy(202, "DO_PUSH", {})
+			c4.fire_timers()
+			env.ReceivedFromProxy(202, "DO_CLICK", {})
+			local sets = messages(c4, "HUE_SET")
+			assert.same({ "true", "100" }, { sets[#sets].params.on, sets[#sets].params.brightness })
+		end)
+
+		it("a late link click on a lit light stops the hold's dim and taps (#649)", function()
+			local env, c4 = lit_light() -- on at 40 %
+			c4.sent = {}
+			env.ReceivedFromProxy(201, "DO_PUSH", {})
+			c4.fire_timers()
+			env.ReceivedFromProxy(201, "DO_CLICK", {})
+			assert.same({ "down", "stop" }, { dims(c4)[1].direction, dims(c4)[2].direction })
+			local sets = messages(c4, "HUE_SET")
+			assert.same({ rid = "l1", on = "false", rate = "1200", urgent = "true" }, sets[#sets].params,
+				"the bottom tap: off over the click rate's share of 40 %")
+		end)
+
 		it("a release before the delayed dim cancels it and sends no stop", function()
 			local env, c4 = dark_light()
 			env.ReceivedFromProxy(200, "DO_PUSH", {})

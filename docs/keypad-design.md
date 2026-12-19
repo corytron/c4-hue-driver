@@ -171,6 +171,20 @@ Hue Light (`src/hue_light/driver.lua`):
 | release after hold | Current: `HUE_DIM stop` with the estimate as `level` (written only if the bridge refuses the stop). Originally: the estimate written as the brightness |
 | release-as-click after a ramp started | same as stop; a click on the same button within 1 s after a hold's release is ignored |
 
+Current (2026-12-19, #649): on a Button Link, the keypad judges the press
+itself: `DO_CLICK` is "clicked, not held", and `DO_RELEASE` comes after a
+hold (keypad proxy reference, Button Link bindings). A `DO_CLICK` that
+reaches the driver after the 400 ms hold timer has fired, with no
+`DO_RELEASE` before it, is therefore a tap. On the house, an APD keypad's
+tap left a Hue Scene at about 1 %, the hold from off.
+
+When that happens, the provisional hold ends (`dev.on_finish`) without the
+click guard, the press's double-tap window and tap count come back, and
+`dev.on_click(button, press)` runs. A toggle that held up from off taps as
+top, and the scene fades in as from off. A multi or stopped press keeps
+the row above. The proxy's own `BUTTON_ACTION` route is unchanged: a
+release-as-click after the hold time still ends the hold.
+
 Superseded (2026-11-08, #421): the three click rows. A click starts a ramp
 the light driver keeps, to the preset (from below or from above) or to 0,
 over `click rate × distance / 100`; a press outside the double-tap window
