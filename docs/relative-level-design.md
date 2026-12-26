@@ -69,6 +69,32 @@ it. Rules:
 - The Hue Scene driver keeps no saved level (it has no Raise or Restore), so
   this applies to Hue Light devices only.
 
+### 2.2 A room's lamp reported mid-fade (2026-12-26, #657)
+
+A room's or zone's level is the average of its lamps. Read from the bridge
+on the house (build 801, four lamps, a Raise from off to 20 % over 1.5 s):
+three lamps at 20.16 %, one at 7.51 %, so the room at 17 %; two
+minutes later (121 s) the bridge had the fourth at 20.16 % as well, with no
+command in between. It had kept a level
+that lamp passed during the fade. The Restore in between was refused as
+"changed to 17 %". Rules, for a zone or room light only:
+
+- **A level inside the driver's own fade is not a change.** A reported level
+  more than a point inside the span the command fades through (from the level
+  the light showed, widened by the commands of the 3 s before it, to the
+  target) that arrives by 3 s after the fade's time (`ECHO_MS`) is taken by
+  Raise and Restore as the command's target.
+- **The tile shows the bridge's word.** The level still goes to the cache and
+  the proxy, and is put right when the bridge corrects it. Only Raise and
+  Restore read past it.
+- **It ends** with a report of any other level, or with the next brightness
+  command, hold or stop. An off, a level outside the span and any level after
+  the window are somebody's change, as before.
+- **Accepted:** a person, a Hue switch or a Hue scene that sets the room to a
+  level inside the span within those 3 s is not told apart: the next Restore
+  puts the room back over it.
+- A single light keeps the old rule: this was only ever seen in an average.
+
 ## 3. The house setup (owner, 2026-10-26)
 
 - The motion device (the MotionAware area) gets `Occupancy Hold Time (s)` =

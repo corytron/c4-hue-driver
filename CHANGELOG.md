@@ -305,6 +305,11 @@ follows it.
   ends where it started. The same late reports could make a quick On, Off,
   On at a keypad drop its last On. A real change by hand still wins
   (#654).
+- Restore Saved Level on a room or zone light no longer refuses because the
+  bridge reported one lamp at a level it was only fading through, which
+  pulled the room's average off the level the raise had set ("changed to
+  17 % since the raise"). A Raise right after a Restore no longer saves such
+  a level either (#657).
 - Composer's driver search (Items ▸ Search) now tags all five Hue drivers
   as IP-controlled, as it does Control4's own IP drivers; the drivers named
   their control method in upper case, which Composer does not recognize

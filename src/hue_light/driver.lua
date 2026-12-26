@@ -131,6 +131,11 @@ local ramp = nil
 -- as { level = proxy percent (0 off), at = controller ms }; the last is the
 -- command running now.
 local sent_levels = {}
+-- #657: a room or zone light's last brightness command, while nothing else
+-- moved it: { to = its level, lo, hi = the span its lamps fade through, till
+-- = controller ms, caught = a level inside the span the bridge reported by
+-- then }; nil for a single light. "mid-fade" below.
+local fade = nil
 -- The device's Control4 load groups (#435): light.load_group's instance,
 -- made under "Load groups" below, once the paths it drives exist. It keeps
 -- the memberships (D6) and the group hold (D3), a hold no keypad button
@@ -437,6 +442,9 @@ end
 -- HUE_DIM (a hold, whose end is unknown) is not, nor a hold's turn-on from
 -- off (mem.hold_on, dev.on_hold): a hold carries nothing for the sync's end.
 local function send_light(name, params)
+	if name == "HUE_DIM" or params.brightness ~= nil or params.on ~= nil then
+		fade = nil -- #657: another way than the last command's; set_brightness notes its own
+	end
 	if syncing() then
 		if name == "HUE_SET" and not mem.hold_on then
 			pass_on(params)
@@ -877,6 +885,37 @@ local function sent_level(level)
 	sent_levels = keep
 end
 
+-- #657, mid-fade: a room's or zone's level is the average of its lamps. On
+-- the house the bridge kept one lamp of four at the 7.5 % it had passed on
+-- its way from off to 20 %, and corrected it within two minutes: the room
+-- read 17 % all that time, which a Restore took for somebody's change. So a
+-- level strictly inside the span of the driver's own fade, reported within
+-- ECHO_MS of the fade's end, is noted as caught on the way. The cache and
+-- the proxy get it as any other; only Raise and Restore (level_now) take
+-- the light to be where the command sent it, until another level is reported
+-- or another command goes out (docs/relative-level-design.md §2.2).
+-- `native` (Previous) has no one level to fade to.
+local function fade_sent(from, to, rate, native)
+	if native or not state.is_group(st) then
+		return
+	end
+	local lo, hi = math.min(from, to), math.max(from, to)
+	for _, c in ipairs(sent_levels) do -- lamps still on the way to an earlier level
+		lo, hi = math.min(lo, c.level), math.max(hi, c.level)
+	end
+	fade = { to = to, lo = lo, hi = hi, till = now_ms() + rate + ECHO_MS }
+end
+
+local function fade_reported(params)
+	local brightness = fade and num.finite(params.brightness)
+	if not brightness or now_ms() > fade.till then
+		return
+	end
+	local level = on_level(brightness)
+	local inside = level > fade.lo + 1 and level < fade.hi - 1 and math.abs(level - fade.to) > 1
+	fade.caught = inside and level or nil
+end
+
 -- A HUE_STATE while a turn-on from off waits for its level (#308) or a ramp
 -- runs (#421 D10): the params to apply, with the held fields under them when
 -- the report goes through, or without their on and brightness when these
@@ -1234,7 +1273,9 @@ local function set_brightness(target, rate, opts)
 		report_brightness()
 	end, goal, current)
 	fallback.brightness.target, fallback.brightness.turning_on = target, turning_on or nil
-	sent_level(target > 0 and on_level(math.max(target, st.min_dim or 0)) or 0)
+	local sent = target > 0 and on_level(math.max(target, st.min_dim or 0)) or 0
+	sent_level(sent)
+	fade_sent(current, sent, rate, opts.native)
 	-- #428 D9: an undelivered answer puts back the preset named before this
 	-- CHANGING, as a send that fails does above.
 	fallback.brightness.before = { preset = mark }
@@ -1644,6 +1685,7 @@ dispatch.commands["HUE_STATE"] = after_late_init("HUE_STATE", function(params)
 	if params.reason == "undelivered" then
 		return undelivered(params)
 	end
+	fade_reported(params)
 	params = hold_back(params)
 	local colored = params.x ~= nil or params.mirek ~= nil or params.color_mode ~= nil
 	local confirming = fallback.color ~= nil
@@ -1818,7 +1860,7 @@ end
 -- end (D10). A ramp's own way to its target is nobody's change: a Restore
 -- during the Raise's ramp still restores, and a second Raise during it does
 -- not climb. A tap stop is a change: it leaves its estimate in the cache.
-local function level_now()
+local function level_reported()
 	local pending = fallback.brightness
 	if not ramp then
 		-- #654: a target the bridge has not confirmed yet, its time over:
@@ -1837,6 +1879,16 @@ local function level_now()
 		on = st.on
 	end
 	return state.to_proxy_brightness({ on = on, brightness = num.finite(held.brightness) or st.brightness })
+end
+
+-- The same, but a level a room's or zone's own fade was caught at is where
+-- that fade heads (#657).
+local function level_now()
+	local level = level_reported()
+	if fade and fade.caught and level == fade.caught then
+		return fade.to
+	end
+	return level
 end
 
 -- " (capped; saved 40 %)": the notes after a Raise, "" without any.
