@@ -3,7 +3,7 @@
 --     gpu_toolkit.keypadsim --export tests/fixtures/gpu/keypad.lua --seed 1
 -- Do not edit by hand.
 return {
-	_toolkit_version = "5222f1c",
+	_toolkit_version = "28785ec",
 	_lua = "0caaacc+641",
 	cases = {
 		{ id = 1, variant = "V0", knobs = { debounce_ms = 80, stop_glide_ms = 150, stop_mode = "level" }, device = { kind = "light", lamps = 1, level = 95, on = true, click_up = 3000, click_down = 3000, hold_up = 5000, hold_down = 5000 }, route = "proxy", events = { { t = 1465, button = 0, action = 1 }, { t = 1609, button = 0, action = 2 }, { t = 2108, button = 1, action = 1 }, { t = 2228, button = 1, action = 2 }, { t = 4338, button = 0, action = 1 }, { t = 5277, button = 0, action = 0 }, { t = 5631, button = 0, action = 1 }, { t = 5776, button = 0, action = 2 }, { t = 6653, button = 0, action = 1 }, { t = 6788, button = 0, action = 2 } }, service = { 61, 43, 38, 65, 28, 55 }, reports = { 50, 50, 50, false, { 500, 40.94 }, 50 }, puts = { { t = 1610, q = "light", rid = "lamp1", body = '{"on":{"on":true},"dimming":{"brightness":100},"dynamics":{"duration":150}}' }, { t = 2229, q = "light", rid = "lamp1", body = '{"on":{"on":false},"dynamics":{"duration":3000}}' }, { t = 4339, q = "light", rid = "lamp1", body = '{"on":{"on":true},"dimming":{"brightness":30},"dynamics":{"duration":150}}' }, { t = 4739, q = "light", rid = "lamp1", body = '{"dimming_delta":{"action":"up","brightness_delta":100},"dynamics":{"duration":5000}}' }, { t = 5278, q = "light", rid = "lamp1", body = '{"dimming_delta":{"action":"stop"}}' }, { t = 6789, q = "light", rid = "lamp1", body = '{"on":{"on":true},"dimming":{"brightness":100},"dynamics":{"duration":1770}}' } } },
