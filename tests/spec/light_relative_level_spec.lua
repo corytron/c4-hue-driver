@@ -515,6 +515,172 @@ describe("Hue Light: Raise Level By and Restore Saved Level (#297)", function()
 		end)
 	end)
 
+	-- #654: the bridge reports each command about a second late, so a quick
+	-- Raise, Restore, Raise, Restore meets the reports of the commands before.
+	-- Those are the driver's own (§2.1): they neither become the saved level
+	-- nor count as somebody's change. A real change still wins.
+	describe("late reports of the driver's own commands (#654)", function()
+		-- Steps { at = ms from the first Raise, run = function(env) }, run in
+		-- order of time on the fake clock (equal times in the order given).
+		local function replay(env, c4, steps)
+			table.sort(steps, function(a, b)
+				if a.at ~= b.at then return a.at < b.at end
+				return a.n < b.n
+			end)
+			local t = 0
+			for _, s in ipairs(steps) do
+				c4.advance(s.at - t)
+				t = s.at
+				s.run(env)
+			end
+		end
+
+		local function step(list, at, run)
+			list[#list + 1] = { at = at, run = run, n = #list + 1 }
+		end
+
+		-- The house's sequence (the issue's table), with the bridge's report of
+		-- the first Raise at `r1`, of the Restore at `r2` and of the second
+		-- Raise at `r3`.
+		local function sequence(r1, r2, r3)
+			local s = {}
+			step(s, 0, function(env) raise(env, "20", "2500") end)
+			step(s, 1045, function(env) restore(env, "1000") end)
+			step(s, r1, function(env) report(env, 20) end)
+			step(s, 2145, function(env) raise(env, "20", "2500") end)
+			step(s, r2, function(env) report(env, 0) end)
+			step(s, 2365, function(env) restore(env, "1000") end)
+			step(s, r3, function(env) report(env, 40) end)
+			return s
+		end
+
+		it("replays the house's log: the light ends off, as it started", function()
+			local env, c4 = light_at(0)
+			replay(env, c4, sequence(1160, 2171, 3177))
+			local all = sets(c4)
+			assert.same({ "20", "0", "20", "0" }, {
+				all[1].on == "false" and "0" or all[1].brightness, all[2].on == "false" and "0" or all[2].brightness,
+				all[3].on == "false" and "0" or all[3].brightness, all[4] and (all[4].on == "false" and "0"
+					or all[4].brightness) or "none" })
+			assert.equal("Restored to off", fake.last_action(env))
+			assert.is_nil(stored(c4))
+		end)
+
+		it("ends off for every delay of the late reports up to 2 s", function()
+			local failures = {}
+			for d1 = 0, 2000, 100 do
+				for d2 = 0, 2000, 100 do
+					local r1, r2 = d1, 1045 + d2
+					if r2 >= r1 then
+						local r3 = math.max(r2, 2145) + 1000
+						local env, c4 = light_at(0)
+						replay(env, c4, sequence(r1, r2, r3))
+						local last = sets(c4)[#sets(c4)]
+						if fake.last_action(env) ~= "Restored to off" or last.on ~= "false" then
+							failures[#failures + 1] = string.format("raise report at %d, restore report at %d: %s",
+								r1, r2, tostring(fake.last_action(env)))
+						end
+					end
+				end
+			end
+			assert.same({}, failures)
+		end)
+
+		it("a Raise during a Restore's fade saves where the Restore heads, even past the fade's time", function()
+			local env, c4 = light_at(0)
+			raise(env, "20", "1000")
+			report(env, 20)
+			c4.advance(1000)
+			restore(env, "1000")
+			c4.advance(1100) -- the fade's time is over; the bridge has not reported the off yet
+			raise(env, "20", "1000")
+			assert.equal("Raised from off to 20 % (saved off)", fake.last_action(env))
+			assert.same({ 0, 20 }, stored(c4))
+		end)
+
+		it("somebody switching off after the bridge reported the Raise still counts", function()
+			local env, c4 = light_at(0)
+			raise(env, "20", "1000")
+			c4.advance(1100)
+			restore(env, "1000")
+			c4.advance(100)
+			report(env, 20) -- late, the first Raise's
+			c4.advance(1000)
+			raise(env, "20", "2500")
+			report(env, 20) -- this Raise's own
+			c4.advance(200)
+			report(env, 0) -- a person, after the bridge already showed this Raise
+			restore(env, "1000")
+			assert.equal("Not restored: turned off since the raise; saved level forgotten", fake.last_action(env))
+		end)
+
+		it("somebody dimming to another level in the window still counts", function()
+			local env, c4 = light_at(40)
+			raise(env, "20", "1000")
+			c4.advance(1100)
+			restore(env, "1000")
+			report(env, 60) -- late, the first Raise's
+			c4.advance(1100)
+			raise(env, "20", "2500")
+			c4.advance(100)
+			report(env, 75) -- no command of the driver's asked for 75
+			restore(env, "1000")
+			assert.equal("Not restored: changed to 75 % since the raise; saved level forgotten", fake.last_action(env))
+		end)
+
+		it("a report held as a late one is the bridge's word when nothing follows it", function()
+			local env, c4 = light_at(0)
+			raise(env, "20", "1000")
+			report(env, 20)
+			c4.advance(1100)
+			restore(env, "1000")
+			report(env, 0)
+			c4.advance(1100)
+			raise(env, "20", "1000")
+			report(env, 0) -- looks like the Restore's; nothing of this Raise ever comes
+			c4.calls = {}
+			c4.advance(2000) -- the Raise's ramp and fallback
+			local changed = notifies(c4, "LIGHT_BRIGHTNESS_CHANGED")
+			assert.same(0, changed[#changed].LIGHT_BRIGHTNESS_CURRENT, "the bridge's off, not the assumed 20")
+		end)
+
+		it("a keypad's On, Off, On sends the last On though the first one's report comes late", function()
+			local env, c4 = light_at(40)
+			env.ReceivedFromProxy(5001, "SET_CLICK_RATE_UP", { RATE = "300" })
+			env.ReceivedFromProxy(5001, "SET_CLICK_RATE_DOWN", { RATE = "800" })
+			local function tap(button)
+				env.ReceivedFromProxy(5001, "BUTTON_ACTION", { BUTTON_ID = button, ACTION = "1" })
+				env.ReceivedFromProxy(5001, "BUTTON_ACTION", { BUTTON_ID = button, ACTION = "2" })
+			end
+			tap("0")
+			c4.advance(500)
+			tap("1")
+			c4.advance(600)
+			report(env, 100) -- the first On's, during the ramp to off
+			c4.advance(300)
+			tap("0")
+			local all = sets(c4)
+			assert.equal(3, #all, "the last On was dropped: the cache took the late 100 for the light's level")
+			assert.same({ "true", "100" }, { all[3].on, all[3].brightness })
+		end)
+
+		it("a report matching an old command after the window is somebody's change", function()
+			local env, c4 = light_at(0)
+			raise(env, "20", "1000")
+			report(env, 20)
+			c4.advance(1100)
+			restore(env, "1000")
+			report(env, 0)
+			c4.advance(3000)
+			raise(env, "20", "5000")
+			report(env, 20)
+			c4.advance(1000)
+			report(env, 0)
+			restore(env, "1000")
+			assert.equal("Not restored: turned off since the raise; saved level forgotten", fake.last_action(env))
+		end)
+	end)
+
 	describe("across a restart", function()
 		it("keeps the saved level and the target: a Restore after it puts the light back", function()
 			local env, c4 = light_at(40)

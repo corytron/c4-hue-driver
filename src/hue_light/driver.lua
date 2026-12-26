@@ -39,6 +39,13 @@ local BRIDGE_BINDING = device.BRIDGE_BINDING
 -- is reported as reached, so the UI never sticks in "changing".
 local FALLBACK_MS = 1000
 
+-- #654: how long after it was sent a brightness command's report can still
+-- arrive. The bridge reports a command about a second late on the house
+-- when two lights move at once (1.1 s, build 797); a report matching an
+-- earlier command of the driver's within this time is that command's, not
+-- somebody's change (docs/relative-level-design.md §2.1).
+local ECHO_MS = 3000
+
 -- #433 D12: a level Hue reports while it moves reaches the proxy at most
 -- once per this window, the last one exact (light.throttle), as the Hue
 -- Scene device's level reports do.
@@ -120,6 +127,10 @@ local fallback = {}          -- "brightness" / "color" -> { timer = armed C4LuaT
 -- off), time and started in controller ms. "Targets" below says when one
 -- begins and ends.
 local ramp = nil
+-- #654: the brightness targets the driver sent within ECHO_MS, oldest first,
+-- as { level = proxy percent (0 off), at = controller ms }; the last is the
+-- command running now.
+local sent_levels = {}
 -- The device's Control4 load groups (#435): light.load_group's instance,
 -- made under "Load groups" below, once the paths it drives exist. It keeps
 -- the memberships (D6) and the group hold (D3), a hold no keypad button
@@ -768,6 +779,12 @@ end
 -- hears when the target ends without the bridge knowing any level (an
 -- undelivered answer or the link going offline, #428 D9, D5; report_known).
 local function arm(kind, rate, assume, goal, from)
+	local old = fallback[kind]
+	if old and old.echo then
+		-- #654: an earlier command's late report, held, is not the light's
+		-- level now that a newer command replaces both.
+		old.held, old.stale, old.echo = nil, nil, nil
+	end
 	settle(kind)
 	local pending = { assume = assume, goal = goal, ramp = rate > 0, from = from }
 	pending.timer = C4:SetTimer(rate + FALLBACK_MS, function()
@@ -818,16 +835,59 @@ local function begin_ramp(from, to, time, tap, group)
 	update_leds()
 end
 
+-- #654: whether `level` (proxy percent, 0 off; nil unknown) is what a
+-- brightness command the driver sent before the running one asked for,
+-- within ECHO_MS of its send. Hue reports each command's target once, in
+-- order and late, so until the running command's own report has come such
+-- a report is the earlier command's: it neither ends a ramp nor fills the
+-- cache before the running command is over, and Raise and Restore never
+-- read it as somebody's change (docs/relative-level-design.md §2.1).
+local function earlier_command(level)
+	if level == nil then
+		return false
+	end
+	local limit = now_ms() - ECHO_MS
+	local current = sent_levels[#sent_levels]
+	if not current or (current.level == 0 and level == 0)
+		or (current.level > 0 and level > 0 and math.abs(level - current.level) <= 1) then
+		return false -- the running command's own
+	end
+	for i = #sent_levels - 1, 1, -1 do
+		local c = sent_levels[i]
+		if c.at < limit then
+			break
+		end
+		if (c.level == 0 and level == 0) or (c.level > 0 and level > 0 and math.abs(level - c.level) <= 1) then
+			return true
+		end
+	end
+	return false
+end
+
+-- A brightness target the driver just sent, for earlier_command.
+local function sent_level(level)
+	local limit = now_ms() - ECHO_MS
+	local keep = {}
+	for _, c in ipairs(sent_levels) do
+		if c.at >= limit then
+			keep[#keep + 1] = c
+		end
+	end
+	keep[#keep + 1] = { level = level, at = now_ms() }
+	sent_levels = keep
+end
+
 -- A HUE_STATE while a turn-on from off waits for its level (#308) or a ramp
 -- runs (#421 D10): the params to apply, with the held fields under them when
 -- the report goes through, or without their on and brightness when these
 -- are held back too. A report the ramp cannot explain ends it here.
 local function hold_back(params)
 	local pending = fallback.brightness
-	if not (pending and (pending.goal or ramp)) or (params.on == nil and params.brightness == nil) then
+	if not pending or (params.on == nil and params.brightness == nil) then
 		return params
 	end
-	local held = pending.held or {}
+	local own_seen = pending.held and not pending.stale -- this command's report came already
+	local held = own_seen and pending.held or (not pending.echo and pending.held) or {}
 	local merged = { on = params.on or held.on, brightness = params.brightness or held.brightness }
 	local said = device.to_bool(merged.on) -- nil when the report does not say
 	local on = said
@@ -837,8 +897,21 @@ local function hold_back(params)
 	-- No level known at all (a plug never reports one): nothing to compare.
 	local brightness = num.finite(merged.brightness) or st.brightness
 	local level = on and brightness and on_level(brightness) or nil
-	local verdict = nil -- "stale" (#308), "ramp" (D10, held), "foreign" (through, ends the ramp)
-	if pending.goal and said ~= false then -- an off always gets past #308
+	-- "stale" (#308), "echo" (#654, an earlier command's), "ramp" (D10, held),
+	-- "foreign" (through, ends the ramp)
+	local verdict = nil
+	-- Only a level or an off the report itself carries can be an earlier
+	-- command's: an on alone takes its level from the cache.
+	local reported = (said == false and 0) or (params.brightness ~= nil and level) or nil
+	if not own_seen and earlier_command(reported) then
+		verdict = "echo"
+	elseif not (pending.goal or ramp) then
+		if pending.echo then -- a newer report replaces the earlier command's
+			pending.held, pending.stale, pending.echo = nil, nil, nil
+		end
+		return params
+	end
+	if not verdict and pending.goal and said ~= false then -- an off always gets past #308
 		if not on then
 			verdict = "stale" -- a level while the light still shows off
 		elseif level and math.abs(level - pending.goal) > 1 and not (pending.ramp and level <= pending.goal) then
@@ -858,10 +931,14 @@ local function hold_back(params)
 	for k, v in pairs(params) do
 		out[k] = v
 	end
-	if verdict == "stale" or verdict == "ramp" then
-		pending.held, pending.stale = merged, verdict == "stale" or nil
+	if verdict == "stale" or verdict == "ramp" or verdict == "echo" then
+		pending.held, pending.stale = merged, verdict ~= "ramp" or nil
+		pending.echo = verdict == "echo" or nil
 		out.on, out.brightness = nil, nil
-		if verdict == "stale" then
+		if verdict == "echo" then
+			log.debug("held back on=%s brightness=%s: a late report of an earlier command", tostring(merged.on),
+				tostring(merged.brightness))
+		elseif verdict == "stale" then
 			log.debug("held back on=%s brightness=%s: the turn-on waits for %d %%", tostring(merged.on),
 				tostring(merged.brightness), pending.goal)
 		else
@@ -875,7 +952,7 @@ local function hold_back(params)
 			tostring(merged.brightness), ramp.to)
 		end_ramp()
 	end
-	pending.held, pending.stale = nil, nil
+	pending.held, pending.stale, pending.echo = nil, nil, nil
 	out.on, out.brightness = merged.on, merged.brightness
 	return out
 end
@@ -1157,6 +1234,7 @@ local function set_brightness(target, rate, opts)
 		report_brightness()
 	end, goal, current)
 	fallback.brightness.target, fallback.brightness.turning_on = target, turning_on or nil
+	sent_level(target > 0 and on_level(math.max(target, st.min_dim or 0)) or 0)
 	-- #428 D9: an undelivered answer puts back the preset named before this
 	-- CHANGING, as a send that fails does above.
 	fallback.brightness.before = { preset = mark }
@@ -1741,10 +1819,15 @@ end
 -- during the Raise's ramp still restores, and a second Raise during it does
 -- not climb. A tap stop is a change: it leaves its estimate in the cache.
 local function level_now()
+	local pending = fallback.brightness
 	if not ramp then
+		-- #654: a target the bridge has not confirmed yet, its time over:
+		-- where the light heads, as during its ramp.
+		if pending and pending.target and not (pending.held and not pending.stale) then
+			return math.floor(pending.target + 0.5)
+		end
 		return state.to_proxy_brightness(st)
 	end
-	local pending = fallback.brightness
 	local held = pending and not pending.stale and pending.held
 	if not held then
 		return math.floor(ramp.to + 0.5)

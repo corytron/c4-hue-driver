@@ -295,6 +295,16 @@ follows it.
   controller late. The light now comes up to its On level instead of
   stopping at about 1 %. On a Button Link, the keypad's own verdict (tap
   or hold) wins over the driver's 0.4 s guess (#649).
+- A quick Raise Level By, Restore Saved Level, Raise Level By, Restore
+  Saved Level on a Hue Light (programming at the edge of a motion zone)
+  left the light raised: a Raise right after a Restore saved the level
+  the light was only passing through, and the next Restore was refused as
+  if somebody had switched the light off. The bridge reports each command
+  about a second late; those late reports of the driver's own commands no
+  longer count as a level to save or as somebody's change, so the light
+  ends where it started. The same late reports could make a quick On, Off,
+  On at a keypad drop its last On. A real change by hand still wins
+  (#654).
 - Composer's driver search (Items ▸ Search) now tags all five Hue drivers
   as IP-controlled, as it does Control4's own IP drivers; the drivers named
   their control method in upper case, which Composer does not recognize

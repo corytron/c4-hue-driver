@@ -35,6 +35,40 @@ the raise; saved level forgotten", "Nothing to restore").
   no reboot.
 - Never automatic: only programming (or Composer's command list) calls them.
 
+### 2.1 Late reports of the driver's own commands (2026-12-26, #654)
+
+The bridge reports a command's target once, in order, and on the house about
+a second late when two lights move at once (1.1 s, build 797). A quick Raise,
+Restore, Raise, Restore therefore meets the reports of the commands before
+it. Rules:
+
+- **Where the light heads counts.** Raise and Restore take the light to be at
+  the level the last brightness command heads for while its ramp runs, and
+  also after the ramp's time while the bridge has not confirmed it (until the
+  fallback, ramp + 1 s). A Raise during or just after a Restore's fade to off
+  saves off, not the level the light is passing through.
+- **An earlier command's report is not a change.** For 3 s after it was sent
+  (`ECHO_MS`), a report whose own level, or off, matches an earlier brightness
+  command of the driver's, and not the running one, is that command's late
+  report, as long as the running command's own report has not come yet. It
+  is held back: it ends no ramp, does not reach the cache or the proxy, and
+  Raise and Restore never read it as the light's level. A newer report or a
+  newer command replaces it. A report that carries only "on" takes its level
+  from the cache and is never taken for a late one.
+- **A real change by hand still wins.** A level no command of the driver's
+  asked for goes through at once, as before (§1). A change to exactly an
+  earlier command's level within those 3 s is held, and becomes the light's
+  level when nothing follows it before the fallback (the bridge's word beats a
+  guess), at most ramp + 1 s late. After the running command's own report a
+  matching report is somebody's change at once. A person switching off just
+  as a Restore to off would have does no harm: the light ends off either way.
+- The rule sits in the light's one path for reports (`hold_back`), so it holds
+  for every brightness command, keypads included: On, Off, On at a keypad
+  used to drop the last On when the first one's report came during the ramp
+  to off. The GPU keypad sim models it (`--bug echo654` is the old way).
+- The Hue Scene driver keeps no saved level (it has no Raise or Restore), so
+  this applies to Hue Light devices only.
+
 ## 3. The house setup (owner, 2026-10-26)
 
 - The motion device (the MotionAware area) gets `Occupancy Hold Time (s)` =
