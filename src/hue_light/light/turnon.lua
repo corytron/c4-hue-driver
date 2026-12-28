@@ -323,6 +323,9 @@ function turnon.new(store)
 		-- Memory only (refreshed by UPDATE_* and GET_SETUP): brightness preset
 		-- levels by id, and every colour preset heard, { id, origin, name, x, y, mode }.
 		levels = {},
+		-- The brightness preset GET_SETUP lists first, { id, name }; nil until it
+		-- was read, and again once the presets change (turnon.nameable).
+		first = nil,
 		colors = {},
 		-- D14: a Preset blend runs from a Control4 turn-on that carried the on
 		-- colour until an explicit or foreign colour or the light going off.
@@ -401,6 +404,24 @@ end
 function turnon.is_previous_preset(t, id)
 	id = num(id)
 	return id ~= nil and id == t.presets.previous_id
+end
+
+-- Whether a brightness notify may name preset `id`. The proxy garbles the
+-- preset it lists first: the target, or the current level, reads as a number
+-- in the hundreds of millions for the length of the ramp [inferred on the
+-- house: Off, first on lights added until 2026-12-15 (#527); On, first on
+-- the four added since, 20 of 20 taps]. So the first is never named, nor any
+-- while the order is unknown; the proxy then takes the level itself.
+function turnon.nameable(t, id)
+	local first = t.first
+	if id == nil or first == nil then
+		return false
+	end
+	local first_id = first.id
+	if first_id == nil then -- a list without ids: by the preset's name
+		first_id = first.name == "on" and on_id(t) or t.presets[LEVEL_ROLES[first.name]]
+	end
+	return id ~= first_id
 end
 
 -- The learned "Off" brightness preset id; nil until the proxy named it.
@@ -530,6 +551,12 @@ function turnon.update_brightness_preset(t, params)
 	local level = num(param(params, "LEVEL"))
 	level = valid_level(level) and level or nil
 	local changed = false
+	-- The order may have changed, so the driver reads it again; not for the
+	-- Previous preset ("Previous On" on the house), which moves at every off.
+	local previous = name and name:find("^previous") or turnon.is_previous_preset(t, id)
+	if not (command == "modified" and previous) then
+		t.first = nil
+	end
 
 	if command == "removed" then
 		if id == nil then
@@ -785,6 +812,7 @@ function turnon.take_setup(t, xml)
 	end
 	local colors, levels = 0, 0
 	local presets_changed = false
+	local first = nil
 	local role_rank = {} -- a role learned in this text: 2 from category 1 or none, 1 from another
 	for tag, body in xml:gmatch("<([%a_][%w_:%-]*)(%s[^<>]*)>") do
 		local a = attributes(body)
@@ -811,6 +839,7 @@ function turnon.take_setup(t, xml)
 			end
 		elseif name and a.level ~= nil and (tag:lower() == "level" or num(a.level)) then
 			local level = num(a.level)
+			first = first or { id = id, name = name }
 			if valid_level(level) then
 				levels = levels + 1
 				if id ~= nil and name ~= "previous" then
@@ -828,6 +857,7 @@ function turnon.take_setup(t, xml)
 		save_presets(t)
 		strip_previous_level(t)
 	end
+	t.first = first or t.first
 	return colors, levels
 end
 

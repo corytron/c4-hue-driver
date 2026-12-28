@@ -21,8 +21,10 @@ local SETUP_READ_MS = 3000
 
 -- opts.bind=false leaves the light unbound; opts.rid persists a rid first;
 -- opts.persist holds more persisted values. The read of the proxy's presets
--- after late init runs at once (nothing scripted: it learns nothing), so the
--- specs see no timer of it; opts.setup = "wait" leaves it armed.
+-- after late init runs at once, so the specs see no timer of it; it learns
+-- only that a preset no spec uses comes first, so that the others may be
+-- named (#660), or what opts.answer says; opts.setup = "wait" leaves it armed.
+local OTHER_FIRST = '<setup><brightnesses><level name="First" level="0" id="99"/></brightnesses></setup>'
 local function load_light(opts)
 	opts = opts or {}
 	local env, c4 = fake.load_driver("hue_light", opts.props or {}, { device_id = LIGHT_ID })
@@ -37,6 +39,7 @@ local function load_light(opts)
 	end
 	env.OnDriverLateInit("DIT_STARTUP")
 	if opts.setup ~= "wait" then
+		c4.ui_answers.GET_SETUP = opts.answer or OTHER_FIRST
 		assert(c4.fire_timers_of(SETUP_READ_MS) == 1, "late init arms the read of the proxy's presets")
 	end
 	return env, c4
@@ -3519,6 +3522,7 @@ describe("Hue Light driver", function()
 		local function brightness_preset(env, name, id, level)
 			proxy(env, "UPDATE_BRIGHTNESS_PRESET", { COMMAND = "ADDED", ID = tostring(id), NAME = name,
 				LEVEL = tostring(level) })
+			env.C4.fire_timers_of(SETUP_READ_MS) -- the presets changed: read again (#660)
 		end
 
 		-- On Mode Previous, as the proxy says it (#429 D4).
@@ -3722,6 +3726,77 @@ describe("Hue Light driver", function()
 					LIGHT_BRIGHTNESS_TARGET_PRESET_ID = tostring(OFF_PRESET) })
 				assert.same({ { LIGHT_BRIGHTNESS_CURRENT = 0, LIGHT_BRIGHTNESS_TARGET = 0, RATE = 750 } },
 					notifies(c4, "LIGHT_BRIGHTNESS_CHANGING"), "nor an off of a light that is off")
+			end)
+
+			-- #660: the proxy garbles the preset it lists first. Lists as the
+			-- house's proxies gave them on 2026-12-28.
+			describe("the preset the proxy lists first (#660)", function()
+				local function list(...)
+					local levels = {}
+					for _, p in ipairs({ ... }) do
+						levels[#levels + 1] = string.format('<level name="%s" level="%d" id="%d"/>', p[1], p[2], p[3])
+					end
+					return "<setup><brightnesses>" .. table.concat(levels) .. "</brightnesses></setup>"
+				end
+				local ON, OFF, LAST = { "On", 100, 1 }, { "Off", 0, 2 }, { "Previous On", 100, 10 }
+
+				-- Every brightness preset id named over a tap on, its report, a
+				-- tap off and its report.
+				local function named(env, c4)
+					local ids = {}
+					tap_top(env)
+					c4.advance(3000)
+					env.ExecuteCommand("HUE_STATE", { rid = "l1", on = "true", brightness = "100" })
+					env.ReceivedFromProxy(201, "DO_PUSH", {})
+					env.ReceivedFromProxy(201, "DO_RELEASE", {})
+					env.ReceivedFromProxy(201, "DO_CLICK", {})
+					c4.advance(3000)
+					env.ExecuteCommand("HUE_STATE", { rid = "l1", on = "false" })
+					for _, command in ipairs({ "LIGHT_BRIGHTNESS_CHANGING", "LIGHT_BRIGHTNESS_CHANGED" }) do
+						for _, p in ipairs(notifies(c4, command)) do
+							ids[#ids + 1] = p.LIGHT_BRIGHTNESS_CURRENT_PRESET_ID
+							ids[#ids + 1] = p.LIGHT_BRIGHTNESS_TARGET_PRESET_ID
+						end
+					end
+					return ids
+				end
+
+				it("is never named: On first, as on a light just added", function()
+					local env, c4 = dark_light({ answer = list(ON, OFF, LAST) })
+					assert.same({}, named(env, c4))
+					assert.same({ 100, 0 }, { notifies(c4, "LIGHT_BRIGHTNESS_CHANGING")[1].LIGHT_BRIGHTNESS_TARGET,
+						notifies(c4, "LIGHT_BRIGHTNESS_CHANGING")[2].LIGHT_BRIGHTNESS_TARGET })
+				end)
+
+				it("leaves On named while Off is first, as on the older lights", function()
+					local env, c4 = dark_light({ answer = list(OFF, ON, LAST) })
+					assert.same({ 1, 1, 1 }, named(env, c4))
+				end)
+
+				it("goes by the name where the list has no ids", function()
+					local env, c4 = dark_light({ answer = '<setup><level name="On" level="100"/>'
+						.. '<level name="Off" level="0"/></setup>' })
+					assert.same({}, named(env, c4))
+				end)
+
+				it("names none while the order is unknown: no answer, or a change not read yet", function()
+					local env, c4 = dark_light({ answer = "" })
+					assert.same({}, named(env, c4))
+					env, c4 = dark_light({ answer = list(OFF, ON, LAST) })
+					c4.ui_answers.GET_SETUP = list(ON, OFF, LAST)
+					proxy(env, "UPDATE_BRIGHTNESS_PRESET", { COMMAND = "MODIFIED", ID = "1", NAME = "On", LEVEL = "100" })
+					assert.same({}, named(env, c4))
+					c4.advance(SETUP_READ_MS)
+					c4.calls = {}
+					assert.same({}, named(env, c4), "read again: On is first now")
+				end)
+
+				it("keeps the order when only the Previous preset moves, as at every off", function()
+					local env, c4 = dark_light({ answer = list(OFF, ON, LAST) })
+					proxy(env, "UPDATE_BRIGHTNESS_PRESET", { COMMAND = "MODIFIED", ID = "10", NAME = "Previous On", LEVEL = "30" })
+					assert.equal(0, #c4.calls_to("SendUIRequest"))
+					assert.same({ 1, 1, 1 }, named(env, c4))
+				end)
 			end)
 
 			it("UPDATE_BRIGHTNESS_PRESET for the On preset changes the tap level and sends no PRESET_LEVEL", function()

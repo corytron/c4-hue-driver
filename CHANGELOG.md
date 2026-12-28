@@ -310,6 +310,16 @@ follows it.
   pulled the room's average off the level the raise had set ("changed to
   17 % since the raise"). A Raise right after a Restore no longer saves such
   a level either (#657).
+- A Hue light or zone added recently no longer shows a brightness in the
+  hundreds of millions for a second each time a keypad turns it on, or a
+  large negative one as it turns off; programming that reads the light's
+  level could act on it. Control4 garbles the brightness preset it lists
+  first, so the drivers no longer name that one (#660).
+- A Hue light, zone or scene that was just added now really keeps the
+  driver's own tap speeds: Composer's stock 0.25 s / 0.75 s could arrive
+  before the driver had started and stick. A light that already has the
+  stock speeds keeps them until you set its Click Rate Up and Down to 3 s
+  in Composer (#660).
 - Composer's driver search (Items ▸ Search) now tags all five Hue drivers
   as IP-controlled, as it does Control4's own IP drivers; the drivers named
   their control method in upper case, which Composer does not recognize

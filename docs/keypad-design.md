@@ -493,7 +493,11 @@ Decisions, in short (D numbers are the contract's):
   defaults above: a zone light added on 2026-12-12 tapped at 0.25 / 0.75 s.
   Within 60 s of late init (`device.FRESH_MS`), a click rate never stored
   that arrives with exactly that stock value is answered with the driver's
-  own instead; any other value, or the same one later, is taken.
+  own instead; any other value, or the same one later, is taken. Current
+  (2026-12-28, #660): the same holds before late init. A stock rate that
+  came then was stored and read back as the owner's, so all four lights
+  added on the house after #645 ran 250 / 750. A rate stored that way
+  cannot be told from a chosen one and stays until it is set by hand.
 
 The rule ("within the window": a press within 600 ms of the previous press
 on the same button; "ramping": a ramp of D6 runs; "at the preset": within

@@ -97,6 +97,8 @@ describe("round trip: map, import, state, command, event, delete, re-add", funct
 		-- The light first, so the bridge's globals are the ones left in place;
 		-- the project (a Garage next to the default Living Room) after both.
 		light = fake.load_driver("hue_light", {}, { device_id = LIVING_ID })
+		light.C4.ui_answers.GET_SETUP = '<setup><level name="Off" level="0" id="2"/>'
+			.. '<level name="On" level="100" id="1"/></setup>'
 		bridge = fake.load_driver("hue_bridge", { ["Event Stream Transport"] = "Web transfer",
 			["Bridge IP Address"] = "192.0.2.10" })
 		fake.add_room(GARAGE_ROOM, "Garage")
@@ -322,6 +324,7 @@ describe("round trip: map, import, state, command, event, delete, re-add", funct
 		-- at 60, at once, and the same wait for its level as above.
 		fake.as(light, light.ReceivedFromProxy, 5001, "SET_PRESET_LEVEL", { LEVEL = "60" })
 		assert.equal(1, light_event(15, { on = { on = false } }))
+		fake.as(light, light.C4.advance, 3000) -- the read of the proxy's presets, Off first (#660)
 		light.C4.calls = {}
 		fake.as(light, light.ReceivedFromProxy, 5001, "TOGGLE", {})
 		assert.equal(1, fake.pump(), "the HUE_SET")
