@@ -47,6 +47,8 @@ local function load_light(rid, opts)
 	end
 	c4.persist.hue_rid = rid
 	env.OnDriverLateInit("DIT_STARTUP")
+	-- A preset no spec uses comes first, so On may be named (#660).
+	c4.ui_answers.GET_SETUP = '<setup><level name="First" level="0" id="99"/></setup>'
 	assert(c4.fire_timers_of(SETUP_READ_MS) == 1, "late init arms the read of the proxy's presets")
 	return env, c4
 end

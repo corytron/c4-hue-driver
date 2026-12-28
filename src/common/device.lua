@@ -1030,11 +1030,19 @@ function device.new(opts)
 	-- Hue device [verified: Composer's GET_SETUP and the project backup,
 	-- 2026-12-15]. Within FRESH_MS of late init, a click rate never stored
 	-- that arrives with exactly the stock value is answered with the driver's
-	-- own instead; any other value, or the same one later, is taken.
-	local fresh_until = 0
+	-- own instead; any other value, or the same one later, is taken. #660: so
+	-- is one that arrives before late init (fresh_until nil: nothing loaded
+	-- yet). It was stored, and load_settings then read it back as the owner's:
+	-- all four lights added on the house after #645 shipped ran 250 / 750.
+	local fresh_until = nil
 
 	local function stock_default(name, value)
-		return now_ms() < fresh_until and settings[name] == nil and STOCK_RATES[name] == value
+		if STOCK_RATES[name] ~= value or settings[name] ~= nil then
+			return false
+		elseif fresh_until == nil then
+			return tonumber((C4:PersistGetValue(SETTINGS[name].key))) == nil
+		end
+		return now_ms() < fresh_until
 	end
 
 	-- At late init: the persisted values, each reported to the proxy. One out

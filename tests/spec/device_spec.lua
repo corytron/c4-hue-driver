@@ -984,6 +984,27 @@ describe("common.device", function()
 			assert.equal(750, dev.setting("click_down"))
 		end)
 
+		it("#660: the stock 250 / 750 that arrives before late init is not kept either", function()
+			local dev, c4, _, dispatch = new_keypad({ settings = { "click_up", "click_down" } })
+			dispatch.received_from_proxy(5001, "SET_CLICK_RATE_UP", { RATE = "250" })
+			dispatch.received_from_proxy(5001, "SET_CLICK_RATE_DOWN", { RATE = "750" })
+			assert.is_nil(c4.persist.click_rate_up)
+			assert.is_nil(c4.persist.click_rate_down)
+			dev.load_settings()
+			assert.same({ 3000, 3000 }, { dev.setting("click_up"), dev.setting("click_down") })
+			local up = proxied(c4, "CLICK_RATE_UP")
+			assert.same({ 5001, "3000" }, up[#up], "the proxy hears the driver's own")
+		end)
+
+		it("#660: before late init another rate, or the stock one where a rate is stored, is taken", function()
+			local dev, c4, _, dispatch = new_keypad({ settings = { "click_up", "click_down" } })
+			c4.persist.click_rate_down = 1500
+			dispatch.received_from_proxy(5001, "SET_CLICK_RATE_UP", { RATE = "1000" })
+			dispatch.received_from_proxy(5001, "SET_CLICK_RATE_DOWN", { RATE = "750" })
+			dev.load_settings()
+			assert.same({ 1000, 750 }, { dev.setting("click_up"), dev.setting("click_down") })
+		end)
+
 		it("#645: a stored click rate is never second-guessed", function()
 			local dev, c4, _, dispatch = new_keypad({ settings = { "click_up", "click_down" } })
 			c4.persist.click_rate_up = 1500

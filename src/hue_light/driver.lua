@@ -513,7 +513,12 @@ local levels
 -- an off (#527: the proxy took the Off preset's id as a junk target); CHANGING and
 -- CHANGED name the preset last targeted while the light sits at it (within
 -- a point, as Hue reports its Zigbee level). A level away from it, or a
--- target that names none, forgets it.
+-- target that names none, forgets it. The preset the proxy lists first is
+-- never named, nor any before the order is known (turnon.nameable, #660).
+local function nameable(id)
+	return turnon.nameable(modes, id) and id or nil
+end
+
 local function preset_at(level)
 	local mark = mem.preset
 	if mark and level and math.abs(level - mark.level) <= 1 then
@@ -534,8 +539,8 @@ local function brightness_changing(current, target, rate, preset_id)
 		LIGHT_BRIGHTNESS_CURRENT = current,
 		LIGHT_BRIGHTNESS_TARGET = target,
 		RATE = rate,
-		LIGHT_BRIGHTNESS_CURRENT_PRESET_ID = preset_at(current),
-		LIGHT_BRIGHTNESS_TARGET_PRESET_ID = preset_id,
+		LIGHT_BRIGHTNESS_CURRENT_PRESET_ID = nameable(preset_at(current)),
+		LIGHT_BRIGHTNESS_TARGET_PRESET_ID = nameable(preset_id),
 	})
 	mem.preset = preset_id and { id = preset_id, level = target } or nil
 end
@@ -555,7 +560,8 @@ local function brightness_changed(level)
 	if level > 0 then
 		mem.last_on = level
 	end
-	notify("LIGHT_BRIGHTNESS_CHANGED", { LIGHT_BRIGHTNESS_CURRENT = level, LIGHT_BRIGHTNESS_CURRENT_PRESET_ID = id })
+	notify("LIGHT_BRIGHTNESS_CHANGED", { LIGHT_BRIGHTNESS_CURRENT = level,
+		LIGHT_BRIGHTNESS_CURRENT_PRESET_ID = nameable(id) })
 	levels:sent(level)
 end
 
@@ -2178,6 +2184,9 @@ dispatch.proxy["UPDATE_BRIGHTNESS_PRESET"] = function(_, params)
 	if level and dev.take_setting("preset", level) and setting("preset") ~= before then
 		log.debug("Default On Brightness now %s %% (UPDATE_BRIGHTNESS_PRESET)", tostring(setting("preset")))
 	end
+	if modes.first == nil then
+		mem.read_setup_soon() -- #660: which preset the proxy lists first now
+	end
 end
 
 dispatch.proxy["UPDATE_COLOR_ON_MODE"] = function(_, params)
@@ -2576,6 +2585,11 @@ local function cancel_setup_read()
 	end
 end
 
+function mem.read_setup_soon()
+	cancel_setup_read() -- one read, after the last of several changes
+	mem.setup_timer = C4:SetTimer(SETUP_READ_MS, read_setup)
+end
+
 -- Lifecycle ----------------------------------------------------------------
 
 dispatch.install(_G)
@@ -2603,8 +2617,7 @@ function OnDriverLateInit()
 	dev.load_colors()
 	turnon.load(modes) -- the On Modes and presets persisted before (#429, #427 §7.6)
 	groups:load() -- the load groups persisted before (#435 D6); the hello below announces them
-	cancel_setup_read() -- a late init run again (a dev reload) starts one read
-	mem.setup_timer = C4:SetTimer(SETUP_READ_MS, read_setup)
+	mem.read_setup_soon() -- a late init run again (a dev reload) starts one read
 	dispatch.replay_properties(Properties)
 	dev.show_driver_version(1)
 	prop("Hue Light ID", light_id_label())
