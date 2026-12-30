@@ -776,6 +776,18 @@ function syncboxes:count()
 	return #sorted_ids(self.by_device)
 end
 
+-- What a box's hello says about its link to this bridge, for the log line.
+function syncboxes:link_words(box)
+	if self:matches(box) then
+		return "is linked"
+	elseif box.bridge_id == nil then
+		return "said hello and names no Hue Bridge"
+	elseif self:own_bridge_id() == nil then
+		return "said hello; this Hue Bridge is not paired"
+	end
+	return "is linked to another Hue Bridge (" .. box.bridge_id .. ")"
+end
+
 -- Record a checked hello of a bound device and answer it (unless `later`:
 -- configure_all answers every box in one go).
 function syncboxes:accept(hello, later)
@@ -805,8 +817,10 @@ function syncboxes:accept(hello, later)
 		tostring(box.bridge_id or "none"), self:matches(box) and " (this one)" or "", tostring(box.area_id or "none"),
 		box.syncing == nil and "sync state unknown" or (box.syncing and "syncing" or "not syncing"),
 		box.keeping and ", keeping" or "", box.sessions and (", room " .. tostring(box.room or "not said")) or "")
-	if not old then
-		self.log.info("syncboxes: %s %s is linked", util.echo(name, 80), tag(box))
+	-- Said when the box is new and when it names another bridge than before (#597): the first
+	-- hello of a box driver's start goes out before its first read and names none.
+	if not old or old.bridge_id ~= box.bridge_id then
+		self.log.info("syncboxes: %s %s %s", util.echo(name, 80), tag(box), self:link_words(box))
 	end
 	local is_hello = hello.command == syncboxes.HELLO
 	if is_hello then

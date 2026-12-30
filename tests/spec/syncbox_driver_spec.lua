@@ -2164,6 +2164,71 @@ describe("Hue Sync Box driver (#534)", function()
 			assert.equal(reads + 1, #box:requests_of("GET", ""), "a malformed hint is dropped")
 		end)
 
+		it("takes no verdict from the answer to a hello that named no bridge, before the first read (#597)", function()
+			-- A box that answers only after the start, as on the controller.
+			local env, c4, box = paired(nil, { bind = true, debug = true, silent = true })
+			local first = to_bridge(c4)[1]
+			assert.equal("HUE_SYNCBOX_HELLO", first[1])
+			assert.is_nil(first[2].bridge_id, "the first hello goes out before the first read")
+			env.ExecuteCommand("HUE_SYNCBOX_CONFIGURE", { bridge_id = "001788fffe123abc", match = "false", areas = "[]" })
+			assert.is_nil(logged("not linked to it"))
+			box:silence(false)
+			c4.advance(60000)
+			local sent = to_bridge(c4)
+			assert.equal("001788fffe123abc", sent[#sent][2].bridge_id)
+			assert.equal("Hue Bridge 001788fffe123abc, streaming", env.Properties["Bridge Link"], "no flash either")
+			env.ExecuteCommand("HUE_SYNCBOX_CONFIGURE", { bridge_id = "001788fffe123abc", match = "true", areas = "[]" })
+			assert.truthy(logged("the Hue Bridge says this box is linked to it"))
+			env.ExecuteCommand("HUE_SYNCBOX_CONFIGURE", { bridge_id = "001788fffe999999", match = "false", areas = "[]" })
+			assert.truthy(logged("the Hue Bridge says this box is not linked to it"), "a real mismatch is said")
+		end)
+
+		it("takes no verdict from the bridge the box names answering an older hello late (#597)", function()
+			-- The bridge kept both hellos until its own late init, after the box's first read.
+			local env, c4 = paired(nil, { bind = true, debug = true })
+			c4.advance(2500)
+			local own = { bridge_id = "001788fffe123abc", match = "false", areas = "[]" }
+			env.ExecuteCommand("HUE_SYNCBOX_CONFIGURE", own)
+			assert.equal("Hue Bridge 001788fffe123abc, streaming", env.Properties["Bridge Link"])
+			own.match = "true"
+			env.ExecuteCommand("HUE_SYNCBOX_CONFIGURE", own)
+			assert.equal("Hue Bridge 001788fffe123abc, streaming", env.Properties["Bridge Link"])
+			assert.is_nil(logged("not linked to it"))
+			assert.truthy(logged("the Hue Bridge says this box is linked to it"))
+		end)
+
+		it("says a real mismatch once, with the row's suffix, from another bridge or an unpaired one (#597)", function()
+			for _, id in ipairs({ "001788fffe999999", "" }) do
+				local env, c4 = paired(nil, { bind = true, debug = true })
+				c4.advance(2500)
+				lines = {}
+				for _ = 1, 2 do
+					env.ExecuteCommand("HUE_SYNCBOX_CONFIGURE", { bridge_id = id, match = "false", areas = "[]" })
+				end
+				local said = 0
+				for _, line in ipairs(lines) do
+					if line:find("this box is not linked to it", 1, true) then said = said + 1 end
+				end
+				assert.equal(1, said, id)
+				assert.equal("Hue Bridge 001788fffe123abc, streaming (not the Hue Bridge bound in Control4)",
+					env.Properties["Bridge Link"])
+			end
+		end)
+
+		it("says not linked when the box loses its Hue Bridge while running (#597)", function()
+			local env, c4, box = paired(nil, { bind = true, debug = true })
+			c4.advance(2500)
+			env.ExecuteCommand("HUE_SYNCBOX_CONFIGURE", { bridge_id = "001788fffe123abc", match = "true", areas = "[]" })
+			c4.sent = {}
+			box.state.hue.bridgeUniqueId = nil
+			c4.advance(60000)
+			local sent = to_bridge(c4)
+			assert.equal("HUE_SYNCBOX_HELLO", sent[1][1])
+			assert.is_nil(sent[1][2].bridge_id, "the read names no bridge")
+			env.ExecuteCommand("HUE_SYNCBOX_CONFIGURE", { bridge_id = "001788fffe123abc", match = "false", areas = "[]" })
+			assert.truthy(logged("the Hue Bridge says this box is not linked to it"))
+		end)
+
 		it("says its sync state after an AREA, and hello again when the bridge asks for it (stage 4 §6)", function()
 			local env, c4 = paired(nil, { bind = true })
 			c4.advance(2500)
@@ -2204,6 +2269,36 @@ describe("Hue Sync Box driver (#534)", function()
 		c4.advance(8 * HOUR + 1000)
 		assert.equal("Off", env.Properties["Debug Mode"])
 		assert.equal("Debug Mode turned itself Off after 8 hours", fake.last_action(env))
+	end)
+
+	it("keeps Debug Mode's end through a restart and says at the start until when (#597)", function()
+		local env, c4 = load_box({ box = false, debug = true })
+		assert.truthy(logged("Debug Mode is On until 20:00, then turns itself Off"))
+		c4.advance(3 * HOUR)
+		local until_ms = c4.persist.debug_mode_until
+		lines = {}
+		reload(env)
+		assert.equal(until_ms, c4.persist.debug_mode_until, "not started again")
+		local at = logged("Debug Mode is On until 20:00, then turns itself Off")
+		assert.truthy(at)
+		assert.is_nil(at:find("[INFO]", 1, true), "whatever the level")
+		c4.advance(5 * HOUR - 1000)
+		assert.equal("On", env.Properties["Debug Mode"])
+		c4.advance(2000)
+		assert.equal("Off", env.Properties["Debug Mode"])
+	end)
+
+	it("turns Debug Mode Off at a start that finds its end passed, and says no other (#597)", function()
+		local env, c4 = load_box({ box = false, debug = true, persist = { debug_mode_until = NOON - 1 } })
+		assert.equal("Off", env.Properties["Debug Mode"])
+		assert.equal("Debug Mode turned itself Off after 8 hours", fake.last_action(env))
+		assert.is_nil(c4.persist.debug_mode_until)
+		assert.is_nil(logged("Debug Mode is On until"))
+	end)
+
+	it("says nothing of Debug Mode at a start with it Off (#597)", function()
+		load_box({ box = false })
+		assert.is_nil(logged("Debug Mode is On"))
 	end)
 
 	-- #547, docs/fakebox-design.md §7: a dev build pairs with the VM's fake box,
@@ -3409,6 +3504,26 @@ describe("Hue Sync Box driver (#534)", function()
 			for i, r in ipairs(box:requests_of("GET", "")) do
 				assert.is_true(i <= good or r.status == nil, "no read was answered meanwhile")
 			end
+		end)
+
+		it("names the driver stopping at a teardown, and loses nothing stored (#597)", function()
+			local env, c4 = routed()
+			log.set_debug(true)
+			local before, said = F.copy(c4.persist), fake.last_action(env)
+			lines = {}
+			env.OnDriverDestroyed()
+			assert.truthy(logged("guard: released (driver_stop) from ARMED"))
+			assert.is_nil(logged("unpaired"))
+			assert.same(before, c4.persist)
+			assert.equal(said, fake.last_action(env))
+		end)
+
+		it("still says unpaired at Forget Pairing (#597)", function()
+			local env, c4 = routed()
+			log.set_debug(true)
+			action(env, "Forget Pairing", { Confirm = "Yes" })
+			c4.advance(40000)
+			assert.truthy(logged("guard: released (unpaired) from ARMED"))
 		end)
 
 		it("lets go when the box refuses the token mid-hold (K48, S16)", function()

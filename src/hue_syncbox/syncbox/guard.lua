@@ -738,6 +738,8 @@ local function release_line(self, reason, from, intent, detail, blocking)
 		return "Not resumed: the box was out of reach"
 	elseif reason == "unpaired" then
 		return "Not resumed: the box was unpaired"
+	elseif reason == "driver_stop" then
+		return "Not resumed: the driver was stopped"
 	elseif reason == "refused" then
 		return "Not resumed: the box refused the driver's key"
 	elseif reason == "wiring" then

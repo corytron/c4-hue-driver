@@ -295,6 +295,10 @@ follows it.
   5 s) instead of taking Composer's stock 0.25 s / 0.75 s. That way every
   Hue device ramps alike from the start. Rates you set yourself are kept
   as before (#645).
+- The log is right about a Hue Sync Box when its driver starts or stops:
+  it no longer says for a moment that the box is not linked to the Hue
+  Bridge, no longer calls an update or a restart "unpaired", and says
+  until when Debug Mode stays On (#597).
 - A quick tap on a keypad linked to a Hue light, zone or scene is no
   longer mistaken for a hold when the keypad's click reaches the
   controller late. The light now comes up to its On level instead of

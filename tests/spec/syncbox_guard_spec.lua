@@ -2900,7 +2900,7 @@ describe("syncbox/guard.lua (#586)", function()
 	-- Resets ------------------------------------------------------------------------------------------
 
 	describe("reset (3.7)", function()
-		local REASONS = { "unpaired", "wiring", "offline", "refused" }
+		local REASONS = { "unpaired", "wiring", "offline", "refused", "driver_stop" }
 		for _, why in ipairs(REASONS) do
 			it("releases a hold with reason " .. why .. ": no PUT, no offer, every clock gone", function()
 				arm()
@@ -2919,6 +2919,12 @@ describe("syncbox/guard.lua (#586)", function()
 				assert.equals(why, g:status().reason, "no timer fired after the reset")
 			end)
 		end
+
+		it("has its own words for the driver stopping, not the box's unpairing (#597)", function()
+			arm()
+			g:reset("driver_stop")
+			assert.equals("Not resumed: the driver was stopped", h.last_say())
+		end)
 
 		it("K48: a refused token mid-hold is released refused, with no PUT afterwards", function()
 			arm()

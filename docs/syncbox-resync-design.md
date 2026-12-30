@@ -536,7 +536,8 @@ Every release names its reason in the log, and Last Action says it once
 (7.4): the reasons of 7.4's table write its line, and `stop`, `route`,
 `room_off`, `power`, `input_changed`, `bridge_lost`, `offline`, `unpaired`,
 `refused`, `wiring` and `policy_off` write one line from the cause's own
-text.
+text. `driver_stop` is only logged: the driver is going away, and nothing
+reaches Last Action.
 
 `stop` (a Control4 stop), `power`, `route` (key changed, no plan, an input
 named by a write, or `unknown` for `UNKNOWN_MS`), `room_off`, `other_app`,
@@ -544,7 +545,8 @@ named by a write, or `unknown` for `UNKNOWN_MS`), `room_off`, `other_app`,
 policy), `probation`, `budget`, `wait` (`WAIT_MS` or `GIVE_UP_MS`, the
 blocking gate named), `backoff` (refused code 13 or 15, or code 16 on a
 connected bridge three times), `offline` (the box unreachable past the
-five-minute rule), `unpaired` (Forget Pairing, unpair), `refused` (the box
+five-minute rule), `unpaired` (Forget Pairing, unpair), `driver_stop`
+(`OnDriverDestroyed`: an update, a restart or a delete), `refused` (the box
 refuses the token, 401 or 403: SB87, the poller's refusal), `wiring` (the
 box's wiring changed), `policy_off`.
 
@@ -835,8 +837,8 @@ write one line each (builders may shorten to fit a row):
 "Resume Sync Now" is offered after a release for `unexplained`, `person`,
 `probation`, `other_app`, `budget`, `backoff` or `wait`, while `wanted()`
 still says `sync`; never after a Control4 stop, `route`, `room_off`, `power`,
-`input_changed`, `bridge_lost`, `offline`, `unpaired`, `refused`, `wiring`
-or `policy_off`. The offer ends at the next arming, a clearing write or a
+`input_changed`, `bridge_lost`, `offline`, `unpaired`, `driver_stop`,
+`refused`, `wiring` or `policy_off`. The offer ends at the next arming, a clearing write or a
 change of plan.
 
 ### 7.5 The bridge: `keeping`

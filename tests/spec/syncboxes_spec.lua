@@ -188,6 +188,31 @@ describe("bridge.syncboxes", function()
 			assert.is_nil(sent[3].params.bridge_id, "no bridge id while unpaired")
 		end)
 
+		it("says a box is linked only once its hello names this bridge (#597)", function()
+			bind(DEVICE)
+			hello(DEVICE, BOX, nil, nil)
+			assert.is_false(saw("is linked"))
+			assert.is_true(saw("Living Room Sync Box #4E5F (device 2001) said hello and names no Hue Bridge"))
+			hello(DEVICE, BOX, BRIDGE, TV, "false")
+			assert.is_true(saw("Living Room Sync Box #4E5F (device 2001) is linked"))
+			assert.is_false(saw("another Hue Bridge"))
+			lines = {}
+			hello(DEVICE, BOX, nil, nil) -- the box driver restarted alone: what the box named stands
+			hello(DEVICE, BOX, BRIDGE, TV, "false")
+			assert.is_false(saw("is linked"), "nothing changed, nothing said")
+			assert.is_false(saw("names no Hue Bridge"))
+		end)
+
+		it("says a box of another bridge is linked to that one, and when this bridge is not paired (#597)", function()
+			bind(DEVICE)
+			hello(DEVICE, BOX, OTHER_BRIDGE, TV)
+			assert.is_true(saw("#4E5F (device 2001) is linked to another Hue Bridge (" .. OTHER_BRIDGE .. ")"))
+			own = nil
+			bind(DEVICE2)
+			hello(DEVICE2, "0A1B2C3D4E60", BRIDGE, TV)
+			assert.is_true(saw("(device 2003) said hello; this Hue Bridge is not paired"))
+		end)
+
 		it("compares bridge ids in lower case and keeps box ids in upper case, area ids in lower", function()
 			bind(DEVICE)
 			hello(DEVICE, BOX:lower(), BRIDGE:upper(), TV:upper())
