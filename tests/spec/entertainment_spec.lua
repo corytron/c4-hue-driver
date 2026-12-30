@@ -3210,6 +3210,114 @@ describe("bridge.entertainment", function()
 				assert.same({ KEY }, deletes)
 			end)
 
+			-- #637 F2: the record says the lamp streamed; its normal report came before the restart.
+			it("counts a person's Hue-side change after a restart as a word: the lamp is left as they set it", function()
+				settings = { up_ms = 10000, away_ms = 5000, warm_level = 40 }
+				film(1)
+				e:stop()
+				e = session_ctx()
+				fetch()
+				e:session_hello(TV, "on")
+				clock = clock + 130
+				event(E.events.lamp_state({ tv_left = { on = false } }))
+				clock = clock + 5
+				trigger("room_off", 0, "director")
+				fire()
+				assert.same({}, puts_of("tv_left"), "the change reached it")
+				for _, key in ipairs({ "tv_strip", "tv_right", "tv_bar", "floor" }) do
+					assert.same({ { on = { on = false }, dynamics = { duration = 5000 } } }, puts_of(key), key)
+				end
+			end)
+
+			it("counts no read after a restart as a word, nor the end of a stream that still ran then", function()
+				trigger("room_on", 0, "director")
+				start_tv()
+				fire()
+				e:stop()
+				answers[CONFIG_PATH] = configuration({ tv = "active" })
+				e = session_ctx()
+				fetch()
+				e:session_hello(TV, "on")
+				clock = clock + 5
+				event(E.events.area_status("tv", "inactive"))
+				local model = lights.models[R.tv_left]
+				local before = copy(model)
+				model.streaming = false
+				e:lamp_changed(R.tv_left, { "brightness" })  -- its normal report's own fields, before lamp_mode
+				assert.is_false(e:said(SET, 0), "what the normal report carries")
+				e:lamp_mode(R.tv_left, false, before)
+				event(E.events.lamp_mode(E.tv_lamps, "normal"))
+
+				e:stop()
+				answers[CONFIG_PATH] = configuration({ tv = "inactive" })
+				model.brightness = 33  -- a GET's answer replaces the models and tells no change
+				e = session_ctx()
+				fetch()
+				e:session_hello(TV, "on")
+				model.brightness = 34
+				fetch()
+				assert.is_false(e:said(SET, 0), "the resync's reads")
+				event(E.events.lamp_state({ tv_left = { brightness = "20.0" } }))
+				assert.is_true(e:said({ R.tv_left }, 0), "a change after them")
+			end)
+
+			-- #637 F3: the floor lamp is in both areas. The Office's session holds it and streams on; its
+			-- room_off is lost, so the hello after a restart drops that session, and the lamp's first-sight
+			-- capture joins the TV's session when the TV syncs. `filmed`: the TV's lamps streamed before.
+			local function floor_joins(filmed)
+				local OFFICE = E.area_rids.office
+				managed[OFFICE] = true
+				e:session_event(OFFICE, "room_on", { at = at(), via = "director", seq = 1 })
+				event(E.events.area_status("office", "active"))
+				event(E.events.lamp_mode(E.office_lamps, "streaming"))
+				trigger("room_on", 0, "director")
+				if filmed then
+					event(E.events.area_status("tv", "active"))
+					event(E.events.lamp_mode({ "tv_strip", "tv_left", "tv_right", "tv_bar" }, "streaming"))
+					event(E.events.area_status("tv", "inactive"))
+					event(E.events.lamp_mode({ "tv_strip", "tv_left", "tv_right", "tv_bar" }, "normal"))
+				end
+				fire()
+				local function restart()
+					e:stop()
+					e = session_ctx()
+					fetch()
+					e:session_hello(TV, "on")
+					e:session_hello(OFFICE, "off")
+				end
+				answers[CONFIG_PATH] = configuration({ office = "active" })
+				restart()
+				assert.is_nil(e.sessions[OFFICE])
+				assert.same({ "first_sight", true }, { e:pre_sync(R.floor).source, e:pre_sync(R.floor).streamed })
+				writes = {}
+				event(E.events.area_status("tv", "active"))
+				return restart
+			end
+
+			it("writes the record when a lamp that already streamed joins the session: a second restart keeps it",
+				function()
+				local restart = floor_joins(true)
+				assert.same({}, writes)
+				assert.same({ 5000 }, armed(), "debounced: a lamp of the session has streamed already")
+				answers[CONFIG_PATH] = configuration({ office = "active", tv = "active" })
+				restart()
+				event(E.events.area_status("office", "inactive"))
+				event(E.events.lamp_mode(E.office_lamps, "normal"))
+				trigger("room_off", 0, "director")
+				event(E.events.area_status("tv", "inactive"))
+				puts = {}
+				fire()
+				assert.equal(1, #puts_of("floor"))
+				assert.equal(1, #puts_of("tv_left"))
+			end)
+
+			it("writes it at once when the lamp that joins is the session's first that streamed", function()
+				floor_joins(false)
+				assert.equal(1, #writes)
+				assert.is_true(store[KEY].areas[TV].lamps[R.floor].streamed)
+				assert.same({}, armed())
+			end)
+
 			it("runs an armed return once after a restart inside its wait, and drops an older one", function()
 				trigger("room_on", 0, "director")
 				start_tv()

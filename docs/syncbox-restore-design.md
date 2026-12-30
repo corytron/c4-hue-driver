@@ -485,7 +485,9 @@ nothing otherwise, so a house with no such box behaves as before):
   each scene already active gets a record with `from = 0`, so that a `t_cap`
   earlier than the resync (a bridge restarted an instant before the room
   powered on) still finds the scene that was on; a group with no active scene
-  has none.
+  has none. The seed carries no time, so after a restart a scene recalled just
+  after `t_cap`, before the resync read it, reads as active before it and is
+  returned: a known limit, accepted (#637).
 - *The agent.* Nothing: it keeps no history. One read, made when the message
   arrives and in any case no later than `ASOF_READ_MAX_S` (3 s) after `at`,
   with the scenes' `is_active` as the agent says (2.7). Tracking follows the
@@ -610,7 +612,9 @@ held in memory only, logged once. It is written at the capture, at the arming
 of a return (`return_armed_at`) and on a change of `streamed`: **the first lamp
 that streams writes at once**, because the return's condition is that some lamp
 streamed and a reload inside a debounce must not lose it; later flips are
-debounced to one write in 5 s. After a start the bridge applies it at its
+debounced to one write in 5 s. A lamp that joins the session with a capture
+that already streamed is such a change of `streamed` for the record (#637).
+After a start the bridge applies it at its
 first resync, only if the Hue bridge id is the same, its age is at most
 `SESSION_MAX_H`, the area and each lamp still exist, and **the first hello of
 the area does not contradict it** (`session.reconcile`, 5.13): a hello that
@@ -821,7 +825,19 @@ transitions change views too. So:
 - a lamp that is **held but never streamed** (it has a capture with
   `streamed` false, or none) is not streaming, so its Hue-side changes are
   words like any non-held lamp's (today `lamp_changed` ignores a capture with
-  no `normal_at`, [code: 1161]).
+  no `normal_at`, [code: 1161]);
+- a lamp that **streamed before a restart and does not stream after it** has
+  given its normal report before the record is applied, so that moment stands
+  for the report (`normal_at`): its Hue-side changes from then on are words, as
+  without the restart. The resync's own reads tell no change and are none
+  (#637). The same stamp serves #602's put-back when no bound box manages the
+  area any more and its session ends at the stop: a command or a change that
+  comes to such a lamp after that, before the put-back is sent, counts as
+  having reached it, and the lamp is left alone;
+- when the scene read (`GET /scene`) of the first resync after a start fails,
+  the scene catalogue is empty and `ctx.dynamic_over` knows no running scene:
+  until a full resync has read the scenes, a dynamic scene's own animation of a
+  lamp counts as words.
 
 **What does not count.** The echo of this module's own PUTs (`self.own[rid]`),
 the recall's own echo on any lamp of its scope (the recall is internal, so
