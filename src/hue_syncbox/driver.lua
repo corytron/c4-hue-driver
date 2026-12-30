@@ -251,7 +251,8 @@ local K = {
 		stop = "stopped from Control4", route = "source changed", room_off = "room off", power = "power save",
 		input_changed = "input changed", bridge_lost = "Hue Bridge lost", person = "stopped", unexplained = "stopped",
 		probation = "stopped", other_app = "another app", offline = "box offline", unpaired = "unpaired",
-		refused = "key refused", wiring = "wiring changed", policy_off = "Leave it", cure = "picture repair" },
+		refused = "key refused", wiring = "wiring changed", policy_off = "Leave it", cure = "picture repair",
+		driver_stop = "driver stopped" },
 	-- #602 A 3.3 (AC6): once per install of this build, at its first good read
 	-- of a paired box: a box that reads asleep then rested in power save at
 	-- Room Off before the update (the stored property itself is never read).
@@ -298,7 +299,7 @@ local st = {
 	online = nil,        -- true once it answered, false offline, nil not known
 	found = {},          -- the last search's boxes { id, name, model, address }
 	bridge = nil,        -- device id of the bound Hue Bridge driver, or nil
-	link_match = nil,    -- the bridge's CONFIGURE: is the box linked to that bridge
+	link_match = nil,    -- the bridge's CONFIGURE: is the box linked to that bridge (nil: not known)
 	timers = {},         -- name -> C4 timer (arm / disarm)
 	refused_step = 0,    -- EC B5: the asks since the refusal
 	-- Stage 3
@@ -3837,10 +3838,21 @@ local function from_bridge(command)
 			return
 		end
 		if msg.kind == "configure" then
-			if st.link_match ~= msg.match then
-				log.info("the Hue Bridge says this box is %slinked to it", msg.match and "" or "not ")
+			local match = msg.match
+			if not match then
+				-- #597: no verdict before the first read of the box (the hello
+				-- named no bridge), nor from the very bridge the box names: that
+				-- answers an older hello, as when the bridge kept the hellos
+				-- until its own late init. An unpaired bridge sends no id.
+				local _, named = link_ids()
+				if st.model == nil or (named ~= nil and named == msg.bridge_id) then
+					match = nil
+				end
 			end
-			st.link_match = msg.match
+			if match ~= nil and st.link_match ~= match then
+				log.info("the Hue Bridge says this box is %slinked to it", match and "" or "not ")
+			end
+			st.link_match = match
 			st.bridge_areas = msg.areas
 			refresh_box_rows()
 			ofr.area_list()
@@ -4311,6 +4323,12 @@ function OnDriverLateInit()
 	rows = {}
 	st.destroyed = false
 	dispatch.replay_properties(Properties)
+	-- Debug Mode's end as common/device.lua keeps it (#493): there only while
+	-- Debug Mode is On. The bridge's words (#597).
+	local debug_until = num.finite((C4:PersistGetValue("debug_mode_until")))
+	if debug_until then
+		log.always("Debug Mode is On until %s, then turns itself Off", clock(debug_until))
+	end
 	dev.show_driver_version(1)
 	wrap.settle()
 	local creds = build()
@@ -4413,7 +4431,7 @@ function OnDriverDestroyed()
 	for _, module in ipairs({ m.queue, m.av, m.follow, m.room, m.preflight, m.ambient }) do
 		pcall(call, module, "stop")
 	end
-	route.guard_call("reset", "unpaired")
+	route.guard_call("reset", "driver_stop")
 	prg.stop()
 	if m.client then
 		m.client:cancel_all()
