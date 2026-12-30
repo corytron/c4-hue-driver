@@ -2197,6 +2197,24 @@ function S4.puts(T, n, path)
 	return out
 end
 
+-- S4.puts once the driver has had the answer of every PUT to `path` the
+-- history holds after the n-th transfer. The fake box takes a PUT when the
+-- driver starts it, but S4.puts counts it only once its answer is delivered,
+-- its real duration later on the fake clock (real_url.lua, T:deliver): a check
+-- that waited on the box's own state counts with this. No PUT at all is not
+-- waited for: the list is empty.
+function S4.puts_answered(T, c4, n, path)
+	S4.until_read(c4, function()
+		for _, h in ipairs(T:since(n)) do
+			if h.method == "PUT" and h.path == "/api/v1" .. path and not h.settled then
+				return false
+			end
+		end
+		return true
+	end)
+	return S4.puts(T, n, path)
+end
+
 -- The whole text of a Last Action that starts with `prefix` (plain), said
 -- after the m-th call of the runtime, from the driver's log after its k-th
 -- line (the row keeps only its first characters, said()), else nil.
@@ -2764,7 +2782,7 @@ suite("buttons", function()
 	box_is("Sync Brighter at 200", box, { { "execution.brightness", 200 } })
 	eq("Sync Brighter at 200: BRIGHTNESS", "200", S4.var(c4, "BRIGHTNESS"))
 	local other = 0
-	for _, p in ipairs(S4.puts(T, n, "/execution")) do
+	for _, p in ipairs(S4.puts_answered(T, c4, n, "/execution")) do
 		if (p.body.brightness ~= nil and p.body.brightness ~= 200) or p.body.incrementBrightness ~= nil then
 			other = other + 1
 		end
@@ -2785,7 +2803,7 @@ suite("buttons", function()
 	S4.press(denv, S4.BUTTONS.dimmer)
 	S4.until_read(c4, function() return lookup_path(fb.state(box), "execution.brightness") == 170 end)
 	box_is("three quick presses of Sync Dimmer", box, { { "execution.brightness", 170 } })
-	local puts = S4.puts(T, n, "/execution")
+	local puts = S4.puts_answered(T, c4, n, "/execution")
 	local increments = 0
 	for _, p in ipairs(puts) do
 		increments = increments + (p.body.incrementBrightness ~= nil and 1 or 0)
@@ -3403,9 +3421,9 @@ suite("area-name", function()
 			.. "</OnItemNameChanged>", proxy))
 	end
 	S4.until_read(c4, function() return lookup_path(fb.state(box), "device.name") == "Theater Sync Box" end, 30000)
-	c4.advance(2000) -- the PUT's answer delivered
+	c4.advance(2000) -- a second PUT would go out by now
 	box_is("renamed in Composer: the box follows", box, { { "device.name", "Theater Sync Box" } })
-	local puts = S4.puts(T, n, "/device")
+	local puts = S4.puts_answered(T, c4, n, "/device")
 	eq("renamed in Composer: one PUT /device", 1, #puts)
 	check("renamed in Composer: the PUT names only the name", puts[1] ~= nil and puts[1].body.name == "Theater Sync Box"
 		and next(puts[1].body, next(puts[1].body)) == nil, puts[1] and puts[1].data)
