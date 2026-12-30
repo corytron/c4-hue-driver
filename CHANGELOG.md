@@ -285,6 +285,11 @@ follows it.
   from the level before it. These changes were measured with a GPU
   simulation of 2 million keypad sequences, replayed against the drivers'
   own code (#641).
+- A Hue Sync Box no longer rewrites its stored Source Sync Modes at every
+  restart when a source's driver file name ends in a doubled extension,
+  and an empty value (a JSON null) from the Hue bridge no longer changes a
+  light's, room's or device's name, state, capabilities or online status.
+  Both were found by fuzzing the parsers, not seen in a house (#637).
 - A Hue light, zone or scene that was just added in Composer keeps the
   driver's own tap speeds (Click Rate Up and Down 3 s, with Hold Rates
   5 s) instead of taking Composer's stock 0.25 s / 0.75 s. That way every

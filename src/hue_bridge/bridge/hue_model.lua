@@ -48,7 +48,10 @@
 --   entertainment_configuration, entertainment   see "Entertainment areas" at the end
 -- Event-stream items have the same shapes with only the changed fields.
 -- A JSON null (mirek while mirek_valid is false) is treated like an absent
--- field, whatever the decoder turns it into: only numbers count as numbers.
+-- field, whatever the decoder turns it into (Director makes it an empty
+-- table): only numbers count as numbers, strings as names, booleans as flags.
+-- Where a list is expected an empty table is an empty list: Director leaves
+-- no way to tell the two apart.
 --
 -- Every constructor keeps an item only when its `id` is a resource id
 -- (resource_id below); anything else is dropped with one debug line, since
@@ -107,6 +110,19 @@ local function text(value)
 	return nil
 end
 
+-- A name as a string: a string (an empty one too) or a number, else nil.
+local function label(value)
+	if type(value) == "string" or type(value) == "number" then
+		return tostring(value)
+	end
+	return nil
+end
+
+-- True for a table that holds something: an empty one is a JSON null.
+local function filled(value)
+	return type(value) == "table" and next(value) ~= nil
+end
+
 -- A short word of letters, digits and "_" (an effect's or a gradient mode's
 -- name, which the put-back sends back in a body), else nil.
 local function token(value)
@@ -119,22 +135,25 @@ end
 -- A gradient's points ({ { color = { xy = { x, y } } }, ... }) as a list of
 -- { x, y }, or false for an empty list (no gradient), or nil when the value
 -- is no list of points at all (it changes nothing). A point that is not one,
--- or more than GRADIENT_MAX of them, makes the whole list junk (nil).
+-- a hole, or more than GRADIENT_MAX of them, makes the whole list junk (nil).
+-- The entries are counted, since "#" of a list with a hole may be any border.
 local function gradient_points(points)
 	if type(points) ~= "table" then
 		return nil
 	end
-	if #points == 0 then
-		if next(points) == nil then
-			return false
-		end
-		return nil
+	local count = 0
+	for _ in pairs(points) do
+		count = count + 1
 	end
-	if #points > hue_model.GRADIENT_MAX then
+	if count == 0 then
+		return false
+	end
+	if count > hue_model.GRADIENT_MAX then
 		return nil
 	end
 	local out = {}
-	for i, p in ipairs(points) do
+	for i = 1, count do
+		local p = points[i]
 		local xy = type(p) == "table" and type(p.color) == "table" and point(p.color.xy) or nil
 		if not xy then
 			return nil
@@ -147,7 +166,7 @@ end
 -- The effect an item reports: `effects.status`, else `effects_v2.status.effect`;
 -- nil when it carries neither (or junk).
 local function effect_of(item)
-	if type(item.effects) == "table" and item.effects.status ~= nil then
+	if type(item.effects) == "table" and type(item.effects.status) == "string" then
 		return token(item.effects.status)
 	end
 	local v2 = item.effects_v2
@@ -222,18 +241,19 @@ function hue_model.update(light, item)
 	end
 
 	if type(item.metadata) == "table" then
-		if item.metadata.name ~= nil then
-			light.name = tostring(item.metadata.name)
+		local name, archetype = label(item.metadata.name), label(item.metadata.archetype)
+		if name then
+			light.name = name
 			touched.name = true
 		end
-		if item.metadata.archetype ~= nil then
-			light.archetype = tostring(item.metadata.archetype)
+		if archetype then
+			light.archetype = archetype
 			touched.archetype = true
 		end
 	end
 
-	if type(item.on) == "table" and item.on.on ~= nil then
-		light.on = item.on.on == true
+	if type(item.on) == "table" and type(item.on.on) == "boolean" then
+		light.on = item.on.on
 		touched.on = true
 	end
 
@@ -258,16 +278,19 @@ function hue_model.update(light, item)
 		end
 		local gamut = item.color.gamut
 		if type(gamut) == "table" then
-			light.gamut = { r = point(gamut.red), g = point(gamut.green), b = point(gamut.blue) }
-			touched.gamut = true
+			local r, g, b = point(gamut.red), point(gamut.green), point(gamut.blue)
+			if r and g and b then
+				light.gamut = { r = r, g = g, b = b }
+				touched.gamut = true
+			end
 		end
 	end
 
 	if type(item.color_temperature) == "table" then
 		local ct = item.color_temperature
 		local mirek = number(ct.mirek)
-		if ct.mirek_valid ~= nil then
-			light.mirek_valid = ct.mirek_valid == true
+		if type(ct.mirek_valid) == "boolean" then
+			light.mirek_valid = ct.mirek_valid
 			light.mirek = light.mirek_valid and mirek or nil
 			touched.mirek = true
 			color_touched = true
@@ -363,18 +386,18 @@ function hue_model.light(item)
 	local light = {
 		rid = rid,
 		id_v1 = text(item.id_v1),
-		device_rid = type(item.owner) == "table" and item.owner.rid or nil,
+		device_rid = type(item.owner) == "table" and text(item.owner.rid) or nil,
 		service_id = number(item.service_id),
 		name = nil,
 		archetype = nil,
 		on = nil,
 		brightness = nil,
 		min_dim = nil,
-		has_color = type(item.color) == "table",
+		has_color = filled(item.color),
 		x = nil,
 		y = nil,
 		gamut = nil,
-		has_cct = type(item.color_temperature) == "table",
+		has_cct = filled(item.color_temperature),
 		mirek = nil,
 		mirek_valid = false,
 		mirek_min = nil,
@@ -387,7 +410,7 @@ function hue_model.light(item)
 	}
 	hue_model.update(light, item)
 	if light.name == nil then
-		light.name = "Hue light " .. tostring(item.id_v1 or item.id)
+		light.name = "Hue light " .. tostring(light.id_v1 or item.id)
 	end
 	return light
 end
@@ -397,14 +420,11 @@ function hue_model.model_string(product_data)
 	if type(product_data) ~= "table" then
 		return nil
 	end
-	local name = product_data.product_name
+	local name = label(product_data.product_name)
 	if name ~= nil and name ~= "" then
-		return tostring(name)
+		return name
 	end
-	if product_data.model_id ~= nil then
-		return tostring(product_data.model_id)
-	end
-	return nil
+	return label(product_data.model_id)
 end
 
 -- /clip/v2/resource/device items → device rid → { name, model, model_id,
@@ -417,18 +437,18 @@ function hue_model.devices(items)
 		if type(item) == "table" and item_id(item, "device") ~= nil then
 			local product = type(item.product_data) == "table" and item.product_data or {}
 			local device = {
-				name = type(item.metadata) == "table" and item.metadata.name or nil,
+				name = type(item.metadata) == "table" and label(item.metadata.name) or nil,
 				model = hue_model.model_string(product),
-				model_id = product.model_id,
+				model_id = label(product.model_id),
 				light_rids = {},
 				zigbee_rid = nil,
 			}
 			for _, service in ipairs(type(item.services) == "table" and item.services or {}) do
 				if type(service) == "table" then
 					if service.rtype == "light" then
-						device.light_rids[#device.light_rids + 1] = service.rid
+						device.light_rids[#device.light_rids + 1] = text(service.rid)
 					elseif service.rtype == "zigbee_connectivity" then
-						device.zigbee_rid = service.rid
+						device.zigbee_rid = text(service.rid)
 					end
 				end
 			end
@@ -441,15 +461,20 @@ end
 -- One zigbee_connectivity item (full or event) → { rid, device_rid, status,
 -- online, mac_address }. Only "connected" counts as online;
 -- "connectivity_issue", "disconnected" and "unidirectional_incoming" all mean
--- commands may not reach the light. `mac_address` is the radio's IEEE
+-- commands may not reach the light. An item without a status (or with a null)
+-- says neither: `status` and `online` are nil. `mac_address` is the radio's IEEE
 -- address, the registry's recovery key for a bulb deleted and re-added
 -- (docs/import-design.md §3); events carry it only when it is in the item.
 function hue_model.connectivity(item)
+	local status, online = text(item.status), nil
+	if status then
+		online = status == "connected"
+	end
 	return {
-		rid = item.id,
-		device_rid = type(item.owner) == "table" and item.owner.rid or nil,
-		status = item.status,
-		online = item.status == "connected",
+		rid = text(item.id),
+		device_rid = type(item.owner) == "table" and text(item.owner.rid) or nil,
+		status = status,
+		online = online,
 		mac_address = text(item.mac_address),
 	}
 end
@@ -552,15 +577,15 @@ function hue_model.update_group(group, item)
 		return {}
 	end
 
-	if type(item.metadata) == "table" and item.metadata.name ~= nil then
-		group.name = tostring(item.metadata.name)
+	if type(item.metadata) == "table" and label(item.metadata.name) then
+		group.name = label(item.metadata.name)
 		touched.name = true
 	end
 
 	if type(item.children) == "table" then
 		local children, rtypes, shared = {}, {}, nil
 		for _, ref in ipairs(item.children) do
-			if type(ref) == "table" and ref.rid ~= nil then
+			if type(ref) == "table" and text(ref.rid) then
 				local rtype = text(ref.rtype) or "unknown"
 				children[#children + 1] = ref.rid
 				rtypes[ref.rid] = rtype

@@ -1611,7 +1611,7 @@ function lights:on_connectivity_item(item)
 	if conn.device_rid and conn.mac_address then
 		self.macs[conn.device_rid] = conn.mac_address
 	end
-	if item.status == nil then
+	if conn.status == nil then  -- absent, or a JSON null
 		return 0
 	end
 	local sent = 0
@@ -1651,8 +1651,8 @@ function lights:on_device_item(item, kind)
 		self.macs[item.id] = nil
 	elseif kind == "update" then
 		local device = self.devices[item.id]
-		if device and type(item.metadata) == "table" and item.metadata.name ~= nil then
-			device.name = tostring(item.metadata.name)
+		if device and type(item.metadata) == "table" and type(item.metadata.name) == "string" then
+			device.name = item.metadata.name
 			for _, rid in ipairs(device.light_rids) do
 				local entry = self.registry[rid]
 				if entry and entry.device_name ~= device.name then

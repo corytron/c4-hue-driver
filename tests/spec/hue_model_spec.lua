@@ -4,7 +4,7 @@ local hue_model = require("bridge.hue_model")
 local F = require("fixtures.hue_resources")
 local E = require("fixtures.hue_entertainment")
 
--- Decode a fixture the way http.request does (dkjson, null → nil).
+-- Decode a fixture with dkjson: null → nil, where C4:JsonDecode gives {}.
 local function decode(text)
 	local value, _, err = json.decode(text)
 	assert(value, err)
@@ -203,6 +203,145 @@ describe("bridge.hue_model", function()
 		end)
 	end)
 
+	-- Director decodes a JSON null as an empty table. These pass the empty table
+	-- themselves; the last one goes through C4:JsonDecode.
+	describe("a JSON null as Director decodes it (#637)", function()
+		local function copy(value)
+			if type(value) ~= "table" then return value end
+			local out = {}
+			for k, v in pairs(value) do out[k] = copy(v) end
+			return out
+		end
+
+		-- `item` with the field at the dotted `path` replaced by an empty table.
+		local function with_null(item, path)
+			item = copy(item)
+			local at, last = item, nil
+			for key in path:gmatch("[^%.]+") do
+				if last then at = at[last] end
+				last = key
+			end
+			assert(type(at) == "table" and at[last] ~= nil, "the item carries " .. path)
+			at[last] = {}
+			return item
+		end
+
+		local XY = { x = 0.2, y = 0.3 }
+		local GAMUT = { red = { x = 0.6, y = 0.3 }, green = { x = 0.2, y = 0.7 }, blue = { x = 0.1, y = 0.1 } }
+
+		it("update() changes nothing for a null in any field it reads", function()
+			local before = hue_model.light(light_items[F.rids.living])
+			before.gradient, before.gradient_mode, before.streaming = { { x = 0.1, y = 0.2 } }, "interpolated_palette", true
+			for _, case in ipairs({
+				{ "metadata", { metadata = { name = "N" } } },
+				{ "metadata.name", { metadata = { name = "N" } } },
+				{ "metadata.archetype", { metadata = { archetype = "a" } } },
+				{ "on", { on = { on = false } } },
+				{ "on.on", { on = { on = false } } },
+				{ "dimming", { dimming = { brightness = 3 } } },
+				{ "dimming.brightness", { dimming = { brightness = 3 } } },
+				{ "dimming.min_dim_level", { dimming = { min_dim_level = 3 } } },
+				{ "color", { color = { xy = XY } } },
+				{ "color.xy", { color = { xy = XY } } },
+				{ "color.xy.x", { color = { xy = XY } } },
+				{ "color.xy.y", { color = { xy = XY } } },
+				{ "color.gamut", { color = { gamut = GAMUT } } },
+				{ "color.gamut.red", { color = { gamut = GAMUT } } },
+				{ "color.gamut.green", { color = { gamut = GAMUT } } },
+				{ "color.gamut.blue", { color = { gamut = GAMUT } } },
+				{ "color.gamut.blue.x", { color = { gamut = GAMUT } } },
+				{ "color_temperature", { color_temperature = { mirek = 200 } } },
+				{ "color_temperature.mirek", { color_temperature = { mirek = 200 } } },
+				{ "color_temperature.mirek_valid", { color_temperature = { mirek_valid = false } } },
+				{ "color_temperature.mirek_schema", { color_temperature = { mirek_schema = { mirek_minimum = 9 } } } },
+				{ "color_temperature.mirek_schema.mirek_minimum",
+					{ color_temperature = { mirek_schema = { mirek_minimum = 9 } } } },
+				{ "color_temperature.mirek_schema.mirek_maximum",
+					{ color_temperature = { mirek_schema = { mirek_maximum = 9 } } } },
+				{ "mode", { mode = "normal" } },
+				{ "gradient", { gradient = { mode = "m" } } },
+				{ "gradient.mode", { gradient = { mode = "m" } } },
+				{ "effects", { effects = { status = "candle" } } },
+				{ "effects.status", { effects = { status = "candle" } } },
+				{ "effects_v2", { effects_v2 = { status = { effect = "fire" } } } },
+				{ "effects_v2.status", { effects_v2 = { status = { effect = "fire" } } } },
+				{ "effects_v2.status.effect", { effects_v2 = { status = { effect = "fire" } } } },
+			}) do
+				local path, item = case[1], case[2]
+				assert.is_true(#hue_model.update(copy(before), item) > 0, path .. " is read")
+				local l = copy(before)
+				assert.same({}, hue_model.update(l, with_null(item, path)), path)
+				assert.same(before, l, path)
+			end
+		end)
+
+		it("update() reads the field beside a null as if the null were absent", function()
+			local l = hue_model.light(light_items[F.rids.living])
+			assert.same({ "mirek", "color_mode" },
+				hue_model.update(l, { color_temperature = { mirek = 200, mirek_valid = {} } }))
+			assert.same({ 200, true }, { l.mirek, l.mirek_valid })
+			assert.same({ "mirek", "color_mode" },
+				hue_model.update(l, { color_temperature = { mirek = {}, mirek_valid = false } }), "what a healthy bridge sends")
+			assert.same({ nil, false }, { l.mirek, l.mirek_valid })
+			assert.same({ "effect" },
+				hue_model.update(l, { effects = { status = {} }, effects_v2 = { status = { effect = "fire" } } }))
+			assert.equal("fire", l.effect)
+		end)
+
+		it("light() claims no capability, owner or name for a null", function()
+			local l = hue_model.light({ id = "l-1", id_v1 = {}, owner = { rid = {} }, service_id = {},
+				metadata = { name = {}, archetype = {} }, on = { on = {} }, color = {}, color_temperature = {} })
+			assert.same({ rid = "l-1", name = "Hue light l-1", has_color = false, has_cct = false, mirek_valid = false }, l)
+		end)
+
+		it("update_group() and group() take no name or child from a null", function()
+			local item = { id = "r-1", type = "room", id_v1 = {}, metadata = { name = {} },
+				children = { { rid = {}, rtype = "device" }, { rid = "d-1", rtype = {} } },
+				services = { { rid = {}, rtype = "grouped_light" } } }
+			local group = hue_model.group(item)
+			assert.same({ rid = "r-1", type = "room", name = "Hue room r-1", children = { "d-1" }, child_rtype = "device",
+				child_rtypes = { ["d-1"] = "unknown" } }, group)
+			group.name = "Den"
+			assert.same({}, hue_model.update_group(group, { metadata = { name = {} }, id_v1 = {}, services = {} }))
+			assert.equal("Den", group.name)
+			assert.same({ "children" }, hue_model.update_group(group, { children = {} }), "a list may be empty")
+			assert.same({}, group.children)
+		end)
+
+		it("devices() and model_string() take no name, model or rid from a null", function()
+			local devices = hue_model.devices({
+				{ id = "d-1", metadata = { name = {} }, product_data = { product_name = {}, model_id = "LCA001" },
+					services = { { rid = {}, rtype = "light" }, { rid = "l-1", rtype = "light" },
+						{ rid = {}, rtype = "zigbee_connectivity" } } },
+				{ id = "d-2", metadata = {}, product_data = { product_name = {}, model_id = {} }, services = {} } })
+			assert.same({ ["d-1"] = { model = "LCA001", model_id = "LCA001", light_rids = { "l-1" } },
+				["d-2"] = { light_rids = {} } }, devices)
+			assert.is_nil(hue_model.model_string({ product_name = {}, model_id = {} }))
+		end)
+
+		it("connectivity() says neither online nor offline for a null or absent status", function()
+			assert.same({ rid = "z-1", device_rid = "d-1" },
+				hue_model.connectivity({ id = "z-1", owner = { rid = "d-1" }, status = {}, mac_address = {} }))
+			assert.same({ rid = "z-1", device_rid = "d-1" }, hue_model.connectivity({ id = "z-1", owner = { rid = "d-1" } }))
+			assert.same({ status = "connected", online = true },
+				hue_model.connectivity({ id = {}, owner = { rid = {} }, status = "connected" }))
+		end)
+
+		it("a null in an event's text changes nothing, decoder and update() together", function()
+			local saved = rawget(_G, "C4")
+			local c4 = require("helpers.fake_c4").install_c4()
+			local item = c4:JsonDecode('{"id":"l-1","metadata":{"name":null,"archetype":null},"on":{"on":null},'
+				.. '"dimming":{"brightness":null},"color":{"xy":null,"gamut":null},"effects":{"status":null},'
+				.. '"color_temperature":{"mirek":null,"mirek_valid":null},"gradient":null,"mode":null}')
+			rawset(_G, "C4", saved)
+			assert.same({}, item.on.on, "the null reaches update() as Director gives it")
+			local l = hue_model.light(light_items[F.rids.living])
+			local before = copy(l)
+			assert.same({}, hue_model.update(l, item))
+			assert.same(before, l)
+		end)
+	end)
+
 	-- #602 (docs/syncbox-awake-design.md PB3, N2): a gradient lamp's points and
 	-- its effect, read only for the put-back after a sync. The shapes are the
 	-- community models' [assumed until AM26 records the house strip]; the
@@ -255,6 +394,16 @@ describe("bridge.hue_model", function()
 			assert.same({}, hue_model.update(l, { gradient = { mode = "no spaces/please" } }), "a mode that is no word")
 		end)
 
+		it("#637: takes a list with a hole for junk, wherever the hole is", function()
+			local l = hue_model.light(strip(pts({ 0.1, 0.2 }, { 0.3, 0.4 })))
+			local p = pts({ 0.6, 0.3 })[1]
+			for what, points in pairs({ first = { nil, p, p, p }, middle = { p, nil, p }, ["not a point"] = { nil, 1, 2, 3 },
+				["by key"] = { [1] = p, [3] = p }, ["null as a table"] = { p, {}, p } }) do
+				assert.same({}, hue_model.update(l, { gradient = { points = points } }), what)
+				assert.same({ { x = 0.1, y = 0.2 }, { x = 0.3, y = 0.4 } }, l.gradient, what)
+			end
+		end)
+
 		it("reads the effect from effects.status, else effects_v2.status.effect, and reports it last", function()
 			local l = hue_model.light(light_items[F.rids.living])
 			assert.equal("no_effect", l.effect, "the fixture's lamp runs none")
@@ -264,7 +413,7 @@ describe("bridge.hue_model", function()
 			assert.equal("fire", l.effect)
 			assert.same({ "brightness", "gamut", "gradient", "effect" }, hue_model.update(l, {
 				effects = { status = "prism" }, gradient = { points = pts({ 0.1, 0.1 }) }, dimming = { brightness = 20 },
-				color = { gamut = {} } }))
+				color = { gamut = light_items[F.rids.living].color.gamut } }))
 			assert.same({}, hue_model.update(l, { effects = { status = { } } }), "junk changes nothing")
 			assert.same({}, hue_model.update(l, { effects = { status_values = { "candle" } } }))
 			assert.equal("prism", l.effect)

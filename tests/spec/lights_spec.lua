@@ -1342,6 +1342,31 @@ describe("bridge.lights", function()
 			assert.same({ rid = F.rids.kitchen, brightness = "33", reason = "event" }, c4.sent[1].params)
 		end)
 
+		it("#637: a connectivity event with a null or no status changes nothing; its MAC is still taken", function()
+			L:on_container(container(F.events.connectivity))
+			local sent, lines = #c4.sent, #logged
+			for _, status in ipairs({ '"status":null,', "" }) do
+				local mac = status == "" and "00:17:88:01:0b:00:00:02-0b" or "00:17:88:01:0b:00:00:01-0b"
+				assert.equal(0, L:on_container(container('[{"type":"update","data":[{"id":"' .. F.zigbee_rids.garage
+					.. '","type":"zigbee_connectivity",' .. status .. '"mac_address":"' .. mac .. '","owner":{"rid":"'
+					.. F.device_rids.garage .. '","rtype":"device"}}]}]')))
+				assert.is_true(L.models[F.rids.garage].online, "the known state stays")
+				assert.equal(mac, L.macs[F.device_rids.garage])
+			end
+			assert.equal(sent, #c4.sent)
+			assert.equal(lines, #logged, table.concat(logged, "\n", lines + 1))
+		end)
+
+		it("#637: a device update with a null name keeps the name it had", function()
+			local rid = F.device_rids.garage
+			local name, stored = L.devices[rid].name, L.registry[F.rids.garage].device_name
+			assert.is_string(name)
+			assert.equal(0, L:on_container(container('[{"type":"update","data":[{"id":"' .. rid
+				.. '","type":"device","metadata":{"name":null}}]}]')))
+			assert.equal(name, L.devices[rid].name)
+			assert.equal(stored, L.registry[F.rids.garage].device_name)
+		end)
+
 		it("fans a zigbee_connectivity event out to the device's lights as online", function()
 			assert.equal(1, L:on_container(container(F.events.connectivity)))
 			assert.equal(ID.garage, c4.sent[1].id)
