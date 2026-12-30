@@ -285,6 +285,11 @@ follows it.
   from the level before it. These changes were measured with a GPU
   simulation of 2 million keypad sequences, replayed against the drivers'
   own code (#641).
+- A Hue Sync Box no longer rewrites its stored Source Sync Modes at every
+  restart when a source's driver file name ends in a doubled extension,
+  and an empty value (a JSON null) from the Hue bridge no longer changes a
+  light's, room's or device's name, state, capabilities or online status.
+  Both were found by fuzzing the parsers, not seen in a house (#637).
 - A Hue light, zone or scene that was just added in Composer keeps the
   driver's own tap speeds (Click Rate Up and Down 3 s, with Hold Rates
   5 s) instead of taking Composer's stock 0.25 s / 0.75 s. That way every
@@ -343,6 +348,11 @@ follows it.
   Hue app, the bridge returned the lamp with the room (off, a scene or
   warm white), then lit it again a moment later with its state from
   before the other area's sync (#637).
+- After the Hue Bridge driver restarts during or after a sync, a light that
+  someone then changes in the Hue app stays as they set it when the room
+  goes off, and a light shared by two entertainment areas is no longer
+  forgotten by a second restart. Both were found by simulation, not seen
+  in a house (#637).
 
 ## 1.8 "B2EMO", build 644 (2026-11-13)
 

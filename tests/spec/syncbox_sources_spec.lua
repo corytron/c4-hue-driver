@@ -846,10 +846,38 @@ describe("syncbox/sources.lua (#557)", function()
 			local m = s:modes()
 			assert.same({ nil, nil, nil, nil }, { m[APPLE].file, m[APPLE].kind, m[APPLE].slot, m[APPLE].at })
 			assert.is_true(#m[APPLE].room <= sources.NAME_MAX)
-			assert.same({ "sony_ps5.c4z", "dvd", "1:1003" }, { m[PS5].file, m[PS5].kind, m[PS5].slot })
+			assert.same({ "sony_ps5.c4z", "dvd.c4i", "1:1003" }, { m[PS5].file, m[PS5].kind, m[PS5].slot })
 			assert.is_nil(m[PS5].room)
 			assert.is_nil(m[PS5].at, "not a whole number")
 			assert.same({ nil, 12 }, { m[RADIO].slot, m[RADIO].at })
+		end)
+
+		it("#637: loading what was saved gives the same record, and a pass over it writes nothing", function()
+			-- the proxy's driver file (the fake adds ".c4i") → the kind read from it
+			for proxy, kind in pairs({ ["dvd"] = "dvd", ["dvd.c4i"] = "dvd.c4i", ["dvd.c4z.c4i"] = "dvd.c4z.c4i",
+				[""] = false }) do
+				local what = "proxy file " .. proxy .. ".c4i"
+				c4.persist[sources.STORE_KEY] = nil
+				fake.delete_device(PS5)
+				fake.add_device(PS5_DEV, { name = "PS5", driver = "sony_playstation5.c4z", proxy = proxy, proxy_id = PS5 })
+				c4:Bind(PS5, 2000, RECEIVER, 1003, "HDMI")
+				local now = NOW
+				local deps = { time = function() return now end }
+				s = fresh(deps)
+				assert.is_true((s:set_mode(PS5, "Do not sync")), what)
+				s:reconcile(BOX)
+				local saved = stored(PS5)
+				assert.equal(kind or nil, saved.kind, what)
+				local writes = #c4.calls_to("PersistSetValue")
+				for restart = 1, 3 do
+					now = NOW + restart
+					s = fresh(deps)
+					assert.same(saved, s:modes()[PS5], what)
+					s:reconcile(BOX)
+					assert.same(saved, stored(PS5), what)
+				end
+				assert.equal(writes, #c4.calls_to("PersistSetValue"), what)
+			end
 		end)
 
 		it("a store from before #609 works on names alone; mode and name stay readable to an older build", function()

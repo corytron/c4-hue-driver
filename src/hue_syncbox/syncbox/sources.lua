@@ -207,9 +207,12 @@ local function check_file(v)
 	return v
 end
 
+-- A driver file's name as Control4 gives it, without its one extension; nil
+-- when nothing is left. Only for a name fresh from Control4: a stored kind is
+-- a base name already, and its own name may end in an extension.
 local function base_of(file)
 	file = check_file(file)
-	return file and (file:gsub("%.c4[iz]$", "")) or nil
+	return file and check_file((file:gsub("%.c4[iz]$", ""))) or nil
 end
 
 local function check_slot(v)
@@ -436,7 +439,7 @@ local function load_entry(e)
 		mode = e.mode,
 		name = type(e.name) == "string" and cap(e.name) or nil,
 		file = check_file(e.file),
-		kind = base_of(e.kind),
+		kind = check_file(e.kind),
 		slot = check_slot(e.slot),
 		room = check_room(e.room),
 		at = check_at(e.at),
