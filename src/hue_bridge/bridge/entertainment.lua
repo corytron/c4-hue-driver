@@ -1340,15 +1340,20 @@ end
 -- A lamp that holds a session capture (#613) takes no new one: it is only
 -- marked as streamed (mark_streamed). One that has none while its area
 -- holds an open session (a lamp added to the area since the capture) is
--- captured as today and joins the session, with no scene fact (5.5).
+-- captured as today and joins the session, with no scene fact (5.5); one that
+-- joins with a capture that already streamed is written to the record.
 function entertainment:keep_lamps(area)
 	local s = self.sessions[area.id]
 	for _, rid in ipairs(area.lamps) do
 		local cap = self.pre[rid] or self:capture(rid)
 		if cap and s and cap.session == nil then
+			local first = cap.streamed and not self:session_streamed(area.id, true)
 			cap.session = area.id
 			if not contains(s.lamps, rid) then
 				s.lamps[#s.lamps + 1] = rid
+			end
+			if cap.streamed then
+				self:save_streamed(first)
 			end
 		end
 		if cap and self:is_streaming(rid) then
@@ -1357,10 +1362,19 @@ function entertainment:keep_lamps(area)
 	end
 end
 
--- A capture's lamp streamed. For a session capture (#613, 2.3) the record is
--- written: at once for the session's first lamp that streams (the return's
--- condition, so a reload inside a debounce must not lose it), debounced for
--- the later ones.
+-- The record's write for a session's lamp that streamed (#613, 2.3): at once
+-- for the session's first one (the return's condition, so a reload inside a
+-- debounce must not lose it), debounced for the later ones.
+function entertainment:save_streamed(first)
+	if first then
+		self:save_sessions()
+	else
+		self:save_soon()
+	end
+end
+
+-- A capture's lamp streamed; a session capture's record is written
+-- (save_streamed).
 function entertainment:mark_streamed(cap)
 	if cap.streamed then
 		return
@@ -1369,11 +1383,7 @@ function entertainment:mark_streamed(cap)
 	local first = id ~= nil and self.sessions[id] ~= nil and not self:session_streamed(id, true)
 	cap.streamed = true
 	if id ~= nil and self.sessions[id] ~= nil then
-		if first then
-			self:save_sessions()
-		else
-			self:save_soon()
-		end
+		self:save_streamed(first)
 	end
 end
 
@@ -2553,7 +2563,11 @@ local function reconcile_view(s)
 end
 
 -- A persisted record (2.3) applied: the captures come back (over a first-sight
--- capture of a lamp that streams), the session opens again.
+-- capture of a lamp that streams), the session opens again. The normal report
+-- of a lamp that streamed and does not now came before this moment, which
+-- stands for it (`normal_at`): what changes the lamp from here on is a
+-- Hue-side word (hue_word). The reads of a resync tell no change, so none of
+-- them counts as one.
 function entertainment:apply_loaded(id, rec)
 	local area = self.by_id[id]
 	local s = { at = rec.at, trigger = rec.trigger, via = rec.via, room_at = rec.room_at, ambient = rec.ambient,
@@ -2567,6 +2581,9 @@ function entertainment:apply_loaded(id, rec)
 			local cap = snapshot(lc)
 			cap.source, cap.session = "session", id
 			cap.streamed = lc.streamed == true or (existing ~= nil and existing.streamed == true) or self:is_streaming(rid)
+			if cap.streamed and not self:is_streaming(rid) then
+				cap.normal_at = self.ctx.now()
+			end
 			cap.scene = type(lc.scene) == "table" and lc.scene or nil
 			cap.light = type(lc.light) == "table" and lc.light or nil
 			cap.als = type(rec.als) == "table" and type(rec.als.cover) == "table" and rec.als.cover[rid] and rec.als or nil
