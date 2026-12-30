@@ -204,20 +204,23 @@ class TestAgainstTheBridge(unittest.TestCase):
             ("2:0", light_event("streaming")),
             ("3:0", area_event(status="inactive", streamer=None)),
             ("4:0", area_event(status="active", rid="99999999-0000-4000-8000-000000000000")),
-            ("5:0", container({"type": "light", "id": LIGHT, "on": {"on": False}})),  # no mode: not kept
+            ("5:0", container({"type": "light", "id": LIGHT, "on": {"on": False}})),  # no mode: its on is kept
             ("6:0", container({"type": "grouped_light", "id": LIGHT, "mode": "x"})),  # not a light: not kept
         ]
         bridge = self.bridge(Plan(events))
         rec = self.recording(bridge, areas=[AREA])
-        self.assertTrue(wait_for(lambda: len([r for r in rec.rows() if r["kind"] != "note"]) >= 4))
+        # An event is counted once its rows are written, so at the last one no row is still to come.
+        self.assertTrue(wait_for(lambda: rec.summary()["events"] == len(events)))
         rows = [r for r in rec.rows() if r["kind"] != "note"]
-        self.assertEqual(["area", "light", "area", "area"], [r["kind"] for r in rows])
+        self.assertEqual(["area", "light", "area", "area", "light"], [r["kind"] for r in rows])
         self.assertEqual(("active", "auth_v1"), (rows[0]["status"], rows[0]["streamer"]))
         self.assertEqual("streaming", rows[1]["mode"])
         self.assertEqual(("inactive", None), (rows[2]["status"], rows[2]["streamer"]))
         self.assertTrue(rows[0]["target"] and rows[2]["target"])
         self.assertFalse(rows[3]["target"], "another area is recorded but not the target")
         self.assertEqual("<unchanged>", rows[3]["streamer"], "an update without active_streamer says nothing of it")
+        self.assertEqual((LIGHT, False), (rows[4]["id"], rows[4]["on"]))
+        self.assertNotIn("mode", rows[4], "an update without a mode says nothing of it")
         times = [r["t"] for r in rows]
         self.assertEqual(sorted(times), times)
         self.assertTrue(all(t >= 0 for t in times))
