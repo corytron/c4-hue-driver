@@ -3799,6 +3799,73 @@ describe("Hue Light driver", function()
 				end)
 			end)
 
+			-- #669: the house's list, and what builds up to 805 stored for a light
+			-- whose On Mode is its Previous preset: no previous_id, a level.
+			describe("with the Previous preset named \"Previous On\" (#669)", function()
+				local HOUSE = '<setup><brightnesses><level name="Off" level="0" id="2"/><level name="On" level="100" id="1"/>'
+					.. '<level name="Previous On" level="60" id="10"/></brightnesses></setup>'
+
+				local function stored(mode)
+					return { turnon_brightness = mode, turnon_presets = { on_id = 1, off_id = 2 } }
+				end
+
+				local function zone_from(persist)
+					local env, c4 = load_light({ rid = ZONE_RID, persist = persist, answer = HOUSE })
+					env.ExecuteCommand("HUE_CONFIGURE", ZONE)
+					env.ExecuteCommand("HUE_STATE", { rid = ZONE_RID, on = "true", brightness = "20", online = "true" })
+					env.ExecuteCommand("HUE_STATE", { rid = ZONE_RID, on = "false" })
+					c4.calls, c4.sent = {}, {}
+					return env, c4
+				end
+
+				it("a lamp turns on at its last level, and goes to the On preset while on", function()
+					local env, c4 = dark_light({ persist = stored({ id = 10, level = 60 }), answer = HOUSE })
+					assert.same({ id = 10 }, c4.persist.turnon_brightness, "the stored level is gone (§7.6)")
+					env.ExecuteCommand("HUE_STATE", { rid = "l1", on = "true", brightness = "35" })
+					env.ExecuteCommand("HUE_STATE", { rid = "l1", on = "false" })
+					c4.sent = {}
+					tap_top(env)
+					assert.equal("35", last_set(c4).brightness)
+					env.ExecuteCommand("HUE_STATE", { rid = "l1", on = "true", brightness = "35" })
+					c4.advance(2100)
+					c4.sent = {}
+					tap_top(env)
+					assert.equal("100", last_set(c4).brightness, "D5")
+				end)
+
+				it("a zone light turns on natively, by a tap and by the proxy's own Previous target", function()
+					local env, c4 = zone_from(stored({ id = 10, level = 60 }))
+					tap_top(env)
+					assert.equal("true", last_set(c4).on)
+					assert.is_nil(last_set(c4).brightness, "every lamp keeps its own level (D6)")
+
+					env, c4 = zone_from(stored({ id = 10, level = 60 }))
+					proxy(env, "SET_BRIGHTNESS_TARGET", { LIGHT_BRIGHTNESS_TARGET = "20", RATE = "0",
+						LIGHT_BRIGHTNESS_TARGET_PRESET_ID = "10" })
+					assert.same({ rid = ZONE_RID, on = "true", rate = "0" }, last_set(c4))
+				end)
+
+				it("On Mode On: the proxy's Previous target is Hue's own on for a zone, a level for a lamp", function()
+					local target = { LIGHT_BRIGHTNESS_TARGET = "20", RATE = "0", LIGHT_BRIGHTNESS_TARGET_PRESET_ID = "10" }
+					local env, c4 = zone_from(stored({ id = 1, level = 100 }))
+					proxy(env, "SET_BRIGHTNESS_TARGET", target)
+					assert.same({ rid = ZONE_RID, on = "true", rate = "0" }, last_set(c4), "whatever the On Mode is (D6)")
+					env, c4 = dark_light({ persist = stored({ id = 1, level = 100 }), answer = HOUSE })
+					proxy(env, "SET_BRIGHTNESS_TARGET", target)
+					assert.same({ rid = "l1", on = "true", brightness = "20", rate = "0" }, last_set(c4))
+				end)
+
+				it("a light on the On preset turns on as before", function()
+					local env, c4 = dark_light({ persist = stored({ id = 1, level = 100 }), answer = HOUSE })
+					tap_top(env)
+					assert.equal("100", last_set(c4).brightness)
+					assert.same({ id = 1, level = 100 }, c4.persist.turnon_brightness)
+					env, c4 = zone_from(stored({ id = 1, level = 100 }))
+					tap_top(env)
+					assert.equal("100", last_set(c4).brightness)
+				end)
+			end)
+
 			it("UPDATE_BRIGHTNESS_PRESET for the On preset changes the tap level and sends no PRESET_LEVEL", function()
 				local env, c4 = dark_light()
 				brightness_preset(env, "On", 1, 60)

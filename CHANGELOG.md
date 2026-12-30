@@ -357,6 +357,12 @@ follows it.
   goes off, and a light shared by two entertainment areas is no longer
   forgotten by a second restart. Both were found by simulation, not seen
   in a house (#637).
+- A light whose On Mode is Previous now turns on as that mode asks, and a
+  tap on one that is already on goes to the Default On Brightness. A room
+  or zone light told to go to its Previous level, whatever its On Mode,
+  brings each lamp back at its own level. Before, the drivers did not
+  recognise Control4's "Previous On" preset by its name and treated it as
+  an ordinary preset (#669).
 
 ## 1.8 "B2EMO", build 644 (2026-11-13)
 
