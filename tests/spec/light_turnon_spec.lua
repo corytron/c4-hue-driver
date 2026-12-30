@@ -229,6 +229,154 @@ describe("light.turnon", function()
 		end)
 	end)
 
+	-- The list as the house's proxies give it (2026-12-28); the documentation
+	-- calls the preset PREVIOUS.
+	describe("the Previous brightness preset by its names (#669)", function()
+		local function list(previous, level, more)
+			return string.format([[<setup><brightnesses><level name="Off" level="0" id="2"/>
+				<level name="On" level="100" id="1"/><level name="%s" level="%d" id="10"/>%s
+				</brightnesses></setup>]], previous, level, more or "")
+		end
+
+		local function assert_previous(t, what)
+			assert.is_true(turnon.is_previous_preset(t, 10), what)
+			assert.equal(turnon.MODE_PREVIOUS, (turnon.modes(t)), what)
+			assert.same({ level = 35, preset_id = 10, native = false },
+				turnon.turn_on(t, { preset = 80, last_on = 35 }), what)
+			assert.same({ level = 35, preset_id = 10, native = true },
+				turnon.turn_on(t, { preset = 80, last_on = 35, group = true }), what)
+			assert.same({ level = 80, preset_id = 1 }, turnon.while_on(t, { preset = 80, last_on = 35 }), what)
+			assert.same({ id = 10 }, c4.persist.turnon_brightness, what)
+			assert.equal(10, c4.persist.turnon_presets.previous_id, what)
+			assert.is_nil(t.levels[10], what)
+		end
+
+		for _, name in ipairs({ "Previous On", "Previous", " PREVIOUS ON " }) do
+			it("learns \"" .. name .. "\" from GET_SETUP and from UPDATE_BRIGHTNESS_PRESET", function()
+				local t = new()
+				turnon.take_setup(t, list(name, 60))
+				turnon.update_brightness_on_mode(t, { BRIGHTNESS_PRESET_ID = "10", BRIGHTNESS_PRESET_LEVEL = "60" })
+				assert_previous(t, "GET_SETUP, then the mode")
+
+				c4.persist.turnon_presets, c4.persist.turnon_brightness = nil, nil
+				t = new()
+				turnon.update_brightness_on_mode(t, { BRIGHTNESS_PRESET_ID = "10", BRIGHTNESS_PRESET_LEVEL = "60" })
+				brightness_preset(t, name, 10, 40)
+				assert_previous(t, "the mode, then the proxy moving the preset at an off")
+				local writes = #c4.calls
+				assert.is_false((brightness_preset(t, name, 10, 50)))
+				assert.equal(writes, #c4.calls, "the next off writes nothing")
+			end)
+		end
+
+		it("a dealer's own preset whose name starts the same is an ordinary preset", function()
+			local t = new()
+			turnon.take_setup(t, list("Previous On", 60, '<level name="Previous Scene Level" level="25" id="12"/>'))
+			assert.is_true(turnon.is_previous_preset(t, 10))
+			assert.is_false(turnon.is_previous_preset(t, 12))
+			turnon.update_brightness_on_mode(t, { BRIGHTNESS_PRESET_ID = "12" })
+			assert.same({ level = 25, preset_id = 12, native = false },
+				turnon.turn_on(t, { preset = 80, last_on = 35, group = true }))
+			brightness_preset(t, "Previous On", 10, 50)
+			assert.is_true(turnon.nameable(t, 1), "the Previous preset moving keeps the order")
+			brightness_preset(t, "Previous Scene Level", 12, 30)
+			assert.is_false(turnon.nameable(t, 1), "any other change has the list read again (#660)")
+			assert.equal(30, turnon.turn_on(t, { preset = 80 }).level)
+			assert.is_true(turnon.is_previous_preset(t, 10))
+		end)
+
+		it("\"Previous On\" has the role before a dealer's own \"Previous\", in either order", function()
+			local function dealers_is_ordinary(t, level, what)
+				assert.is_true(turnon.is_previous_preset(t, 10), what)
+				assert.is_false(turnon.is_previous_preset(t, 12), what)
+				assert.equal(10, c4.persist.turnon_presets.previous_id, what)
+				turnon.update_brightness_on_mode(t, { BRIGHTNESS_PRESET_ID = "12" })
+				assert.same({ level = level, preset_id = 12, native = false },
+					turnon.turn_on(t, { preset = 80, last_on = 35, group = true }), what)
+			end
+			local LAST, MINE = '<level name="Previous On" level="60" id="10"/>', '<level name="Previous" level="25" id="12"/>'
+			for _, both in ipairs({ LAST .. MINE, MINE .. LAST }) do
+				c4.persist.turnon_presets, c4.persist.turnon_brightness = nil, nil
+				local t = new()
+				for _ = 1, 2 do
+					turnon.take_setup(t, "<setup>" .. both .. "</setup>")
+					dealers_is_ordinary(t, 25, both)
+				end
+				assert.is_nil(t.levels[10], both)
+
+				-- Changed by the dealer, then an off; also right after a restart.
+				local again = new()
+				turnon.load(again)
+				for _, each in ipairs({ t, again }) do
+					brightness_preset(each, "Previous", 12, 30)
+					assert.is_nil(each.first, "an ordinary preset changed: the list is read again (#660)")
+					dealers_is_ordinary(each, 30, both)
+					brightness_preset(each, "Previous On", 10, 45)
+					dealers_is_ordinary(each, 30, both)
+				end
+			end
+		end)
+
+		it("\"Previous On\" takes the role back from a dealer's \"Previous\" stored in it", function()
+			c4.persist.turnon_presets = { on_id = 1, off_id = 2, previous_id = 12 }
+			c4.persist.turnon_brightness = { id = 12 }
+			local both = list("Previous On", 60, '<level name="Previous" level="25" id="12"/>')
+			local t = new()
+			turnon.load(t)
+			turnon.take_setup(t, both)
+			assert.is_true(turnon.is_previous_preset(t, 10))
+			assert.equal(25, turnon.turn_on(t, { preset = 80, last_on = 35 }).level)
+
+			c4.persist.turnon_presets = { on_id = 1, off_id = 2, previous_id = 12 }
+			t = new()
+			turnon.load(t)
+			t.first = { id = 2, name = "off" }
+			brightness_preset(t, "Previous On", 10, 45)
+			assert.is_true(turnon.is_previous_preset(t, 10))
+			assert.is_nil(t.first, "read again, for the level of the preset that lost the role")
+			turnon.take_setup(t, both)
+			assert.equal(25, turnon.turn_on(t, { preset = 80, last_on = 35 }).level)
+
+			brightness_preset(t, "Previous On", 10, nil, "REMOVED")
+			brightness_preset(t, "Previous", 12, 25)
+			assert.is_true(turnon.is_previous_preset(t, 12), "no Previous On known: the documentation's name")
+		end)
+
+		it("puts a record stored without the Previous id right, from the list or from the next off", function()
+			for what, heal in pairs({
+				["GET_SETUP"] = function(t) turnon.take_setup(t, list("Previous On", 60)) end,
+				["UPDATE_BRIGHTNESS_PRESET"] = function(t) brightness_preset(t, "Previous On", 10, 60) end,
+			}) do
+				c4.persist.turnon_brightness = { id = 10, level = 60 }
+				c4.persist.turnon_presets = { on_id = 1, off_id = 2 }
+				local t = new()
+				turnon.load(t)
+				heal(t)
+				assert_previous(t, what)
+				local again = new()
+				turnon.load(again)
+				assert_previous(again, what .. ", after a restart")
+			end
+			assert.same({}, warnings())
+		end)
+
+		it("changes nothing for an On Mode of the On preset", function()
+			c4.persist.turnon_brightness = { id = 1, level = 80 }
+			c4.persist.turnon_presets = { on_id = 1, off_id = 2 }
+			local t = new()
+			turnon.load(t)
+			turnon.take_setup(t, list("Previous On", 60))
+			brightness_preset(t, "Previous On", 10, 35)
+			assert.same({ id = 1, level = 80 }, c4.persist.turnon_brightness)
+			assert.equal(turnon.MODE_PRESET, (turnon.modes(t)))
+			for _, group in ipairs({ false, true }) do
+				local ctx = { preset = 80, last_on = 35, cached = 50, group = group }
+				assert.same({ level = 80, preset_id = 1, native = false }, turnon.turn_on(t, ctx))
+				assert.same({ level = 80, preset_id = 1 }, turnon.while_on(t, ctx))
+			end
+		end)
+	end)
+
 	describe("GET_SETUP", function()
 		-- Shaped as the proxy's answer (LV2 cmds _16.5-GETSETUP.md), values our own.
 		local SETUP = [[<?xml version="1.0" encoding="UTF-8"?>

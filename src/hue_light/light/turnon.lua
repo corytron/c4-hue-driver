@@ -48,8 +48,11 @@ local MODE_XY, MODE_CCT = 0, 1
 
 -- The proxy's own preset names, matched without case (§7.4). A brightness
 -- preset of these names maps onto the field of turnon_presets holding its
--- id; a colour preset onto the fields of its id and colour.
-local LEVEL_ROLES = { on = "on_id", off = "off_id", previous = "previous_id" }
+-- id; a colour preset onto the fields of its id and colour. The house's
+-- proxies list the Previous brightness preset as "Previous On"; "Previous"
+-- is the documentation's name [LV2 caps _7-brightnessonmodeprevious.md].
+-- Whole names only: "Previous Scene Level" is a preset of its own (#669).
+local LEVEL_ROLES = { on = "on_id", off = "off_id", previous = "previous_id", ["previous on"] = "previous_id" }
 local COLOR_ROLES = {
 	on = { id = "color_on_id", x = "on_x", y = "on_y", mode = "on_mode" },
 	dim = { id = "color_dim_id", x = "dim_x", y = "dim_y", mode = "dim_mode" },
@@ -491,6 +494,32 @@ local function remember_color(t, entry)
 	return true
 end
 
+-- The field of turnon_presets a brightness preset has by its name, nil for
+-- an ordinary one. "Previous" never takes the role from another preset: next
+-- to the proxy's "Previous On" it is a dealer's own (#669).
+local function level_role(t, name, id)
+	local known = t.presets.previous_id
+	if name == "previous" and id ~= nil and known ~= nil and known ~= id then
+		return nil
+	end
+	return LEVEL_ROLES[name]
+end
+
+-- Keep the id of a brightness preset in its role. Returns true when it
+-- changed. A preset that loses the Previous role to "Previous On" is ordinary
+-- again and its level was not kept, so the list is to be read again.
+local function learn_level_role(t, field, id)
+	local known = t.presets[field]
+	if field == nil or id == nil or known == id then
+		return false
+	end
+	if field == "previous_id" and known ~= nil then
+		t.first = nil
+	end
+	t.presets[field] = id
+	return true
+end
+
 -- Set a named colour preset's id and colour (either may be nil: kept).
 -- Returns true when turnon_presets changed.
 local function learn_role(t, role, id, c)
@@ -547,13 +576,13 @@ function turnon.update_brightness_preset(t, params)
 	local command = trim_lower(param(params, "COMMAND")) or "modified"
 	local id = num(param_of(params, { "ID", "PRESET_ID" }))
 	local name = trim_lower(param(params, "NAME"))
-	local role = name and LEVEL_ROLES[name] and name or nil
+	local field = name and level_role(t, name, id)
 	local level = num(param(params, "LEVEL"))
 	level = valid_level(level) and level or nil
 	local changed = false
 	-- The order may have changed, so the driver reads it again; not for the
-	-- Previous preset ("Previous On" on the house), which moves at every off.
-	local previous = name and name:find("^previous") or turnon.is_previous_preset(t, id)
+	-- Previous preset, which moves at every off.
+	local previous = field == "previous_id" or turnon.is_previous_preset(t, id)
 	if not (command == "modified" and previous) then
 		t.first = nil
 	end
@@ -568,9 +597,9 @@ function turnon.update_brightness_preset(t, params)
 			changed = true
 		end
 		local presets_changed = false
-		for _, field in pairs(LEVEL_ROLES) do
-			if t.presets[field] == id then
-				t.presets[field] = nil
+		for _, f in pairs(LEVEL_ROLES) do
+			if t.presets[f] == id then
+				t.presets[f] = nil
 				presets_changed = true
 			end
 		end
@@ -589,13 +618,12 @@ function turnon.update_brightness_preset(t, params)
 		log.warn("UPDATE_BRIGHTNESS_PRESET with an unknown COMMAND %q; ignored", tostring(command))
 		return false
 	end
-	if id == nil and role == nil then
+	if id == nil and field == nil then
 		log.warn("UPDATE_BRIGHTNESS_PRESET without a preset id or a known name; ignored")
 		return false
 	end
 
-	if id ~= nil and role ~= nil and t.presets[LEVEL_ROLES[role]] ~= id then
-		t.presets[LEVEL_ROLES[role]] = id
+	if learn_level_role(t, field, id) then
 		save_presets(t)
 		strip_previous_level(t)
 		changed = true
@@ -615,7 +643,7 @@ function turnon.update_brightness_preset(t, params)
 		save(t, KEYS.brightness, mode)
 		changed = true
 	end
-	local is_on = role == "on" or (role == nil and id ~= nil and id == on_id(t))
+	local is_on = field == "on_id" or (field == nil and id ~= nil and id == on_id(t))
 	return changed, is_on and level or nil
 end
 
@@ -797,8 +825,8 @@ end
 -- (category is read as its origin [assumed: the sample shows On and Off as
 -- category 1, the named colours as 2]); every element with a name and a
 -- level is a brightness preset. id is read when present (the sample has
--- none). Names On, Off, Previous (brightness) and On, Dim, Previous (colour)
--- are matched without case; what is learned refreshes the named presets and
+-- none). The names of LEVEL_ROLES (brightness) and COLOR_ROLES (colour) are
+-- matched without case; what is learned refreshes the named presets and
 -- the maps and never changes a mode or moves a light (D19, D26). Returns
 -- colours, levels: how many colour presets with a usable colour, and how
 -- many brightness presets, were found; malformed text gives 0, 0 and changes
@@ -842,16 +870,17 @@ function turnon.take_setup(t, xml)
 			first = first or { id = id, name = name }
 			if valid_level(level) then
 				levels = levels + 1
-				if id ~= nil and name ~= "previous" then
+				if id ~= nil then
 					t.levels[id] = level
 				end
 			end
-			local field = LEVEL_ROLES[name]
-			if field and id ~= nil and t.presets[field] ~= id then
-				t.presets[field] = id
+			if learn_level_role(t, level_role(t, name, id), id) then
 				presets_changed = true
 			end
 		end
+	end
+	if t.presets.previous_id ~= nil then
+		t.levels[t.presets.previous_id] = nil -- not ours to keep (D6), whichever preset it ended on
 	end
 	if presets_changed then
 		save_presets(t)

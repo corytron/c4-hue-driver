@@ -83,9 +83,9 @@ Moved to the archive (history, not current): [2. Findings](archive/turn-on-desig
 | D1 | **Per driver.** `hue_light` (single lamp, zone light, room light: one driver, one set of static capabilities) gets all three issues. `hue_scene` gets the rate parts of #430 (hold and click maxima, brightness rate range, the default rate), its click rates in Composer (D21) and the dropped deprecated flags (D22), but **no brightness or colour on mode**. `hue_motion` and `hue_bridge` are not lights. | A Hue scene's "on level" is a set of per-lamp levels. A preset below 100 or a Previous level can only be sent as a brightness override, which sets every lamp to one level and loses the scene's look [verified: house, #41, "both lamps at 1.19 %"]. ON already means "the scene as designed". A scene has no colour of its own. The rate parts do make sense: scenes take timed recalls and offs. |
 | D2 | **Brightness on mode capabilities.** `hue_light` replaces `supports_default_on` with `brightness_on_mode_preset` True and `brightness_on_mode_previous` True. Never both (F1). | F1, F2, F3. Hue turns on at its last level natively, so Previous costs nothing. |
 | D3 | **Default On Mode: Preset, On preset (id 1).** Until the proxy names another mode, a turn-on goes to the On preset at the Default On Brightness, the existing persisted `preset_level`. | Existing devices keep today's behaviour (owner, #429). The proxy's own default is "Default On", the same as Preset On [verified: LV2 new `_10-WHATSNEWIN332.md`]. |
-| D4 | **Learning the brightness side.** `UPDATE_BRIGHTNESS_ON_MODE` sets the mode (preset id, its level). `UPDATE_BRIGHTNESS_PRESET` keeps a name → id map for On, Off and Previous and the level of the on mode's preset. For the On preset it also stores the level in the existing `preset` setting, **without** echoing `PRESET_LEVEL` (`dev.take_setting`, §7.5), so the proxy and the driver never ping-pong. `SET_PRESET_LEVEL` keeps working as today. The mode and map persist. | F4, F5, F6. No echo: the proxy told us the value, and an echo could loop if the proxy answers every set. |
+| D4 | **Learning the brightness side.** `UPDATE_BRIGHTNESS_ON_MODE` sets the mode (preset id, its level). `UPDATE_BRIGHTNESS_PRESET` keeps a name → id map for On, Off and Previous (the names that count: §7.4) and the level of the on mode's preset. For the On preset it also stores the level in the existing `preset` setting, **without** echoing `PRESET_LEVEL` (`dev.take_setting`, §7.5), so the proxy and the driver never ping-pong. `SET_PRESET_LEVEL` keeps working as today. The mode and map persist. | F4, F5, F6. No echo: the proxy told us the value, and an echo could loop if the proxy answers every set. |
 | D5 | **Which turn-ons follow the mode.** From off: `ON`, `TOGGLE`, `DYNAMIC_ON`, a top tap and a toggle tap. Commands that name a level (`SET_BRIGHTNESS_TARGET`, Raise Level By, Restore Saved Level, the load group `GROUP_*` level commands) go to that level. A hold from off starts at 1 % as today. **While on**, a top tap and `ON` go to the on mode preset's level in Preset mode, and to the On preset (Default On Brightness) in Previous mode. | F4: driver-started turn-ons honour the mode. A hold from off ramps from the bottom on a Control4 dimmer (L43). While on, a turn-on mode has nothing to restore; Control4 ties the top tap to the Default On preset whatever the level [verified: LV2 vars `_0-HEADER.md`, Default On Preset Brightness]. |
-| D6 | **Previous.** Single light: `HUE_SET` with `brightness` = the last non-zero level the driver reported to the proxy (`last_on_level`, in memory). Without one: Hue's remembered level from the bridge (`st.brightness`, which Hue keeps while off), else the On preset level. **Zone or room light:** `HUE_SET {on = "true"}` with no brightness, so Hue brings every lamp back at its own level; CHANGING names `last_on_level` (or the cached group level, else the On preset) as target, and no #308 goal is set. A `SET_BRIGHTNESS_TARGET` from off whose `LIGHT_BRIGHTNESS_TARGET_PRESET_ID` is the Previous preset is treated the same on a zone or room light. | F3: the proxy tracks exactly "last non-zero CHANGED before a 0", which is what `last_on_level` mirrors. A zone's level is its lamps' average; turning them all on at the average would level out the lamps the owner set differently. A Hue group on keeps them [assumed: zone H2]. No goal, because the average after the on is only known from Hue. |
+| D6 | **Previous.** Single light: `HUE_SET` with `brightness` = the last non-zero level the driver reported to the proxy (`last_on_level`, in memory). Without one: Hue's remembered level from the bridge (`st.brightness`, which Hue keeps while off), else the On preset level. **Zone or room light:** `HUE_SET {on = "true"}` with no brightness, so Hue brings every lamp back at its own level; CHANGING names `last_on_level` (or the cached group level, else the On preset) as target, and no #308 goal is set. A `SET_BRIGHTNESS_TARGET` from off whose `LIGHT_BRIGHTNESS_TARGET_PRESET_ID` is the Previous preset is treated the same on a zone or room light, whatever the On Mode is. | F3: the proxy tracks exactly "last non-zero CHANGED before a 0", which is what `last_on_level` mirrors. A zone's level is its lamps' average; turning them all on at the average would level out the lamps the owner set differently. A Hue group on keeps them [assumed: zone H2]. No goal, because the average after the on is only known from Hue. |
 | D7 | **Preset ids in notifies.** CHANGING carries `LIGHT_BRIGHTNESS_TARGET_PRESET_ID` when the target is a preset: the on mode preset at a turn-on, the On preset for a top tap or ON while on, or the id a `SET_BRIGHTNESS_TARGET` carried. Current (#527): an off names no preset. The proxy took the Off preset's id for its target, so the house showed a junk number (-1.07967e+09) in the target variables and, at the ramp's end, in Brightness Percent, on every off from 1.5 on; with no id it takes the target 0. Current (#660, 2026-12-28): the preset the proxy lists first in `GET_SETUP` is never named, whichever it is, nor any preset while the order is unknown (before the D19 read, without an answer, or after an `UPDATE_BRIGHTNESS_PRESET` other than the Previous preset moving, which has the driver read again 3 s later). The proxy garbles the first one [inferred on the house: lights that list Off, On, Previous On gave junk for Off only (#527); the four added since 2026-12-25 list On, Off, Previous On and gave 20 of 20 junk targets for On, while targets without a preset were clean; not in Snap One's documentation]. On those lights the proxy cannot follow the On preset when its level changes (F8); a junk level is worse. CHANGING and CHANGED carry `LIGHT_BRIGHTNESS_CURRENT_PRESET_ID` while the light sits at the preset last targeted (within 1 point). Any target without a preset, or a report off that preset's level, clears it. Only learned ids and On = 1 are ever sent. | F8, F9; L21. |
 | D8 | **Default brightness rate.** `UPDATE_BRIGHTNESS_RATE_DEFAULT` and `UPDATE_COLOR_RATE_DEFAULT` are stored and persisted (0 to 6 000 000) in `common/device.lua` for both drivers. `ON`, `OFF`, `TOGGLE`, `DYNAMIC_ON`, `DYNAMIC_OFF` and a `SET_BRIGHTNESS_TARGET` without `RATE` use the brightness default; a `SET_COLOR_TARGET` without a rate uses the colour default. 0 until the proxy sends one. Keypad taps keep the click rates. | F7; L23. With nothing heard, ON and TOGGLE stay instant as today. |
 | D9 | **Colour on mode capabilities.** `hue_light` declares `color_on_mode_preset`, `color_on_mode_previous` and `color_on_mode_fade` True. | F10; owner, #427. Static, so they go into this reboot with D2. |
@@ -330,9 +330,23 @@ turnon.MODE_PRESET, MODE_PREVIOUS, MODE_FADE = "preset", "previous", "fade"
 
 `take_setup` reads every `<level …>` (attributes `name`, `level`, `id` if
 present) and every `<color …>` (attributes `name`, `category`, `color_x`,
-`color_y`, `color_mode`, `id` if present). Names "On", "Off", "Previous"
-(brightness) and "On", "Dim", "Previous" (colour) are matched without case.
-Malformed text gives 0 and changes nothing.
+`color_y`, `color_mode`, `id` if present). Names "On", "Off", "Previous",
+"Previous On" (brightness) and "On", "Dim", "Previous" (colour) are matched
+without case. Malformed text gives 0 and changes nothing.
+
+The Previous brightness preset is the one named "Previous On" or "Previous",
+the whole name, in `GET_SETUP` and in `UPDATE_BRIGHTNESS_PRESET` (#669). The
+house's proxies list it as "Previous On", id 10 [hardware 2026-12-28]; the
+documentation calls it PREVIOUS and gives neither a list with it nor an id
+[LV2 caps `_7-brightnessonmodeprevious.md`, LV2 cmds `_16.5-GETSETUP.md`]. A
+prefix is not enough: brightness presets can be added, nothing documented in
+the list tells an added one from the proxy's own, and a dealer's "Previous
+Scene Level" is an ordinary preset with a level. "Previous On" takes the role
+from any other preset; "Previous" takes it only while no preset has it, so a
+dealer's own "Previous" next to the proxy's "Previous On" stays an ordinary
+preset, in whatever order the two arrive. The id is not assumed
+either. The name of the Previous colour preset on the house is not recorded;
+only "Previous" is matched there [assumed].
 
 `foreign_color` is called by the driver when a `HUE_STATE` reports a colour
 while no colour target is pending, and it differs from the colour last
@@ -364,7 +378,14 @@ mirek.
 | `turnon_presets` | turnon | `{ on_id, off_id, previous_id, color_on_id, color_dim_id, color_previous_id, on_x, on_y, on_mode, dim_x, dim_y, dim_mode }` |
 
 Flat tables only, as `saved_level` (`driver.lua:973-976`). A "Previous"
-brightness level is never persisted (it changes with every off).
+brightness level is never persisted (it changes with every off). Builds
+before #669 did not know the name "Previous On": for a light whose On Mode is
+that preset they stored its level in `turnon_brightness` and no
+`previous_id`. The first `GET_SETUP` read (`SETUP_READ_MS` after the start) or
+the first `UPDATE_BRIGHTNESS_PRESET` for that preset, whichever comes first,
+learns the id and drops the stored level; until then such a light still turns
+on at the stored level. With a proxy that does not answer `GET_SETUP` that
+lasts until the light's first off, when the proxy updates the preset.
 
 ### 7.7 Constants (light driver)
 
