@@ -348,6 +348,11 @@ follows it.
   Hue app, the bridge returned the lamp with the room (off, a scene or
   warm white), then lit it again a moment later with its state from
   before the other area's sync (#637).
+- After the Hue Bridge driver restarts during or after a sync, a light that
+  someone then changes in the Hue app stays as they set it when the room
+  goes off, and a light shared by two entertainment areas is no longer
+  forgotten by a second restart. Both were found by simulation, not seen
+  in a house (#637).
 
 ## 1.8 "B2EMO", build 644 (2026-11-13)
 
