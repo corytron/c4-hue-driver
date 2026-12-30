@@ -1043,12 +1043,26 @@ local function new_c4(env)
 		return json.encode(value)
 	end
 
+	-- A JSON null becomes an empty table, a new one each time, as Director's
+	-- decoder makes it [verified: SDK 12_json/_3-JsonDecode, decodeNull false
+	-- by default; seen on the house controller for a light's `mirek`,
+	-- docs/archive/design-history.md]. A text that is only `null` does the
+	-- same here [assumed]. decodeNull = true is not modelled: no driver passes it.
 	function c4:JsonDecode(text)
-		local value, _, err = json.decode(text)
+		local null = {}
+		local value, _, err = json.decode(text, 1, null)
 		if err then
 			return nil, err
 		end
-		return value
+		local function director(v)
+			if v == null then
+				return {}
+			elseif type(v) == "table" then
+				for key, entry in pairs(v) do v[key] = director(entry) end
+			end
+			return v
+		end
+		return director(value)
 	end
 
 	-- Driver variables [verified: API 36/_1 AddVariable, 36/_7 SetVariable]:
